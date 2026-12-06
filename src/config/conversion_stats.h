@@ -71,9 +71,17 @@ struct SpaceConversionStats {
   }
 };
 
+struct NeuralRoutingStats {
+  uint64_t zenzai_used_count = 0;
+  uint64_t gru_used_count = 0;
+  uint64_t zenzai_speculative_hit_count = 0;
+  uint64_t zenzai_timeout_count = 0;
+};
+
 struct ConversionStats {
   LiveConversionStats live;
   SpaceConversionStats space;
+  NeuralRoutingStats routing;
   std::string last_updated;
 
   uint64_t TotalCommits() const {
@@ -143,6 +151,12 @@ class ConversionStatsManager {
       size_t char_count,
       absl::string_view key = "",
       absl::string_view value = "",
+      const std::string& explicit_path = "");
+
+  static void RecordNeuralEngineUsage(
+      bool used_zenzai,
+      bool speculative_hit,
+      bool timed_out,
       const std::string& explicit_path = "");
 
   // Appends a single TSV entry to conversion_history.tsv if history logging is enabled.

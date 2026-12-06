@@ -95,6 +95,29 @@ struct GruPenaltyConfig {
   double instant_learning_rate = 0.80;
   double instant_max_weight_delta = 2.0;
 
+  // Zenzai neural kana-kanji engine & Adaptive Router configuration
+  std::string neural_engine_mode = "auto";  // "auto", "zenzai", "gru"
+  bool enable_zenzai_rewriter = true;
+  std::string zenzai_model_path = "";
+  std::string zenzai_prompt_version = "v3";  // "v1", "v2", "v3"
+  std::string zenzai_profile = "";
+  std::string zenzai_topic = "";
+  std::string zenzai_style = "";
+  std::string zenzai_preference = "";
+  int32_t zenzai_max_left_context_chars = 64;
+  int32_t zenzai_max_right_context_chars = 32;
+  int32_t zenzai_threads = 0;      // 0 = auto
+  int32_t zenzai_gpu_layers = -1;  // -1 = auto
+  int32_t zenzai_live_latency_budget_ms = 35;
+  int32_t zenzai_live_timeout_ms = 80;
+  int32_t zenzai_conversion_timeout_ms = 300;
+  int32_t zenzai_live_escalation_min_chars = 4;
+  double zenzai_live_low_confidence_margin = 250.0;
+  bool enable_zenzai_personalization = true;
+  double zenzai_personalization_scale = 1.5;
+  double zenzai_instant_boost = 4.0;
+  std::string zenzai_user_ngram_path = "";
+
   // Profile overrides: profile_name -> profile_specific_config
   std::map<std::string, GruPenaltyConfig> profiles;
 
@@ -132,6 +155,18 @@ class GruConfigManager {
   // Resolves a data file path (e.g. "grumodel.bin", "chardata.bin").
   static std::string ResolveDataFilePath(const std::string& user_specified,
                                          const std::string& default_filename);
+
+  // Resolves the Zenzai GGUF model path (defaults to zenz-v3.2-small-Q5_K_M.gguf
+  // with fallback to zenz-v3.2-xsmall-Q5_K_M.gguf).
+  // In Bazel/gtest environments (TEST_TMPDIR), returns empty when `user_specified`
+  // is empty so unrelated tests do not auto-load external GGUF files.
+  static std::string ResolveZenzaiModelFilePath(
+      const std::string& user_specified = "");
+
+  // Resolves the path to zenzai_user_ngram[_<profile>].bin.
+  static std::string ResolveProfileZenzaiNgramFilePath(
+      const std::string& profile_name,
+      const std::string& user_specified = "");
 
   // Returns the preferred default path for a data file in the user profile.
   static std::string GetDefaultDataFilePath(const std::string& filename);

@@ -155,6 +155,18 @@ TEST_F(ConversionStatsTest, SaveAndLoadAndReset) {
   EXPECT_EQ(reset_loaded.space.commit_count, 0);
 }
 
+TEST_F(ConversionStatsTest, NeuralRoutingStatsRoundTripAndRecording) {
+  ConversionStatsManager::RecordNeuralEngineUsage(true, true, false, stats_file_);
+  ConversionStatsManager::RecordNeuralEngineUsage(true, false, false, stats_file_);
+  ConversionStatsManager::RecordNeuralEngineUsage(false, false, true, stats_file_);
+
+  ConversionStats loaded = ConversionStatsManager::LoadStats(stats_file_);
+  EXPECT_EQ(loaded.routing.zenzai_used_count, 2);
+  EXPECT_EQ(loaded.routing.gru_used_count, 1);
+  EXPECT_EQ(loaded.routing.zenzai_speculative_hit_count, 1);
+  EXPECT_EQ(loaded.routing.zenzai_timeout_count, 1);
+}
+
 }  // namespace
 }  // namespace config
 }  // namespace mozc

@@ -27,6 +27,7 @@
 ABSL_DECLARE_FLAG(bool, enable_gru_rewriter);
 ABSL_DECLARE_FLAG(bool, show_gru_score);
 ABSL_DECLARE_FLAG(bool, enable_live_conversion);
+ABSL_DECLARE_FLAG(bool, enable_zenzai_rewriter);
 
 namespace fcitx {
 
@@ -36,6 +37,7 @@ std::unique_ptr<mozc::SessionHandler> CreateSessionHandler() {
   absl::SetFlag(&FLAGS_enable_gru_rewriter, true);
   absl::SetFlag(&FLAGS_show_gru_score, true);
   absl::SetFlag(&FLAGS_enable_live_conversion, true);
+  absl::SetFlag(&FLAGS_enable_zenzai_rewriter, true);
   auto engine =
       mozc::Engine::CreateEngine(std::make_unique<mozc::oss::OssDataManager>());
   DCHECK_OK(engine);

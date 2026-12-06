@@ -433,3 +433,14 @@ filegroup(
 """,
     path = "../models",
 )
+
+# llama.cpp (v1.1.1) for Zenzai neural kana-kanji conversion
+http_archive(
+    name = "llama_cpp",
+    build_file = "@//bazel:BUILD.llama_cpp.bazel",
+    patch_args = ["-p1"],
+    patches = ["@//bazel:llama_cpp_zenzai_vocab.patch"],
+    sha256 = "fc070bab744397dba8bff7caf1b14346ff6305418da6a456ac5b74e293e4ed7b",
+    strip_prefix = "llama.cpp-1.1.1",
+    url = "https://github.com/ggml-org/llama.cpp/archive/refs/tags/v1.1.1.tar.gz",
+)

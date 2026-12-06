@@ -1,0 +1,559 @@
+# Bazel build definition for llama.cpp (v1.1.1) static integration.
+# Supports Linux (x86_64/arm64 CPU SIMD), macOS (ARM64/x86_64 + Metal),
+# and Windows (x86_64/arm64 CPU SIMD with clang-cl).
+
+load("@bazel_skylib//lib:selects.bzl", "selects")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:objc_library.bzl", "objc_library")
+
+package(default_visibility = ["//visibility:private"])
+
+selects.config_setting_group(
+    name = "linux_or_macos",
+    match_any = [
+        "@platforms//os:linux",
+        "@platforms//os:macos",
+    ],
+)
+
+selects.config_setting_group(
+    name = "gcc_or_clang_x86_64",
+    match_all = [
+        ":linux_or_macos",
+        "@platforms//cpu:x86_64",
+    ],
+)
+
+selects.config_setting_group(
+    name = "gcc_or_clang_arm64",
+    match_all = [
+        ":linux_or_macos",
+        "@platforms//cpu:arm64",
+    ],
+)
+
+selects.config_setting_group(
+    name = "windows_x86_64",
+    match_all = [
+        "@platforms//os:windows",
+        "@platforms//cpu:x86_64",
+    ],
+)
+
+selects.config_setting_group(
+    name = "windows_arm64",
+    match_all = [
+        "@platforms//os:windows",
+        "@platforms//cpu:arm64",
+    ],
+)
+
+# Generate version headers expected by ggml.c and llama.cpp.
+genrule(
+    name = "gen_ggml_version_h",
+    srcs = ["ggml/src/ggml-version.h.in"],
+    outs = ["ggml/src/ggml-version.h"],
+    cmd = (
+        "sed " +
+        "-e 's/@GGML_VERSION@/1.2.0/g' " +
+        "-e 's/@GGML_BUILD_COMMIT@/v1.1.1/g' " +
+        "-e 's/@GGML_VERSION_MAJOR@/1/g' " +
+        "-e 's/@GGML_VERSION_MINOR@/2/g' " +
+        "-e 's/@GGML_VERSION_PATCH@/0/g' " +
+        "$< > $@"
+    ),
+)
+
+genrule(
+    name = "gen_llama_version_h",
+    srcs = ["src/llama-version.h.in"],
+    outs = ["src/llama-version.h"],
+    cmd = (
+        "sed " +
+        "-e 's/@LLAMA_VERSION@/1.1.1/g' " +
+        "-e 's/@LLAMA_BUILD_COMMIT@/v1.1.1/g' " +
+        "$< > $@"
+    ),
+)
+
+_COMMON_DEFINES = [
+    "GGML_SCHED_MAX_COPIES=4",
+    "GGML_USE_CPU",
+    "GGML_USE_CPU_REPACK",
+] + select({
+    "@platforms//os:linux": [
+        "_GNU_SOURCE",
+        "_XOPEN_SOURCE=600",
+    ],
+    "@platforms//os:macos": [
+        "_DARWIN_C_SOURCE",
+        "_XOPEN_SOURCE=600",
+        "GGML_USE_METAL",
+        "GGML_METAL_EMBED_LIBRARY",
+    ],
+    "@platforms//os:windows": [
+        "_CRT_SECURE_NO_WARNINGS",
+        "NOMINMAX",
+        "WIN32_LEAN_AND_MEAN",
+    ],
+    "//conditions:default": [],
+})
+
+_BASE_COPTS = select({
+    "@platforms//os:windows": [
+        "/w",
+        "/utf-8",
+    ],
+    "//conditions:default": [
+        "-fsigned-char",
+        "-w",
+    ],
+})
+
+_CPU_ARCH_DEFINES = select({
+    ":gcc_or_clang_x86_64": [
+        "GGML_AVX",
+        "GGML_AVX2",
+        "GGML_FMA",
+        "GGML_F16C",
+        "GGML_USE_LLAMAFILE",
+    ],
+    ":windows_x86_64": [
+        "GGML_AVX",
+        "GGML_AVX2",
+        "GGML_FMA",
+        "GGML_F16C",
+        "GGML_USE_LLAMAFILE",
+    ],
+    ":gcc_or_clang_arm64": [
+        "GGML_USE_LLAMAFILE",
+    ],
+    ":windows_arm64": [
+        "GGML_USE_LLAMAFILE",
+    ],
+    "//conditions:default": [],
+}) + select({
+    "@platforms//os:macos": [
+        "GGML_USE_ACCELERATE",
+        "ACCELERATE_NEW_LAPACK",
+        "ACCELERATE_LAPACK_ILP64",
+    ],
+    "//conditions:default": [],
+})
+
+_CPU_ARCH_COPTS = select({
+    ":gcc_or_clang_x86_64": [
+        "-mavx",
+        "-mavx2",
+        "-mfma",
+        "-mf16c",
+    ],
+    ":windows_x86_64": [
+        "/arch:AVX2",
+    ],
+    ":gcc_or_clang_arm64": [
+        "-march=armv8.2-a+fp16+dotprod",
+    ],
+    "//conditions:default": [],
+})
+
+cc_library(
+    name = "ggml_headers",
+    hdrs = glob([
+        "ggml/include/*.h",
+        "ggml/src/*.h",
+        "ggml/src/ggml-cpu/*.h",
+        "ggml/src/ggml-cpu/amx/*.h",
+        "ggml/src/ggml-cpu/llamafile/*.h",
+        "ggml/src/ggml-cpu/tiled/*.h",
+    ]) + [
+        ":gen_ggml_version_h",
+    ],
+    includes = [
+        "ggml/include",
+        "ggml/src",
+        "ggml/src/ggml-cpu",
+    ],
+    textual_hdrs = [
+        "ggml/src/ggml-common.h",
+    ],
+)
+
+cc_library(
+    name = "ggml_base",
+    srcs = [
+        "ggml/src/ggml.c",
+        "ggml/src/ggml.cpp",
+        "ggml/src/ggml-alloc.c",
+        "ggml/src/ggml-backend.cpp",
+        "ggml/src/ggml-backend-dl.cpp",
+        "ggml/src/ggml-backend-dl.h",
+        "ggml/src/ggml-backend-impl.h",
+        "ggml/src/ggml-backend-meta.cpp",
+        "ggml/src/ggml-backend-reg.cpp",
+        "ggml/src/ggml-opt.cpp",
+        "ggml/src/ggml-quants.c",
+        "ggml/src/ggml-quants.h",
+        "ggml/src/ggml-threading.cpp",
+        "ggml/src/ggml-threading.h",
+        "ggml/src/gguf.cpp",
+    ],
+    hdrs = [
+        "ggml/include/ggml.h",
+        "ggml/include/ggml-alloc.h",
+        "ggml/include/ggml-backend.h",
+        "ggml/include/ggml-cpu.h",
+        "ggml/include/ggml-cpp.h",
+        "ggml/include/ggml-opt.h",
+        "ggml/include/gguf.h",
+    ] + select({
+        "@platforms//os:macos": ["ggml/include/ggml-metal.h"],
+        "//conditions:default": [],
+    }),
+    conlyopts = select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["-std=c11"],
+    }),
+    copts = _BASE_COPTS,
+    defines = _COMMON_DEFINES,
+    includes = [
+        "ggml/include",
+        "ggml/src",
+    ],
+    linkopts = select({
+        "@platforms//os:linux": [
+            "-ldl",
+            "-lm",
+            "-lpthread",
+        ],
+        "@platforms//os:macos": [
+            "-lm",
+            "-lpthread",
+        ],
+        "//conditions:default": [],
+    }),
+    deps = [":ggml_headers"],
+    alwayslink = True,
+)
+
+cc_library(
+    name = "ggml_cpu",
+    srcs = [
+        "ggml/src/ggml-cpu/amx/amx.cpp",
+        "ggml/src/ggml-cpu/amx/amx.h",
+        "ggml/src/ggml-cpu/amx/common.h",
+        "ggml/src/ggml-cpu/amx/mmq.cpp",
+        "ggml/src/ggml-cpu/amx/mmq.h",
+        "ggml/src/ggml-cpu/arch-fallback.h",
+        "ggml/src/ggml-cpu/binary-ops.cpp",
+        "ggml/src/ggml-cpu/binary-ops.h",
+        "ggml/src/ggml-cpu/common.h",
+        "ggml/src/ggml-cpu/ggml-cpu.c",
+        "ggml/src/ggml-cpu/ggml-cpu.cpp",
+        "ggml/src/ggml-cpu/ggml-cpu-impl.h",
+        "ggml/src/ggml-cpu/hbm.cpp",
+        "ggml/src/ggml-cpu/hbm.h",
+        "ggml/src/ggml-cpu/llamafile/sgemm.cpp",
+        "ggml/src/ggml-cpu/llamafile/sgemm.h",
+        "ggml/src/ggml-cpu/ops.cpp",
+        "ggml/src/ggml-cpu/ops.h",
+        "ggml/src/ggml-cpu/quants.c",
+        "ggml/src/ggml-cpu/quants.h",
+        "ggml/src/ggml-cpu/repack.cpp",
+        "ggml/src/ggml-cpu/repack.h",
+        "ggml/src/ggml-cpu/simd-gemm.h",
+        "ggml/src/ggml-cpu/simd-mappings.h",
+        "ggml/src/ggml-cpu/tiled/tiled.cpp",
+        "ggml/src/ggml-cpu/tiled/tiled.h",
+        "ggml/src/ggml-cpu/tiled/tiled-kernel.cpp",
+        "ggml/src/ggml-cpu/tiled/tiled-kernel.h",
+        "ggml/src/ggml-cpu/traits.cpp",
+        "ggml/src/ggml-cpu/traits.h",
+        "ggml/src/ggml-cpu/unary-ops.cpp",
+        "ggml/src/ggml-cpu/unary-ops.h",
+        "ggml/src/ggml-cpu/vec.cpp",
+        "ggml/src/ggml-cpu/vec.h",
+    ] + select({
+        "@platforms//cpu:x86_64": [
+            "ggml/src/ggml-cpu/arch/x86/quants.c",
+            "ggml/src/ggml-cpu/arch/x86/repack.cpp",
+        ],
+        "@platforms//cpu:arm64": [
+            "ggml/src/ggml-cpu/arch/arm/quants.c",
+            "ggml/src/ggml-cpu/arch/arm/repack.cpp",
+        ],
+        "//conditions:default": [],
+    }),
+    conlyopts = select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["-std=c11"],
+    }),
+    copts = _BASE_COPTS + _CPU_ARCH_COPTS,
+    defines = _COMMON_DEFINES + _CPU_ARCH_DEFINES,
+    includes = [
+        "ggml/include",
+        "ggml/src",
+        "ggml/src/ggml-cpu",
+    ],
+    deps = [":ggml_headers"],
+    alwayslink = True,
+)
+
+# Embedded Metal shader library sources for macOS (mirrors ggml-metal/CMakeLists.txt).
+_METAL_KINDS = [
+    "fa_aux",
+    "fa_f16",
+    "fa_f32",
+    "fa_q4_0",
+    "fa_q4_1",
+    "fa_q5_0",
+    "fa_q5_1",
+    "fa_q8_0",
+    "fa_tensor",
+    "fa_vec_f16",
+    "fa_vec_f32",
+    "fa_vec_q4_0",
+    "fa_vec_q4_1",
+    "fa_vec_q5_0",
+    "fa_vec_q5_1",
+    "fa_vec_q8_0",
+    "mul_mv",
+    "mul_mv_mma",
+    "mul_mm",
+    "mul_mm_tensor",
+    "quantize",
+    "softmax",
+    "norm",
+    "unary",
+    "binbcast",
+    "reduce",
+    "tri",
+    "ssm",
+    "wkv",
+    "gated_delta_net",
+    "solve_tri",
+    "rope",
+    "conv",
+    "upscale",
+    "argsort",
+    "pool",
+    "misc",
+]
+
+genrule(
+    name = "gen_ggml_metal_embed_s",
+    srcs = [
+        "ggml/src/ggml-common.h",
+        "ggml/src/ggml-metal/ggml-metal-impl.h",
+        "ggml/src/ggml-metal/kernels/common.h",
+        "ggml/src/ggml-metal/kernels/dequantize.h",
+        "ggml/src/ggml-metal/kernels/quantize.h",
+        "ggml/src/ggml-metal/kernels/fa_common.metal",
+        "ggml/src/ggml-metal/kernels/fa_vec_common.metal",
+    ] + ["ggml/src/ggml-metal/kernels/%s.metal" % k for k in _METAL_KINDS],
+    outs = ["ggml-metal-embed-all.s"],
+    target_compatible_with = ["@platforms//os:macos"],
+    cmd = """python3 - <<'PY'
+import os, re
+
+outs_path = "$(location ggml-metal-embed-all.s)"
+srcs = "$(SRCS)".split()
+by_name = {os.path.basename(p): p for p in srcs}
+
+def read(name):
+    with open(by_name[name], "r", encoding="utf-8") as f:
+        return f.read()
+
+common_h = read("common.h")
+dequantize_h = read("dequantize.h")
+quantize_h = read("quantize.h")
+fa_common = read("fa_common.metal")
+fa_vec_common = read("fa_vec_common.metal")
+ggml_common = read("ggml-common.h")
+metal_impl = read("ggml-metal-impl.h")
+
+out_dir = os.path.dirname(outs_path)
+kinds = %s
+
+with open(outs_path, "w", encoding="utf-8") as out_s:
+    out_s.write(".section __DATA,__ggml_metallib\\n")
+    for kind in kinds:
+        src_text = read(kind + ".metal")
+        parts = [common_h]
+        if '#include "dequantize.h"' in src_text:
+            parts.append(dequantize_h)
+        if '#include "quantize.h"' in src_text:
+            parts.append(quantize_h)
+        if '#include "fa_common.metal"' in src_text:
+            parts.append(fa_common)
+        if '#include "fa_vec_common.metal"' in src_text:
+            parts.append(fa_vec_common)
+        parts.append(src_text)
+        combined = "\\n".join(parts)
+        lines = []
+        for line in combined.splitlines():
+            s = line.strip()
+            if s in (
+                '#include "common.h"',
+                '#include "dequantize.h"',
+                '#include "quantize.h"',
+                '#include "fa_common.metal"',
+                '#include "fa_vec_common.metal"',
+                '#pragma once',
+            ):
+                continue
+            if "__embed_ggml-common.h__" in line:
+                lines.append(ggml_common)
+                continue
+            if '#include "ggml-metal-impl.h"' in line:
+                lines.append(metal_impl)
+                continue
+            lines.append(line)
+        embed_text = "\\n".join(lines) + "\\n"
+        data = embed_text.encode("utf-8")
+        kind_sym = kind.replace("-", "_")
+        out_s.write(f".globl _ggml_metallib_{kind_sym}_start\\n")
+        out_s.write(f"_ggml_metallib_{kind_sym}_start:\\n")
+        for i in range(0, len(data), 16):
+            chunk = data[i:i + 16]
+            out_s.write(".byte " + ",".join(str(b) for b in chunk) + "\\n")
+        out_s.write(f".globl _ggml_metallib_{kind_sym}_end\\n")
+        out_s.write(f"_ggml_metallib_{kind_sym}_end:\\n")
+PY
+""" % repr(_METAL_KINDS),
+)
+
+objc_library(
+    name = "ggml_metal",
+    srcs = [
+        "ggml/src/ggml-metal/ggml-metal.cpp",
+        "ggml/src/ggml-metal/ggml-metal-common.cpp",
+        "ggml/src/ggml-metal/ggml-metal-common.h",
+        "ggml/src/ggml-metal/ggml-metal-context.h",
+        "ggml/src/ggml-metal/ggml-metal-context.m",
+        "ggml/src/ggml-metal/ggml-metal-device.cpp",
+        "ggml/src/ggml-metal/ggml-metal-device.h",
+        "ggml/src/ggml-metal/ggml-metal-device.m",
+        "ggml/src/ggml-metal/ggml-metal-fusion.cpp",
+        "ggml/src/ggml-metal/ggml-metal-fusion.h",
+        "ggml/src/ggml-metal/ggml-metal-impl.h",
+        "ggml/src/ggml-metal/ggml-metal-ops.cpp",
+        "ggml/src/ggml-metal/ggml-metal-ops.h",
+        "ggml/src/ggml-metal/ggml-metal-tuning.cpp",
+        "ggml/src/ggml-metal/ggml-metal-tuning.h",
+        ":gen_ggml_metal_embed_s",
+    ],
+    hdrs = ["ggml/include/ggml-metal.h"],
+    copts = [
+        "-fsigned-char",
+        "-w",
+    ],
+    defines = _COMMON_DEFINES,
+    includes = [
+        "ggml/include",
+        "ggml/src",
+        "ggml/src/ggml-metal",
+    ],
+    sdk_frameworks = [
+        "Accelerate",
+        "Foundation",
+        "Metal",
+        "MetalKit",
+    ],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [":ggml_headers"],
+    alwayslink = True,
+)
+
+cc_library(
+    name = "llama",
+    srcs = [
+        "src/llama.cpp",
+        "src/llama-adapter.cpp",
+        "src/llama-adapter.h",
+        "src/llama-arch.cpp",
+        "src/llama-arch.h",
+        "src/llama-batch.cpp",
+        "src/llama-batch.h",
+        "src/llama-chat.cpp",
+        "src/llama-chat.h",
+        "src/llama-context.cpp",
+        "src/llama-context.h",
+        "src/llama-cparams.cpp",
+        "src/llama-cparams.h",
+        "src/llama-ext.h",
+        "src/llama-grammar.cpp",
+        "src/llama-grammar.h",
+        "src/llama-graph.cpp",
+        "src/llama-graph.h",
+        "src/llama-hparams.cpp",
+        "src/llama-hparams.h",
+        "src/llama-impl.cpp",
+        "src/llama-impl.h",
+        "src/llama-io.cpp",
+        "src/llama-io.h",
+        "src/llama-kv-cache.cpp",
+        "src/llama-kv-cache.h",
+        "src/llama-kv-cache-dsa.cpp",
+        "src/llama-kv-cache-dsa.h",
+        "src/llama-kv-cache-dsa-iswa.cpp",
+        "src/llama-kv-cache-dsa-iswa.h",
+        "src/llama-kv-cache-dsv4.cpp",
+        "src/llama-kv-cache-dsv4.h",
+        "src/llama-kv-cache-iswa.cpp",
+        "src/llama-kv-cache-iswa.h",
+        "src/llama-kv-cache-msa.cpp",
+        "src/llama-kv-cache-msa.h",
+        "src/llama-kv-cells.h",
+        "src/llama-memory.cpp",
+        "src/llama-memory.h",
+        "src/llama-memory-hybrid.cpp",
+        "src/llama-memory-hybrid.h",
+        "src/llama-memory-hybrid-idx.cpp",
+        "src/llama-memory-hybrid-idx.h",
+        "src/llama-memory-hybrid-iswa.cpp",
+        "src/llama-memory-hybrid-iswa.h",
+        "src/llama-memory-recurrent.cpp",
+        "src/llama-memory-recurrent.h",
+        "src/llama-mmap.cpp",
+        "src/llama-mmap.h",
+        "src/llama-model.cpp",
+        "src/llama-model.h",
+        "src/llama-model-loader.cpp",
+        "src/llama-model-loader.h",
+        "src/llama-model-saver.cpp",
+        "src/llama-model-saver.h",
+        "src/llama-moe-cache.cpp",
+        "src/llama-moe-cache.h",
+        "src/llama-quant.cpp",
+        "src/llama-quant.h",
+        "src/llama-sampler.cpp",
+        "src/llama-sampler.h",
+        "src/llama-vocab.cpp",
+        "src/llama-vocab.h",
+        "src/unicode.cpp",
+        "src/unicode.h",
+        "src/unicode-data.cpp",
+        "src/unicode-data.h",
+        ":gen_llama_version_h",
+    ] + glob(["src/models/*.cpp", "src/models/*.h"]),
+    hdrs = [
+        "include/llama.h",
+        "include/llama-cpp.h",
+    ],
+    copts = _BASE_COPTS,
+    defines = _COMMON_DEFINES,
+    includes = [
+        "ggml/include",
+        "include",
+        "src",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":ggml_base",
+        ":ggml_cpu",
+    ] + select({
+        "@platforms//os:macos": [":ggml_metal"],
+        "//conditions:default": [],
+    }),
+)

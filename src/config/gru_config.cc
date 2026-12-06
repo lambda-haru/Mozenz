@@ -483,65 +483,58 @@ std::string GruConfigManager::ResolveUserModelFilePath(
   return "";
 }
 
-std::string GruConfigManager::ResolveProfileUserModelFilePath(
-    const std::string& profile_name,
-    const std::string& user_specified) {
+namespace {
+
+std::string ResolveProfileBinaryFilePath(const std::string& profile_name,
+                                         const std::string& user_specified,
+                                         absl::string_view default_stem) {
   const std::string prof = (profile_name.empty() || profile_name == "default")
                                ? "default"
                                : profile_name;
+  const std::string default_filename =
+      (prof == "default") ? absl::StrCat(default_stem, ".bin")
+                          : absl::StrCat(default_stem, "_", prof, ".bin");
 
   if (user_specified.empty()) {
-    const std::string filename = (prof == "default")
-                                     ? "grumodel_user.bin"
-                                     : ("grumodel_user_" + prof + ".bin");
-    MigrateLegacyFilesOnce();
     if (IsInTestEnvironment()) {
       const std::string test_profile_dir = SystemUtil::GetUserProfileDirectory();
       if (!test_profile_dir.empty()) {
         std::error_code ec;
         if (std::filesystem::exists(test_profile_dir, ec) ||
             std::filesystem::create_directories(test_profile_dir, ec)) {
-          return FileUtil::JoinPath(test_profile_dir, filename);
+          return FileUtil::JoinPath(test_profile_dir, default_filename);
         }
       }
       if (const char* test_tmpdir = std::getenv("TEST_TMPDIR")) {
         if (test_tmpdir[0] != '\0') {
-          return FileUtil::JoinPath(test_tmpdir, filename);
+          return FileUtil::JoinPath(test_tmpdir, default_filename);
         }
       }
     }
     const auto dirs = GetUserProfileCandidateDirs();
     for (const auto& dir : dirs) {
-      const std::string p = FileUtil::JoinPath(dir, filename);
+      const std::string p = FileUtil::JoinPath(dir, default_filename);
       if (std::filesystem::exists(p)) {
         return p;
       }
     }
     if (!dirs.empty()) {
-      return FileUtil::JoinPath(dirs.front(), filename);
+      return FileUtil::JoinPath(dirs.front(), default_filename);
     }
     return "";
   }
 
-  // user_specified is provided.
   std::string path = ExpandTilde(user_specified);
   std::string dir = FileUtil::Dirname(path);
   std::string basename = FileUtil::Basename(path);
 
-  // If basename starts with grumodel_user:
-  // e.g. grumodel_user.bin, grumodel_user_business.bin, grumodel_user_business_business.bin
-  if (absl::StartsWith(basename, "grumodel_user")) {
-    std::string new_basename = (prof == "default")
-                                   ? "grumodel_user.bin"
-                                   : ("grumodel_user_" + prof + ".bin");
+  if (absl::StartsWith(basename, default_stem)) {
     if (dir.empty()) {
-      return ResolveProfileUserModelFilePath(prof, "");
+      return ResolveProfileBinaryFilePath(prof, "", default_stem);
     }
-    return FileUtil::JoinPath(dir, new_basename);
+    return FileUtil::JoinPath(dir, default_filename);
   }
 
-  // For generic custom names like /path/to/custom_model.bin:
-  // Strip known profile suffixes if already present (e.g. _business.bin, _coding.bin, etc.)
   const std::string ext = ".bin";
   std::string stem = basename;
   bool has_bin = false;
@@ -550,7 +543,6 @@ std::string GruConfigManager::ResolveProfileUserModelFilePath(
     has_bin = true;
   }
 
-  // Remove existing profile suffix if present (e.g., _business, _business_business)
   static const char* kKnownProfiles[] = {
       "default", "business", "coding", "casual", "creative", "instant"};
   bool stripped = true;
@@ -584,6 +576,75 @@ std::string GruConfigManager::ResolveProfileUserModelFilePath(
     return new_basename;
   }
   return FileUtil::JoinPath(dir, new_basename);
+}
+
+}  // namespace
+
+std::string GruConfigManager::ResolveZenzaiModelFilePath(
+    const std::string& user_specified) {
+  MigrateLegacyFilesOnce();
+  if (!user_specified.empty()) {
+    const std::string expanded = ExpandTilde(user_specified);
+    if (std::filesystem::exists(expanded)) {
+      return expanded;
+    }
+    if (std::filesystem::path(expanded).is_relative()) {
+      for (const auto& dir : GetCandidateModelSearchDirs()) {
+        const std::string p = FileUtil::JoinPath(dir, expanded);
+        if (std::filesystem::exists(p)) return p;
+      }
+      for (const auto& dev_prefix : {"models", "../models"}) {
+        const std::string p = FileUtil::JoinPath(dev_prefix, expanded);
+        if (std::filesystem::exists(p)) return p;
+      }
+    }
+    if (const char* test_srcdir = std::getenv("TEST_SRCDIR")) {
+      std::string p = FileUtil::JoinPath(test_srcdir, user_specified);
+      if (std::filesystem::exists(p)) return p;
+      p = FileUtil::JoinPath(
+          test_srcdir, FileUtil::JoinPath("_main", user_specified));
+      if (std::filesystem::exists(p)) return p;
+    }
+    return "";
+  }
+
+  // Keep unrelated unit tests isolated from developer/system GGUF files unless
+  // zenzai_model_path was explicitly configured.
+  if (IsInTestEnvironment()) {
+    return "";
+  }
+
+  static const char* const kDefaultZenzaiModels[] = {
+      "zenz-v3.2-small-Q5_K_M.gguf",
+      "zenz-v3.2-xsmall-Q5_K_M.gguf",
+  };
+  for (const char* fname : kDefaultZenzaiModels) {
+    for (const auto& dir : GetCandidateModelSearchDirs()) {
+      const std::string p = FileUtil::JoinPath(dir, fname);
+      if (std::filesystem::exists(p)) return p;
+    }
+    for (const auto& dev_prefix : {"models", "../models"}) {
+      const std::string p = FileUtil::JoinPath(dev_prefix, fname);
+      if (std::filesystem::exists(p)) return p;
+    }
+  }
+  return "";
+}
+
+std::string GruConfigManager::ResolveProfileZenzaiNgramFilePath(
+    const std::string& profile_name,
+    const std::string& user_specified) {
+  MigrateLegacyFilesOnce();
+  return ResolveProfileBinaryFilePath(profile_name, user_specified,
+                                      "zenzai_user_ngram");
+}
+
+std::string GruConfigManager::ResolveProfileUserModelFilePath(
+    const std::string& profile_name,
+    const std::string& user_specified) {
+  MigrateLegacyFilesOnce();
+  return ResolveProfileBinaryFilePath(profile_name, user_specified,
+                                      "grumodel_user");
 }
 
 namespace {
@@ -775,6 +836,7 @@ std::map<std::string, GruPenaltyConfig> GruConfigManager::GetBuiltinDefaultProfi
   business.online_learning_rate = 0.02000;
   business.online_learning_weight_decay = 0.00500;
   business.resegment_threshold = 800.0;
+  business.zenzai_style = "丁寧なビジネス文書";
   map["business"] = business;
 
   // 2. Coding profile: programming, identifiers, low alphabet penalty, technical katakana, English fallback
@@ -785,6 +847,7 @@ std::map<std::string, GruPenaltyConfig> GruConfigManager::GetBuiltinDefaultProfi
   coding.english_fallback_cost_threshold = 10000.0;
   coding.online_learning_rate = 0.08000;
   coding.resegment_threshold = 500.0;
+  coding.zenzai_topic = "プログラミング・技術";
   map["coding"] = coding;
 
   // 3. Casual / SNS profile: relaxed emoji penalty, slangs, colloquial speech
@@ -794,6 +857,7 @@ std::map<std::string, GruPenaltyConfig> GruConfigManager::GetBuiltinDefaultProfi
   casual.katakana_multiplier = 1.00;
   casual.hiragana_multiplier = 1.00;
   casual.online_learning_rate = 0.10000;
+  casual.zenzai_style = "カジュアルな日常会話";
   map["casual"] = casual;
 
   // 4. Creative profile: literary nuance, higher GRU score weight, responsive resegmentation
@@ -802,6 +866,7 @@ std::map<std::string, GruPenaltyConfig> GruConfigManager::GetBuiltinDefaultProfi
   creative.gru_score_weight = 1200.0;
   creative.resegment_threshold = 400.0;
   creative.katakana_multiplier = 1.20;
+  creative.zenzai_style = "小説・文芸";
   map["creative"] = creative;
 
   // 5. Instant profile: extreme learning rate for immediate one-shot adaptation
@@ -913,6 +978,11 @@ bool GruConfigManager::DeleteProfile(
     if (!model_path.empty()) {
       std::filesystem::remove(model_path, ec);
     }
+    const std::string zenzai_ngram_path =
+        ResolveProfileZenzaiNgramFilePath(prof, config->zenzai_user_ngram_path);
+    if (!zenzai_ngram_path.empty()) {
+      std::filesystem::remove(zenzai_ngram_path, ec);
+    }
     const std::string alpha_path = ResolveProfileAlphaStateFilePath(prof);
     if (!alpha_path.empty()) {
       std::filesystem::remove(alpha_path, ec);
@@ -937,6 +1007,7 @@ GruPenaltyConfig GruConfigManager::GetEffectiveProfileConfig(
     GruPenaltyConfig eff = root_config;
     eff.current_profile = "default";
     eff.gru_user_model_path = ResolveProfileUserModelFilePath("default", root_config.gru_user_model_path);
+    eff.zenzai_user_ngram_path = ResolveProfileZenzaiNgramFilePath("default", root_config.zenzai_user_ngram_path);
     return eff;
   }
 
@@ -968,6 +1039,10 @@ GruPenaltyConfig GruConfigManager::GetEffectiveProfileConfig(
     eff.enable_instant_mode = p.enable_instant_mode;
     eff.instant_learning_rate = p.instant_learning_rate;
     eff.instant_max_weight_delta = p.instant_max_weight_delta;
+    if (!p.zenzai_topic.empty()) eff.zenzai_topic = p.zenzai_topic;
+    if (!p.zenzai_style.empty()) eff.zenzai_style = p.zenzai_style;
+    if (!p.zenzai_profile.empty()) eff.zenzai_profile = p.zenzai_profile;
+    if (!p.zenzai_preference.empty()) eff.zenzai_preference = p.zenzai_preference;
   }
 
   auto it_custom = root_config.profiles.find(profile_name);
@@ -994,9 +1069,26 @@ GruPenaltyConfig GruConfigManager::GetEffectiveProfileConfig(
     eff.enable_instant_mode = p.enable_instant_mode;
     eff.instant_learning_rate = p.instant_learning_rate;
     eff.instant_max_weight_delta = p.instant_max_weight_delta;
+    if (!p.neural_engine_mode.empty()) eff.neural_engine_mode = p.neural_engine_mode;
+    eff.enable_zenzai_rewriter = p.enable_zenzai_rewriter;
+    if (!p.zenzai_model_path.empty()) eff.zenzai_model_path = p.zenzai_model_path;
+    if (!p.zenzai_prompt_version.empty()) eff.zenzai_prompt_version = p.zenzai_prompt_version;
+    eff.zenzai_profile = p.zenzai_profile;
+    eff.zenzai_topic = p.zenzai_topic;
+    eff.zenzai_style = p.zenzai_style;
+    eff.zenzai_preference = p.zenzai_preference;
+    eff.zenzai_live_latency_budget_ms = p.zenzai_live_latency_budget_ms;
+    eff.zenzai_live_timeout_ms = p.zenzai_live_timeout_ms;
+    eff.zenzai_conversion_timeout_ms = p.zenzai_conversion_timeout_ms;
+    eff.zenzai_live_escalation_min_chars = p.zenzai_live_escalation_min_chars;
+    eff.zenzai_live_low_confidence_margin = p.zenzai_live_low_confidence_margin;
+    eff.enable_zenzai_personalization = p.enable_zenzai_personalization;
+    eff.zenzai_personalization_scale = p.zenzai_personalization_scale;
+    eff.zenzai_instant_boost = p.zenzai_instant_boost;
   }
 
   eff.gru_user_model_path = ResolveProfileUserModelFilePath(profile_name, root_config.gru_user_model_path);
+  eff.zenzai_user_ngram_path = ResolveProfileZenzaiNgramFilePath(profile_name, root_config.zenzai_user_ngram_path);
   return eff;
 }
 
@@ -1346,6 +1438,32 @@ InlineCommandResult GruConfigManager::ExecuteInlineCommandCandidate(
     return result;
   }
 
+  constexpr absl::string_view kEnginePrefix = "MoGRU: エンジン切替 [";
+  if (absl::StartsWith(candidate_value, kEnginePrefix) &&
+      absl::EndsWith(candidate_value, "]")) {
+    const std::string mode_str = absl::AsciiStrToLower(candidate_value.substr(
+        kEnginePrefix.size(), candidate_value.size() - kEnginePrefix.size() - 1));
+    if (mode_str == "auto" || mode_str == "zenzai" || mode_str == "gru") {
+      GruPenaltyConfig root_config = LoadConfig(config_path);
+      root_config.neural_engine_mode = mode_str;
+      const std::string active_prof =
+          ResolveActiveProfileForContext(root_config, context);
+      if (auto it = root_config.profiles.find(active_prof);
+          it != root_config.profiles.end()) {
+        it->second.neural_engine_mode = mode_str;
+      }
+      SaveConfig(root_config, config_path);
+      InvalidateConfigCache();
+      result.handled = true;
+      result.config_saved = true;
+      result.active_profile = active_prof;
+      if (out_root_config != nullptr) {
+        *out_root_config = root_config;
+      }
+      return result;
+    }
+  }
+
   return result;
 }
 
@@ -1626,6 +1744,75 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
       config.instant_learning_rate,
       config.instant_max_weight_delta);
 
+  const std::string zenzai_ini = absl::StrFormat(
+      "\n"
+      "# ==============================================================================\n"
+      "# Zenzai ニューラル変換 & ハイブリッド自動切替 (GRU + Zenzai)\n"
+      "# ==============================================================================\n"
+      "\n"
+      "# 【ニューラルエンジン動作モード】 (初期値: auto)\n"
+      "# - auto: ライブ変換は高速なGRUから開始し状況に応じてZenzaiへ昇格、通常変換はZenzai優先\n"
+      "# - zenzai: 常に Zenzai を使用\n"
+      "# - gru: 常に GRU を使用\n"
+      "neural_engine_mode = %s\n"
+      "\n"
+      "# 【Zenzai リライターの有効化】 (初期値: true)\n"
+      "enable_zenzai_rewriter = %s\n"
+      "\n"
+      "# 【Zenzai GGUF モデルファイルのパス】 (初期値: 空欄 = zenz-v3.2-small-Q5_K_M.gguf を自動検出)\n"
+      "zenzai_model_path = %s\n"
+      "\n"
+      "# 【Zenzai プロンプト形式バージョン】 (初期値: v3)\n"
+      "zenzai_prompt_version = %s\n"
+      "\n"
+      "# 【Zenzai プロファイル/トピック/スタイル/嗜好制御トークン】\n"
+      "zenzai_profile = %s\n"
+      "zenzai_topic = %s\n"
+      "zenzai_style = %s\n"
+      "zenzai_preference = %s\n"
+      "\n"
+      "# 【Zenzai 左右コンテキスト最大文字数】\n"
+      "zenzai_max_left_context_chars = %d\n"
+      "zenzai_max_right_context_chars = %d\n"
+      "\n"
+      "# 【Zenzai 推論スレッド数 / GPUオフロード層数】 (0=自動, -1=OS標準自動)\n"
+      "zenzai_threads = %d\n"
+      "zenzai_gpu_layers = %d\n"
+      "\n"
+      "# 【Zenzai 自動切替レイテンシ予算・タイムアウト (ms) / 昇格閾値】\n"
+      "zenzai_live_latency_budget_ms = %d\n"
+      "zenzai_live_timeout_ms = %d\n"
+      "zenzai_conversion_timeout_ms = %d\n"
+      "zenzai_live_escalation_min_chars = %d\n"
+      "zenzai_live_low_confidence_margin = %.1f\n"
+      "\n"
+      "# 【Zenzai 個人 N-gram パーソナライズ学習】\n"
+      "enable_zenzai_personalization = %s\n"
+      "zenzai_personalization_scale = %.2f\n"
+      "zenzai_instant_boost = %.2f\n"
+      "zenzai_user_ngram_path = %s\n",
+      config.neural_engine_mode.empty() ? "auto" : config.neural_engine_mode.c_str(),
+      config.enable_zenzai_rewriter ? "true" : "false",
+      config.zenzai_model_path,
+      config.zenzai_prompt_version.empty() ? "v3" : config.zenzai_prompt_version.c_str(),
+      config.zenzai_profile,
+      config.zenzai_topic,
+      config.zenzai_style,
+      config.zenzai_preference,
+      config.zenzai_max_left_context_chars,
+      config.zenzai_max_right_context_chars,
+      config.zenzai_threads,
+      config.zenzai_gpu_layers,
+      config.zenzai_live_latency_budget_ms,
+      config.zenzai_live_timeout_ms,
+      config.zenzai_conversion_timeout_ms,
+      config.zenzai_live_escalation_min_chars,
+      config.zenzai_live_low_confidence_margin,
+      config.enable_zenzai_personalization ? "true" : "false",
+      config.zenzai_personalization_scale,
+      config.zenzai_instant_boost,
+      config.zenzai_user_ngram_path);
+
   std::map<std::string, GruPenaltyConfig> effective_profiles;
   for (const auto& kv : GetBuiltinDefaultProfiles(config)) {
     if (config.deleted_profiles.count(kv.first) == 0) {
@@ -1638,7 +1825,7 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
     }
   }
 
-  std::string result = base_ini;
+  std::string result = base_ini + zenzai_ini;
   if (!config.deleted_profiles.empty()) {
     result += absl::StrFormat(
         "\n# 【削除された組み込みプロファイル一覧】\n"
@@ -1720,6 +1907,21 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
     }
     if (p.instant_max_weight_delta != config.instant_max_weight_delta) {
       result += absl::StrFormat("instant_max_weight_delta = %.2f\n", p.instant_max_weight_delta);
+    }
+    if (p.neural_engine_mode != config.neural_engine_mode) {
+      result += absl::StrFormat("neural_engine_mode = %s\n", p.neural_engine_mode);
+    }
+    if (p.zenzai_profile != config.zenzai_profile) {
+      result += absl::StrFormat("zenzai_profile = %s\n", p.zenzai_profile);
+    }
+    if (p.zenzai_topic != config.zenzai_topic) {
+      result += absl::StrFormat("zenzai_topic = %s\n", p.zenzai_topic);
+    }
+    if (p.zenzai_style != config.zenzai_style) {
+      result += absl::StrFormat("zenzai_style = %s\n", p.zenzai_style);
+    }
+    if (p.zenzai_preference != config.zenzai_preference) {
+      result += absl::StrFormat("zenzai_preference = %s\n", p.zenzai_preference);
     }
   }
 
@@ -1974,6 +2176,36 @@ void GruConfigManager::EnsureConfigFileExists(const std::string& path) {
         "\n# 【インスタントモード時の1確定あたりの最大重み変化量】 (初期値: 2.0)\n"
         "instant_max_weight_delta = 2.0\n";
   }
+  if (content.find("neural_engine_mode") == std::string::npos) {
+    append_content +=
+        "\n# 【ニューラルエンジン動作モード】 (初期値: auto)\n"
+        "neural_engine_mode = auto\n";
+  }
+  if (content.find("enable_zenzai_rewriter") == std::string::npos) {
+    append_content +=
+        "\n# 【Zenzai リライターの有効化】 (初期値: true)\n"
+        "enable_zenzai_rewriter = true\n";
+  }
+  if (content.find("zenzai_model_path") == std::string::npos) {
+    append_content +=
+        "\n# 【Zenzai GGUF モデルファイルのパス】 (空欄 = zenz-v3.2-small-Q5_K_M.gguf)\n"
+        "zenzai_model_path = \n";
+  }
+  if (content.find("zenzai_prompt_version") == std::string::npos) {
+    append_content +=
+        "\n# 【Zenzai プロンプト形式バージョン】 (初期値: v3)\n"
+        "zenzai_prompt_version = v3\n";
+  }
+  if (content.find("zenzai_live_latency_budget_ms") == std::string::npos) {
+    append_content +=
+        "\n# 【Zenzai ライブ変換レイテンシ予算 (ms)】 (初期値: 35)\n"
+        "zenzai_live_latency_budget_ms = 35\n";
+  }
+  if (content.find("enable_zenzai_personalization") == std::string::npos) {
+    append_content +=
+        "\n# 【Zenzai 個人 N-gram パーソナライズ学習の有効化】 (初期値: true)\n"
+        "enable_zenzai_personalization = true\n";
+  }
 
   if (!append_content.empty()) {
     std::ofstream ofs(path, std::ios::app);
@@ -2189,6 +2421,94 @@ void ApplyConfigKeyValue(GruPenaltyConfig* config,
     if (absl::SimpleAtob(val, &b)) config->enable_instant_mode = b;
     return;
   }
+  if (key == "neural_engine_mode") {
+    const std::string lower = absl::AsciiStrToLower(val);
+    if (lower == "auto" || lower == "zenzai" || lower == "gru") {
+      config->neural_engine_mode = lower;
+    }
+    return;
+  }
+  if (key == "enable_zenzai_rewriter") {
+    bool b = true;
+    if (absl::SimpleAtob(val, &b)) config->enable_zenzai_rewriter = b;
+    return;
+  }
+  if (key == "zenzai_model_path") {
+    config->zenzai_model_path = std::string(val);
+    return;
+  }
+  if (key == "zenzai_prompt_version") {
+    const std::string lower = absl::AsciiStrToLower(val);
+    if (lower == "v1" || lower == "v2" || lower == "v2.5" || lower == "v3") {
+      config->zenzai_prompt_version = lower;
+    }
+    return;
+  }
+  if (key == "zenzai_profile") {
+    config->zenzai_profile = std::string(val);
+    return;
+  }
+  if (key == "zenzai_topic") {
+    config->zenzai_topic = std::string(val);
+    return;
+  }
+  if (key == "zenzai_style") {
+    config->zenzai_style = std::string(val);
+    return;
+  }
+  if (key == "zenzai_preference") {
+    config->zenzai_preference = std::string(val);
+    return;
+  }
+  if (key == "zenzai_user_ngram_path") {
+    config->zenzai_user_ngram_path = std::string(val);
+    return;
+  }
+  if (key == "enable_zenzai_personalization") {
+    bool b = true;
+    if (absl::SimpleAtob(val, &b)) config->enable_zenzai_personalization = b;
+    return;
+  }
+  if (key == "zenzai_max_left_context_chars") {
+    int32_t v = 64;
+    if (absl::SimpleAtoi(val, &v) && v >= 0) config->zenzai_max_left_context_chars = v;
+    return;
+  }
+  if (key == "zenzai_max_right_context_chars") {
+    int32_t v = 32;
+    if (absl::SimpleAtoi(val, &v) && v >= 0) config->zenzai_max_right_context_chars = v;
+    return;
+  }
+  if (key == "zenzai_threads") {
+    int32_t v = 0;
+    if (absl::SimpleAtoi(val, &v) && v >= 0) config->zenzai_threads = v;
+    return;
+  }
+  if (key == "zenzai_gpu_layers") {
+    int32_t v = -1;
+    if (absl::SimpleAtoi(val, &v)) config->zenzai_gpu_layers = v;
+    return;
+  }
+  if (key == "zenzai_live_latency_budget_ms") {
+    int32_t v = 35;
+    if (absl::SimpleAtoi(val, &v) && v >= 1) config->zenzai_live_latency_budget_ms = v;
+    return;
+  }
+  if (key == "zenzai_live_timeout_ms") {
+    int32_t v = 80;
+    if (absl::SimpleAtoi(val, &v) && v >= 1) config->zenzai_live_timeout_ms = v;
+    return;
+  }
+  if (key == "zenzai_conversion_timeout_ms") {
+    int32_t v = 300;
+    if (absl::SimpleAtoi(val, &v) && v >= 1) config->zenzai_conversion_timeout_ms = v;
+    return;
+  }
+  if (key == "zenzai_live_escalation_min_chars") {
+    int32_t v = 4;
+    if (absl::SimpleAtoi(val, &v) && v >= 1) config->zenzai_live_escalation_min_chars = v;
+    return;
+  }
 
   double d = 0.0;
   if (absl::SimpleAtod(val, &d)) {
@@ -2196,6 +2516,12 @@ void ApplyConfigKeyValue(GruPenaltyConfig* config,
       config->instant_learning_rate = d;
     } else if (key == "instant_max_weight_delta") {
       config->instant_max_weight_delta = d;
+    } else if (key == "zenzai_live_low_confidence_margin") {
+      config->zenzai_live_low_confidence_margin = d;
+    } else if (key == "zenzai_personalization_scale") {
+      config->zenzai_personalization_scale = d;
+    } else if (key == "zenzai_instant_boost") {
+      config->zenzai_instant_boost = d;
     } else if (key == "english_fallback_cost_threshold") {
       config->english_fallback_cost_threshold = d;
     } else if (key == "gru_score_weight" || key == "score_weight") {
@@ -2472,6 +2798,28 @@ void GruConfigManager::ApplyEnvOverrides(GruPenaltyConfig* config) {
   if (const char* e = std::getenv("MOZC_GRU_SHOW_PROFILE_IN_MODE_INDICATOR")) {
     bool b = true;
     if (absl::SimpleAtob(e, &b)) config->show_profile_in_mode_indicator = b;
+  }
+  if (const char* e = std::getenv("MOZC_NEURAL_ENGINE_MODE")) {
+    const std::string lower = absl::AsciiStrToLower(absl::StripAsciiWhitespace(e));
+    if (lower == "auto" || lower == "zenzai" || lower == "gru") {
+      config->neural_engine_mode = lower;
+    }
+  }
+  if (const char* e = std::getenv("MOZC_ZENZAI_ENABLE")) {
+    bool b = true;
+    if (absl::SimpleAtob(e, &b)) config->enable_zenzai_rewriter = b;
+  }
+  if (const char* e = std::getenv("MOZC_ZENZAI_MODEL_PATH")) {
+    if (e[0] != '\0') config->zenzai_model_path = e;
+  }
+  if (const char* e = std::getenv("MOZC_ZENZAI_PROMPT_VERSION")) {
+    const std::string lower = absl::AsciiStrToLower(absl::StripAsciiWhitespace(e));
+    if (lower == "v1" || lower == "v2" || lower == "v2.5" || lower == "v3") {
+      config->zenzai_prompt_version = lower;
+    }
+  }
+  if (const char* e = std::getenv("MOZC_ZENZAI_USER_NGRAM_PATH")) {
+    if (e[0] != '\0') config->zenzai_user_ngram_path = e;
   }
 }
 

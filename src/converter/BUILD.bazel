@@ -84,6 +84,7 @@ mozc_cc_library(
         "//prediction:__pkg__",
         "//rewriter:__pkg__",
         "//session:__pkg__",
+        "//zenzai:__pkg__",
     ],
     deps = [
         ":attribute",
@@ -165,6 +166,7 @@ mozc_cc_library(
         "//prediction:__pkg__",
         "//request:__pkg__",
         "//rewriter:__pkg__",
+        "//zenzai:__pkg__",
     ],
     deps = [
         "@com_google_absl//absl/container:fixed_array",

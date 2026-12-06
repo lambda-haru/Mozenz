@@ -66,6 +66,7 @@
 #include "rewriter/variants_rewriter.h"
 #include "rewriter/version_rewriter.h"
 #include "rewriter/zipcode_rewriter.h"
+#include "rewriter/zenzai_rewriter.h"
 
 #ifdef __APPLE__
 #include <TargetConditionals.h>  // for TARGET_OS_IPHONE
@@ -174,7 +175,17 @@ Rewriter::Rewriter(const engine::Modules& modules,
   AddRewriter(std::make_unique<SmallLetterRewriter>());
   AddRewriter(std::make_unique<EnglishFallbackRewriter>(pos_matcher,
                                                         immutable_converter));
-  AddRewriter(std::make_unique<GruRewriter>(immutable_converter));
+  auto gru_rewriter = std::make_unique<GruRewriter>(immutable_converter);
+  GruRewriter* gru_ptr = gru_rewriter.get();
+  auto zenzai_rewriter =
+      std::make_unique<ZenzaiRewriter>(immutable_converter, gru_ptr);
+  ZenzaiRewriter* zenzai_ptr = zenzai_rewriter.get();
+  gru_ptr->set_zenzai_active_callback(
+      [zenzai_ptr](const ConversionRequest& req, const Segments& segs) {
+        return zenzai_ptr->ShouldHandle(req, segs);
+      });
+  AddRewriter(std::move(gru_rewriter));
+  AddRewriter(std::move(zenzai_rewriter));
 
   if (absl::GetFlag(FLAGS_use_history_rewriter)) {
     AddRewriter(std::make_unique<UserBoundaryHistoryRewriter>());

@@ -329,6 +329,68 @@ TEST_F(GruConfigModeIndicatorTest, WindowProfileOverrideLruEviction) {
   EXPECT_EQ(GruConfigManager::GetWindowProfileOverride("w:1024"), "");
 }
 
+TEST_F(GruConfigModeIndicatorTest, ZenzaiConfigRoundTripProfilesAndInlineSwitch) {
+  GruPenaltyConfig cfg;
+  cfg.neural_engine_mode = "zenzai";
+  cfg.zenzai_prompt_version = "v2";
+  cfg.zenzai_profile = "開発者";
+  cfg.zenzai_live_latency_budget_ms = 42;
+  cfg.zenzai_personalization_scale = 2.25;
+  cfg.zenzai_instant_boost = 5.5;
+  ASSERT_TRUE(GruConfigManager::SaveConfig(cfg, config_file_));
+
+  const GruPenaltyConfig loaded = GruConfigManager::LoadConfig(config_file_);
+  EXPECT_EQ(loaded.neural_engine_mode, "zenzai");
+  EXPECT_EQ(loaded.zenzai_prompt_version, "v2");
+  EXPECT_EQ(loaded.zenzai_profile, "開発者");
+  EXPECT_EQ(loaded.zenzai_live_latency_budget_ms, 42);
+  EXPECT_DOUBLE_EQ(loaded.zenzai_personalization_scale, 2.25);
+  EXPECT_DOUBLE_EQ(loaded.zenzai_instant_boost, 5.5);
+
+  const GruPenaltyConfig coding_eff =
+      GruConfigManager::GetEffectiveProfileConfig(loaded, "coding");
+  EXPECT_EQ(coding_eff.zenzai_topic, "プログラミング・技術");
+  EXPECT_NE(coding_eff.zenzai_user_ngram_path.find("zenzai_user_ngram_coding.bin"),
+            std::string::npos);
+
+  // Test inline engine switching command.
+  GruPenaltyConfig out_cfg;
+  const InlineCommandResult eng_res =
+      GruConfigManager::ExecuteInlineCommandCandidate(
+          "MoGRU: エンジン切替 [gru]", nullptr, config_file_, &out_cfg);
+  EXPECT_TRUE(eng_res.handled);
+  EXPECT_TRUE(eng_res.config_saved);
+  EXPECT_EQ(GruConfigManager::LoadConfig(config_file_).neural_engine_mode, "gru");
+
+  // ResolveZenzaiModelFilePath stays empty in tests when unspecified,
+  // and resolves when an explicit file path is provided.
+  EXPECT_EQ(GruConfigManager::ResolveZenzaiModelFilePath(""), "");
+  const std::string fake_gguf = FileUtil::JoinPath(
+      std::filesystem::path(config_file_).parent_path().string(),
+      "fake_zenz.gguf");
+  {
+    std::ofstream ofs(fake_gguf, std::ios::binary);
+    ofs << "GGUF";
+  }
+  EXPECT_EQ(GruConfigManager::ResolveZenzaiModelFilePath(fake_gguf), fake_gguf);
+  std::error_code ec;
+  std::filesystem::remove(fake_gguf, ec);
+
+  // DeleteProfile with remove_data_files removes zenzai_user_ngram_<prof>.bin.
+  GruPenaltyConfig prof_cfg = GruConfigManager::LoadConfig(config_file_);
+  ASSERT_TRUE(GruConfigManager::AddProfile(&prof_cfg, "work_tmp"));
+  const std::string ngram_path =
+      GruConfigManager::ResolveProfileZenzaiNgramFilePath("work_tmp");
+  ASSERT_FALSE(ngram_path.empty());
+  {
+    std::ofstream ofs(ngram_path, std::ios::binary);
+    ofs << "MZNG";
+  }
+  ASSERT_TRUE(std::filesystem::exists(ngram_path));
+  ASSERT_TRUE(GruConfigManager::DeleteProfile(&prof_cfg, "work_tmp", true));
+  EXPECT_FALSE(std::filesystem::exists(ngram_path));
+}
+
 }  // namespace
 }  // namespace config
 }  // namespace mozc

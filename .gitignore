@@ -75,3 +75,8 @@ MODULE.bazel.lock
 /src/android/resources/res
 /src/android/tests/AndroidManifest.xml
 /src/android/tests/libs/
+
+# Downloaded Zenzai GGUF models (fetched via scripts/download_zenzai_models.py)
+/models/*.gguf
+/models/*.gguf.tmp
+/models/ZENZAI_LICENSE.txt

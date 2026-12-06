@@ -31,6 +31,7 @@
 #define MOZC_REWRITER_GRU_REWRITER_H_
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -125,6 +126,19 @@ class GruRewriter : public RewriterInterface {
     return alpha_update_count_;
   }
 
+  using ZenzaiActiveCallback =
+      std::function<bool(const ConversionRequest&, const Segments&)>;
+
+  void set_zenzai_active_callback(ZenzaiActiveCallback callback) {
+    absl::MutexLock l(callback_mutex_);
+    zenzai_active_callback_ = std::move(callback);
+  }
+
+  float last_confidence_margin() const {
+    absl::MutexLock l(margin_mutex_);
+    return last_confidence_margin_;
+  }
+
  private:
   struct ResegmentResult {
     std::vector<uint8_t> new_sizes;
@@ -182,6 +196,10 @@ class GruRewriter : public RewriterInterface {
       bool enable_auto_alpha,
       bool show_score) const;
 
+  bool ShouldYieldToZenzai(const ConversionRequest& request,
+                           const Segments& segments) const;
+  void SetLastConfidenceMargin(float margin) const;
+
   mutable absl::Mutex mutex_;
   mutable std::unique_ptr<gruscorer::GruModel> model_ ABSL_GUARDED_BY(mutex_);
   mutable std::unique_ptr<charindex::CharIndex> indexer_ ABSL_GUARDED_BY(mutex_);
@@ -208,6 +226,12 @@ class GruRewriter : public RewriterInterface {
   mutable bool has_alpha_revert_snapshot_ ABSL_GUARDED_BY(mutex_) = false;
   mutable double prev_alpha_base_ ABSL_GUARDED_BY(mutex_) = 800.0;
   mutable uint64_t prev_alpha_update_count_ ABSL_GUARDED_BY(mutex_) = 0;
+
+  mutable absl::Mutex margin_mutex_;
+  mutable float last_confidence_margin_ ABSL_GUARDED_BY(margin_mutex_) = 0.0f;
+
+  mutable absl::Mutex callback_mutex_;
+  ZenzaiActiveCallback zenzai_active_callback_ ABSL_GUARDED_BY(callback_mutex_);
 
   const ImmutableConverterInterface* immutable_converter_ = nullptr;
 };

@@ -63,6 +63,9 @@
 ABSL_DECLARE_FLAG(bool, enable_gru_rewriter);
 ABSL_DECLARE_FLAG(std::string, gru_model_path);
 ABSL_DECLARE_FLAG(std::string, gru_chardata_path);
+ABSL_DECLARE_FLAG(bool, enable_zenzai_rewriter);
+ABSL_DECLARE_FLAG(std::string, zenzai_model_path);
+ABSL_DECLARE_FLAG(std::string, zenzai_engine_mode);
 ABSL_DECLARE_FLAG(std::string, gru_user_model_path);
 ABSL_DECLARE_FLAG(double, gru_score_weight);
 ABSL_DECLARE_FLAG(bool, enable_gru_auto_alpha);
@@ -359,6 +362,9 @@ void MozcEngine::SyncGruFlags() {
                 static_cast<int32_t>(cfg.resegment_threshold));
   absl::SetFlag(&FLAGS_enable_live_conversion, cfg.enable_live_conversion);
   absl::SetFlag(&FLAGS_enable_gru_online_learning, cfg.enable_online_learning);
+  absl::SetFlag(&FLAGS_enable_zenzai_rewriter, cfg.enable_zenzai_rewriter);
+  absl::SetFlag(&FLAGS_zenzai_model_path, cfg.zenzai_model_path);
+  absl::SetFlag(&FLAGS_zenzai_engine_mode, cfg.neural_engine_mode);
 }
 
 void MozcEngine::setConfig(const RawConfig& config) {

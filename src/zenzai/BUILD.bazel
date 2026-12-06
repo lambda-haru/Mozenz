@@ -1,0 +1,148 @@
+# Copyright 2026, Haruhiro Obora.
+# All rights reserved.
+
+load(
+    "//:build_defs.bzl",
+    "mozc_cc_binary",
+    "mozc_cc_library",
+    "mozc_cc_test",
+)
+
+package(default_visibility = ["//:__subpackages__"])
+
+mozc_cc_library(
+    name = "prompt_builder",
+    srcs = ["prompt_builder.cc"],
+    hdrs = ["prompt_builder.h"],
+    deps = [
+        "//base:util",
+        "//base/strings:japanese",
+        "//base/strings:unicode",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
+mozc_cc_library(
+    name = "personal_ngram",
+    srcs = ["personal_ngram.cc"],
+    hdrs = ["personal_ngram.h"],
+    deps = [
+        "//base:file_util",
+        "@com_google_absl//absl/base:core_headers",
+        "@com_google_absl//absl/container:flat_hash_map",
+        "@com_google_absl//absl/log",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/synchronization",
+    ],
+)
+
+mozc_cc_library(
+    name = "zenzai_engine",
+    srcs = ["zenzai_engine.cc"],
+    hdrs = ["zenzai_engine.h"],
+    deps = [
+        ":personal_ngram",
+        ":prompt_builder",
+        "//base:util",
+        "//base:vlog",
+        "//base/strings:unicode",
+        "@com_google_absl//absl/base:core_headers",
+        "@com_google_absl//absl/log",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/synchronization",
+        "@llama_cpp//:llama",
+    ],
+)
+
+mozc_cc_library(
+    name = "segment_aligner",
+    srcs = ["segment_aligner.cc"],
+    hdrs = ["segment_aligner.h"],
+    deps = [
+        "//base:util",
+        "//base/strings:japanese",
+        "//converter:converter_util",
+        "//converter:immutable_converter_interface",
+        "//converter:inner_segment",
+        "//converter:segments",
+        "//request:conversion_request",
+        "@com_google_absl//absl/container:flat_hash_map",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
+mozc_cc_library(
+    name = "adaptive_router",
+    srcs = ["adaptive_router.cc"],
+    hdrs = ["adaptive_router.h"],
+    deps = [
+        "@com_google_absl//absl/base:core_headers",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/synchronization",
+        "@com_google_absl//absl/time",
+    ],
+)
+
+mozc_cc_test(
+    name = "prompt_builder_test",
+    size = "small",
+    srcs = ["prompt_builder_test.cc"],
+    deps = [
+        ":prompt_builder",
+        "//testing:gunit_main",
+        "//testing:mozctest",
+    ],
+)
+
+mozc_cc_test(
+    name = "personal_ngram_test",
+    size = "small",
+    srcs = ["personal_ngram_test.cc"],
+    deps = [
+        ":personal_ngram",
+        "//testing:gunit_main",
+        "//testing:mozctest",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
+mozc_cc_test(
+    name = "segment_aligner_test",
+    size = "small",
+    srcs = ["segment_aligner_test.cc"],
+    deps = [
+        ":segment_aligner",
+        "//converter:immutable_converter_interface",
+        "//converter:inner_segment",
+        "//converter:segments",
+        "//request:conversion_request",
+        "//testing:gunit_main",
+        "//testing:mozctest",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
+mozc_cc_test(
+    name = "adaptive_router_test",
+    size = "small",
+    srcs = ["adaptive_router_test.cc"],
+    deps = [
+        ":adaptive_router",
+        "//testing:gunit_main",
+        "//testing:mozctest",
+        "@com_google_absl//absl/time",
+    ],
+)
+
+mozc_cc_binary(
+    name = "zenzai_smoke_bin",
+    srcs = ["zenzai_smoke_bin.cc"],
+    deps = [
+        ":personal_ngram",
+        ":prompt_builder",
+        ":zenzai_engine",
+        "@com_google_absl//absl/flags:flag",
+        "@com_google_absl//absl/flags:parse",
+        "@com_google_absl//absl/strings",
+    ],
+)

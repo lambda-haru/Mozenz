@@ -1491,6 +1491,7 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
   if (num_target == 1) {
     Segment* seg = segments->mutable_segment(start_seg_idx);
     if (ShouldBypassSegment(*seg)) {
+      SetLastConfidenceMargin(0.0f);
       return false;
     }
     const gruscorer::GruContext init_context =
@@ -1498,6 +1499,7 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
     const size_t prefix_len = ComputeEffectivePrefixChars(prefix_context, "");
 
     if (seg->candidates_size() <= 1) {
+      SetLastConfidenceMargin(0.0f);
       if (seg->candidates_size() == 1 && show_score) {
         auto* cand = seg->mutable_candidate(0);
         if (IsAlphabetCandidate(*cand)) {
@@ -1525,6 +1527,26 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
         *model_, *indexer_, *seg, init_context, prefix_len,
         kMaxCandidateEvaluation, kMaxCandidateEvaluation, min_cost,
         penalty_config, alpha_base, enable_auto_alpha, &alpha_eff);
+
+    float margin = 0.0f;
+    if (scored.size() >= 2) {
+      const CandidateScore* first = nullptr;
+      const CandidateScore* second = nullptr;
+      for (const auto& entry : scored) {
+        if (first == nullptr || CompareCandidateScores(entry, *first)) {
+          second = first;
+          first = &entry;
+        } else if (second == nullptr ||
+                   CompareCandidateScores(entry, *second)) {
+          second = &entry;
+        }
+      }
+      if (first != nullptr && second != nullptr) {
+        margin = static_cast<float>(
+            std::max(0.0, second->combined_cost - first->combined_cost));
+      }
+    }
+    SetLastConfidenceMargin(margin);
 
     auto best_it = std::min_element(scored.begin(), scored.end(),
                                     CompareCandidateScores);
@@ -1687,7 +1709,17 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
     beam = std::move(next_beam);
   }
 
-  if (beam.empty()) return false;
+  if (beam.empty()) {
+    SetLastConfidenceMargin(0.0f);
+    return false;
+  }
+
+  const float multi_margin =
+      beam.size() >= 2
+          ? static_cast<float>(
+                std::max(0.0, beam[1].eval_score - beam[0].eval_score))
+          : 0.0f;
+  SetLastConfidenceMargin(multi_margin);
 
   const BeamPath& best_path = beam[0];
 
@@ -1749,6 +1781,11 @@ bool GruRewriter::Focus(Segments* segments, size_t segment_index,
 
   Segment* focused_seg = segments->mutable_segment(segment_index);
   if (candidate_index < 0 || candidate_index >= focused_seg->candidates_size()) {
+    return false;
+  }
+
+  ConversionRequest focus_req;
+  if (ShouldYieldToZenzai(focus_req, *segments)) {
     return false;
   }
 
@@ -1871,6 +1908,21 @@ std::optional<GruPenaltyConfig> GruRewriter::PrepareResegmentationConfig(
   return penalty_config;
 }
 
+bool GruRewriter::ShouldYieldToZenzai(const ConversionRequest& request,
+                                      const Segments& segments) const {
+  ZenzaiActiveCallback cb;
+  {
+    absl::MutexLock l(callback_mutex_);
+    cb = zenzai_active_callback_;
+  }
+  return cb ? cb(request, segments) : false;
+}
+
+void GruRewriter::SetLastConfidenceMargin(float margin) const {
+  absl::MutexLock l(margin_mutex_);
+  last_confidence_margin_ = margin;
+}
+
 std::optional<RewriterInterface::ResizeSegmentsRequest>
 GruRewriter::CheckResizeSegmentsRequest(const ConversionRequest& request,
                                         const Segments& segments) const {
@@ -1879,8 +1931,8 @@ GruRewriter::CheckResizeSegmentsRequest(const ConversionRequest& request,
     return std::nullopt;
   }
 
-  // Merge segments when typing inline command keywords ("profile", "instant")
-  // in Japanese Romaji mode if they were split by the converter.
+  // Merge segments when typing inline command keywords ("profile", "instant",
+  // "engine", "zenzai") in Japanese Romaji mode if they were split.
   const bool is_live_conversion =
       (request.options().composer_key_selection ==
        ConversionRequest::PREDICTION_KEY);
@@ -1896,15 +1948,22 @@ GruRewriter::CheckResizeSegmentsRequest(const ConversionRequest& request,
       total_char_len += Util::CharsLen(k);
     }
     if ((raw_input == "profile" || raw_input == "instant" ||
+         raw_input == "engine" || raw_input == "zenzai" ||
          concat_key == "pろふぃぇ" || concat_key == "ｐろふぃぇ" ||
          concat_key == "いんsたんt" || concat_key == "いんｓたんｔ" ||
-         concat_key == "ぷろふぁいる" || concat_key == "いんすたんと") &&
+         concat_key == "ぷろふぁいる" || concat_key == "いんすたんと" ||
+         concat_key == "えんじん" || concat_key == "ぜんざい" ||
+         concat_key == "えんぎね") &&
         total_char_len > 0 && total_char_len <= 255) {
       ResizeSegmentsRequest resize_req;
       resize_req.segment_index = 0;
       resize_req.segment_sizes[0] = static_cast<uint8_t>(total_char_len);
       return resize_req;
     }
+  }
+
+  if (ShouldYieldToZenzai(request, segments)) {
+    return std::nullopt;
   }
 
   double alpha_base = 800.0;
@@ -1934,6 +1993,10 @@ GruRewriter::CheckAdditionalResizeSegmentsRequest(
     const ConversionRequest& request, const Segments& segments) const {
   if (!CanCheckConversionResegmentation(request, segments,
                                         /*allow_when_resized=*/true)) {
+    return std::nullopt;
+  }
+
+  if (ShouldYieldToZenzai(request, segments)) {
     return std::nullopt;
   }
 

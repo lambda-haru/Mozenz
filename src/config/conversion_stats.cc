@@ -191,6 +191,12 @@ std::string ConversionStatsManager::ToJson(const ConversionStats& stats) {
       "    \"total_commits\": %u,\n"
       "    \"total_characters\": %u,\n"
       "    \"overall_accuracy_rate\": %.4f\n"
+      "  },\n"
+      "  \"neural_routing\": {\n"
+      "    \"zenzai_used_count\": %u,\n"
+      "    \"gru_used_count\": %u,\n"
+      "    \"zenzai_speculative_hit_count\": %u,\n"
+      "    \"zenzai_timeout_count\": %u\n"
       "  }\n"
       "}\n",
       ts,
@@ -209,7 +215,11 @@ std::string ConversionStatsManager::ToJson(const ConversionStats& stats) {
       stats.space.SegmentAccuracyRate(),
       stats.TotalCommits(),
       stats.TotalCharacters(),
-      stats.OverallAccuracyRate());
+      stats.OverallAccuracyRate(),
+      stats.routing.zenzai_used_count,
+      stats.routing.gru_used_count,
+      stats.routing.zenzai_speculative_hit_count,
+      stats.routing.zenzai_timeout_count);
 }
 
 bool ConversionStatsManager::FromJson(absl::string_view json,
@@ -232,6 +242,9 @@ bool ConversionStatsManager::FromJson(absl::string_view json,
       continue;
     } else if (line.find("\"overall\"") != absl::string_view::npos) {
       current_section = "overall";
+      continue;
+    } else if (line.find("\"neural_routing\"") != absl::string_view::npos) {
+      current_section = "routing";
       continue;
     }
 
@@ -272,6 +285,11 @@ bool ConversionStatsManager::FromJson(absl::string_view json,
       else if (key == "top1_segments") stats->space.top1_segments = val_u64;
       else if (key == "resized_commit_count") stats->space.resized_commit_count = val_u64;
       else if (key == "total_characters") stats->space.total_characters = val_u64;
+    } else if (current_section == "routing") {
+      if (key == "zenzai_used_count") stats->routing.zenzai_used_count = val_u64;
+      else if (key == "gru_used_count") stats->routing.gru_used_count = val_u64;
+      else if (key == "zenzai_speculative_hit_count") stats->routing.zenzai_speculative_hit_count = val_u64;
+      else if (key == "zenzai_timeout_count") stats->routing.zenzai_timeout_count = val_u64;
     }
   }
 
@@ -400,6 +418,28 @@ void ConversionStatsManager::RecordSpaceConversionCommit(
 
   AppendHistoryLog("SPACE", is_top1_commit, segment_count, char_count, key,
                    value, explicit_path);
+}
+
+void ConversionStatsManager::RecordNeuralEngineUsage(
+    bool used_zenzai,
+    bool speculative_hit,
+    bool timed_out,
+    const std::string& explicit_path) {
+  absl::MutexLock lock(GetStatsMutex());
+  ConversionStats stats = LoadStats(explicit_path);
+  if (used_zenzai) {
+    stats.routing.zenzai_used_count += 1;
+    if (speculative_hit) {
+      stats.routing.zenzai_speculative_hit_count += 1;
+    }
+  } else {
+    stats.routing.gru_used_count += 1;
+  }
+  if (timed_out) {
+    stats.routing.zenzai_timeout_count += 1;
+  }
+  stats.last_updated = GetCurrentTimestampString();
+  SaveStats(stats, explicit_path);
 }
 
 void ConversionStatsManager::AppendHistoryLog(

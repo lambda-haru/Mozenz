@@ -1,0 +1,754 @@
+// Copyright 2026, Haruhiro Obora.
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are
+// met:
+//
+//     * Redistributions of source code must retain the above copyright
+// notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above
+// copyright notice, this list of conditions and the following disclaimer
+// in the documentation and/or other materials provided with the
+// distribution.
+//     * Neither the name of Haruhiro Obora nor the names of its
+// contributors may be used to endorse or promote products derived from
+// this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+// "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+// LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+// A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+// OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+// SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+// LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+// DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+// THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+#include "zenzai/zenzai_engine.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "absl/log/log.h"
+#include "absl/strings/string_view.h"
+#include "absl/synchronization/mutex.h"
+#include "base/strings/unicode.h"
+#include "base/util.h"
+#include "base/vlog.h"
+#include "include/llama.h"
+
+namespace mozc {
+namespace zenzai {
+namespace {
+
+void LlamaLogCallback(enum ggml_log_level level, const char* text,
+                      void* /*user_data*/) {
+  if (text == nullptr) {
+    return;
+  }
+  if (level == GGML_LOG_LEVEL_ERROR) {
+    LOG(ERROR) << "[llama.cpp] " << text;
+  } else {
+    MOZC_VLOG(2) << "[llama.cpp] " << text;
+  }
+}
+
+void EnsureLlamaBackendInitialized() {
+  static std::once_flag once;
+  std::call_once(once, []() {
+    llama_log_set(LlamaLogCallback, nullptr);
+    llama_backend_init();
+  });
+}
+
+bool HasRepetitionLoop(const std::vector<int32_t>& tokens) {
+  const size_t n = tokens.size();
+  if (n >= 6) {
+    bool same = true;
+    for (size_t i = n - 6; i < n - 1; ++i) {
+      if (tokens[i] != tokens[n - 1]) {
+        same = false;
+        break;
+      }
+    }
+    if (same) {
+      return true;
+    }
+  }
+  if (n >= 6 && tokens[n - 1] == tokens[n - 3] &&
+      tokens[n - 3] == tokens[n - 5] && tokens[n - 2] == tokens[n - 4] &&
+      tokens[n - 4] == tokens[n - 6]) {
+    return true;
+  }
+  if (n >= 9 && tokens[n - 1] == tokens[n - 4] &&
+      tokens[n - 4] == tokens[n - 7] && tokens[n - 2] == tokens[n - 5] &&
+      tokens[n - 5] == tokens[n - 8] && tokens[n - 3] == tokens[n - 6] &&
+      tokens[n - 6] == tokens[n - 9]) {
+    return true;
+  }
+  return false;
+}
+
+uint64_t ComputeVocabFingerprint(const llama_vocab* vocab) {
+  if (vocab == nullptr) {
+    return 0;
+  }
+  const int32_t n_vocab = llama_vocab_n_tokens(vocab);
+  uint64_t hash = 14695981039346656037ULL;
+  auto mix_bytes = [&hash](const void* data, size_t len) {
+    const auto* ptr = static_cast<const unsigned char*>(data);
+    for (size_t i = 0; i < len; ++i) {
+      hash ^= ptr[i];
+      hash *= 1099511628211ULL;
+    }
+  };
+  mix_bytes(&n_vocab, sizeof(n_vocab));
+  const int32_t bos = llama_vocab_bos(vocab);
+  const int32_t eos = llama_vocab_eos(vocab);
+  mix_bytes(&bos, sizeof(bos));
+  mix_bytes(&eos, sizeof(eos));
+  const int32_t step = std::max<int32_t>(1, n_vocab / 256);
+  for (int32_t t = 0; t < n_vocab; t += step) {
+    const char* txt = llama_vocab_get_text(vocab, t);
+    if (txt != nullptr) {
+      mix_bytes(txt, std::strlen(txt) + 1);
+    }
+  }
+  return hash;
+}
+
+}  // namespace
+
+LlamaZenzaiEngine::~LlamaZenzaiEngine() {
+  absl::MutexLock l(mutex_);
+  UnloadLocked();
+}
+
+void LlamaZenzaiEngine::UnloadLocked() {
+  if (batch_ != nullptr) {
+    llama_batch_ext_free(batch_);
+    batch_ = nullptr;
+  }
+  if (ctx_ != nullptr) {
+    llama_free(ctx_);
+    ctx_ = nullptr;
+  }
+  if (model_ != nullptr) {
+    llama_model_free(model_);
+    model_ = nullptr;
+  }
+  vocab_ = nullptr;
+  n_vocab_ = 0;
+  vocab_fingerprint_ = 0;
+  loaded_path_.clear();
+  cached_tokens_.clear();
+  logits_scratch_.clear();
+}
+
+bool LlamaZenzaiEngine::IsLoaded() const {
+  absl::MutexLock l(mutex_);
+  return model_ != nullptr && ctx_ != nullptr && vocab_ != nullptr &&
+         batch_ != nullptr;
+}
+
+uint64_t LlamaZenzaiEngine::VocabFingerprint() const {
+  absl::MutexLock l(mutex_);
+  return vocab_fingerprint_;
+}
+
+std::string LlamaZenzaiEngine::LoadedModelPath() const {
+  absl::MutexLock l(mutex_);
+  return loaded_path_;
+}
+
+void LlamaZenzaiEngine::ResetKvCache() {
+  absl::MutexLock l(mutex_);
+  cached_tokens_.clear();
+  if (ctx_ != nullptr) {
+    llama_memory_clear(llama_get_memory(ctx_), false);
+  }
+}
+
+bool LlamaZenzaiEngine::LoadModel(absl::string_view model_path,
+                                  const ZenzaiModelOptions& options) {
+  if (model_path.empty()) {
+    return false;
+  }
+  EnsureLlamaBackendInitialized();
+
+  absl::MutexLock l(mutex_);
+  UnloadLocked();
+
+  const std::string path_str(model_path);
+  llama_model_params mparams = llama_model_default_params();
+  if (options.n_gpu_layers < 0) {
+#ifdef __APPLE__
+    mparams.n_gpu_layers = 99;
+#else
+    mparams.n_gpu_layers = 0;
+#endif
+  } else {
+    mparams.n_gpu_layers = options.n_gpu_layers;
+  }
+
+  llama_model* new_model = llama_model_load_from_file(path_str.c_str(), mparams);
+  if (new_model == nullptr) {
+    LOG(WARNING) << "LlamaZenzaiEngine failed to load model: " << path_str;
+    return false;
+  }
+
+  const llama_vocab* new_vocab = llama_model_get_vocab(new_model);
+  if (new_vocab == nullptr) {
+    llama_model_free(new_model);
+    return false;
+  }
+
+  const int32_t hw = static_cast<int32_t>(std::thread::hardware_concurrency());
+  const int32_t default_threads =
+      std::clamp(hw > 0 ? hw / 2 : 2, 1, 4);
+  const int32_t default_batch_threads =
+      std::clamp(hw > 0 ? hw : 4, 1, 8);
+
+  const int32_t target_ctx = std::max<int32_t>(128, options.n_ctx);
+  llama_context_params cparams = llama_context_default_params();
+  cparams.n_ctx = static_cast<uint32_t>(target_ctx);
+  cparams.n_batch = static_cast<uint32_t>(target_ctx);
+  cparams.n_ubatch = static_cast<uint32_t>(target_ctx);
+  cparams.n_seq_max = 1;
+  cparams.n_threads =
+      options.n_threads > 0 ? options.n_threads : default_threads;
+  cparams.n_threads_batch =
+      options.n_threads > 0 ? options.n_threads : default_batch_threads;
+  cparams.no_perf = true;
+
+  llama_context* new_ctx = llama_init_from_model(new_model, cparams);
+  if (new_ctx == nullptr) {
+    llama_model_free(new_model);
+    return false;
+  }
+
+  llama_batch_ext* new_batch = llama_batch_ext_init(new_ctx);
+  if (new_batch == nullptr) {
+    llama_free(new_ctx);
+    llama_model_free(new_model);
+    return false;
+  }
+
+  model_ = new_model;
+  vocab_ = new_vocab;
+  ctx_ = new_ctx;
+  batch_ = new_batch;
+  n_ctx_ = static_cast<int32_t>(llama_n_ctx(new_ctx));
+  n_batch_ = static_cast<int32_t>(llama_n_batch(new_ctx));
+  n_vocab_ = llama_vocab_n_tokens(new_vocab);
+  vocab_fingerprint_ = ComputeVocabFingerprint(new_vocab);
+  loaded_path_ = path_str;
+  cached_tokens_.clear();
+  logits_scratch_.resize(static_cast<size_t>(std::max(1, n_vocab_)));
+  return true;
+}
+
+std::vector<int32_t> LlamaZenzaiEngine::Tokenize(absl::string_view text,
+                                                 bool add_special,
+                                                 bool parse_special) const {
+  absl::MutexLock l(mutex_);
+  return TokenizeLocked(text, add_special, parse_special);
+}
+
+std::vector<int32_t> LlamaZenzaiEngine::TokenizeLocked(
+    absl::string_view text, bool add_special, bool parse_special) const {
+  if (vocab_ == nullptr) {
+    return {};
+  }
+  if (text.empty() && !add_special) {
+    return {};
+  }
+  int32_t cap = std::max<int32_t>(16, static_cast<int32_t>(text.size()) + 8);
+  std::vector<llama_token> tokens(cap);
+  int32_t n = llama_tokenize(vocab_, text.data(),
+                             static_cast<int32_t>(text.size()), tokens.data(),
+                             cap, add_special, parse_special);
+  if (n < 0) {
+    cap = -n + 4;
+    tokens.resize(cap);
+    n = llama_tokenize(vocab_, text.data(), static_cast<int32_t>(text.size()),
+                       tokens.data(), cap, add_special, parse_special);
+  }
+  if (n <= 0) {
+    return {};
+  }
+  tokens.resize(n);
+  return tokens;
+}
+
+std::string LlamaZenzaiEngine::DetokenizeLocked(
+    const std::vector<int32_t>& tokens) const {
+  if (vocab_ == nullptr || tokens.empty()) {
+    return "";
+  }
+  int32_t cap = static_cast<int32_t>(tokens.size()) * 8 + 32;
+  std::string out(cap, '\0');
+  int32_t n = llama_detokenize(vocab_, tokens.data(),
+                               static_cast<int32_t>(tokens.size()), out.data(),
+                               cap, /*remove_special=*/true,
+                               /*unparse_special=*/false);
+  if (n < 0) {
+    cap = -n + 8;
+    out.resize(cap);
+    n = llama_detokenize(vocab_, tokens.data(),
+                         static_cast<int32_t>(tokens.size()), out.data(), cap,
+                         /*remove_special=*/true, /*unparse_special=*/false);
+  }
+  if (n <= 0) {
+    return "";
+  }
+  out.resize(n);
+  return out;
+}
+
+bool LlamaZenzaiEngine::IsStopTokenLocked(int32_t token) const {
+  if (vocab_ == nullptr || token < 0) {
+    return true;
+  }
+  if (llama_vocab_is_eog(vocab_, token) ||
+      llama_vocab_is_control(vocab_, token)) {
+    return true;
+  }
+  char buf[64];
+  const int32_t len =
+      llama_token_to_piece(vocab_, token, buf, sizeof(buf), 0, false);
+  if (len > 0 && len <= static_cast<int32_t>(sizeof(buf))) {
+    const absl::string_view piece(buf, len);
+    if (ContainsZenzaiControlToken(piece)) {
+      return true;
+    }
+    if (piece.find('\n') != absl::string_view::npos ||
+        piece.find('\r') != absl::string_view::npos) {
+      return true;
+    }
+  }
+  return false;
+}
+
+int32_t LlamaZenzaiEngine::SelectBestTokenLocked(
+    const float* raw_logits, int32_t prev2, int32_t prev1,
+    uint64_t reading_hash, const PersonalNgramModel* personal_ngram,
+    float personalization_scale, float* out_log_prob) {
+  if (raw_logits == nullptr || n_vocab_ <= 0) {
+    return LLAMA_TOKEN_NULL;
+  }
+
+  const float* eval_logits = raw_logits;
+  if (personal_ngram != nullptr && personalization_scale > 0.0f) {
+    if (static_cast<int32_t>(logits_scratch_.size()) != n_vocab_) {
+      logits_scratch_.resize(n_vocab_);
+    }
+    std::memcpy(logits_scratch_.data(), raw_logits,
+                static_cast<size_t>(n_vocab_) * sizeof(float));
+    personal_ngram->ApplyLogitBias(prev2, prev1, reading_hash,
+                                   logits_scratch_.data(), n_vocab_,
+                                   personalization_scale);
+    eval_logits = logits_scratch_.data();
+  }
+
+  int32_t best_tok = 0;
+  float best_val = eval_logits[0];
+  for (int32_t t = 1; t < n_vocab_; ++t) {
+    if (eval_logits[t] > best_val) {
+      best_val = eval_logits[t];
+      best_tok = t;
+    }
+  }
+
+  if (out_log_prob != nullptr) {
+    double sum_exp = 0.0;
+    for (int32_t t = 0; t < n_vocab_; ++t) {
+      const float diff = eval_logits[t] - best_val;
+      if (diff > -30.0f) {
+        sum_exp += std::exp(static_cast<double>(diff));
+      }
+    }
+    *out_log_prob =
+        sum_exp > 0.0 ? -static_cast<float>(std::log(sum_exp)) : 0.0f;
+  }
+  return best_tok;
+}
+
+ZenzaiResult LlamaZenzaiEngine::Convert(const ZenzaiRequest& req) {
+  using Clock = std::chrono::steady_clock;
+  const auto start_tp = Clock::now();
+
+  ZenzaiResult result;
+  if (req.prompt.reading_hiragana.empty()) {
+    return result;
+  }
+
+  absl::MutexLock l(mutex_);
+  if (model_ == nullptr || ctx_ == nullptr || vocab_ == nullptr ||
+      batch_ == nullptr) {
+    return result;
+  }
+
+  const std::string prompt_str = BuildZenzaiPrompt(req.prompt);
+  std::vector<int32_t> prompt_tokens =
+      TokenizeLocked(prompt_str, /*add_special=*/true, /*parse_special=*/true);
+  if (prompt_tokens.empty()) {
+    return result;
+  }
+
+  const size_t max_prompt_tokens =
+      static_cast<size_t>(std::max<int32_t>(32, n_ctx_ - 64));
+  if (prompt_tokens.size() > max_prompt_tokens) {
+    // Rebuild without left/right context if prompt is unusually long.
+    PromptInput trimmed = req.prompt;
+    trimmed.left_context.clear();
+    trimmed.right_context.clear();
+    prompt_tokens = TokenizeLocked(BuildZenzaiPrompt(trimmed), true, true);
+    if (prompt_tokens.empty() ||
+        prompt_tokens.size() >= static_cast<size_t>(n_ctx_ - 8)) {
+      return result;
+    }
+  }
+
+  const std::string katakana_reading =
+      ReadingToKatakana(req.prompt.reading_hiragana);
+  const uint64_t reading_hash =
+      PersonalNgramModel::ComputeReadingHash(katakana_reading);
+
+  // Compute longest common prefix with KV cache, leaving at least the last
+  // prompt token to evaluate so its logits are available.
+  size_t lcp = 0;
+  const size_t max_lcp =
+      std::min(cached_tokens_.size(), prompt_tokens.size() - 1);
+  while (lcp < max_lcp && cached_tokens_[lcp] == prompt_tokens[lcp]) {
+    ++lcp;
+  }
+
+  llama_memory_t mem = llama_get_memory(ctx_);
+  if (lcp == 0) {
+    llama_memory_clear(mem, false);
+  } else if (!llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(lcp), -1)) {
+    llama_memory_clear(mem, false);
+    lcp = 0;
+  }
+
+  const auto deadline =
+      req.timeout_ms > 0
+          ? start_tp + std::chrono::milliseconds(req.timeout_ms)
+          : Clock::time_point::max();
+
+  std::vector<int32_t> draft_tokens;
+  if (!req.draft_text.empty()) {
+    draft_tokens = TokenizeLocked(req.draft_text, /*add_special=*/false,
+                                  /*parse_special=*/false);
+  }
+
+  const size_t prompt_len = prompt_tokens.size();
+  const size_t prompt_suffix_len = prompt_len - lcp;
+  const bool use_speculative =
+      !draft_tokens.empty() &&
+      prompt_suffix_len + draft_tokens.size() <= static_cast<size_t>(n_batch_) &&
+      prompt_len + draft_tokens.size() + 4 < static_cast<size_t>(n_ctx_);
+
+  std::vector<int32_t> generated_tokens;
+  double total_log_prob = 0.0;
+  int32_t log_prob_count = 0;
+  size_t cur_pos = prompt_len;
+  int32_t pending_tok = LLAMA_TOKEN_NULL;
+  bool finished = false;
+
+  if (use_speculative) {
+    llama_batch_ext_clear(batch_);
+    int32_t last_prompt_batch_idx = -1;
+    for (size_t i = lcp; i < prompt_len; ++i) {
+      const int32_t idx =
+          llama_batch_ext_add_token(batch_, 0, prompt_tokens[i]);
+      if (idx < 0) {
+        llama_memory_clear(mem, false);
+        cached_tokens_.clear();
+        return result;
+      }
+      const llama_pos p = static_cast<llama_pos>(i);
+      llama_batch_ext_set_pos(batch_, idx, &p);
+      const bool is_last_prompt = (i + 1 == prompt_len);
+      llama_batch_ext_set_output_logits(batch_, idx, is_last_prompt);
+      if (is_last_prompt) {
+        last_prompt_batch_idx = idx;
+      }
+    }
+
+    std::vector<int32_t> draft_batch_indices;
+    draft_batch_indices.reserve(draft_tokens.size());
+    for (size_t i = 0; i < draft_tokens.size(); ++i) {
+      const int32_t idx = llama_batch_ext_add_token(batch_, 0, draft_tokens[i]);
+      if (idx < 0) {
+        llama_memory_clear(mem, false);
+        cached_tokens_.clear();
+        return result;
+      }
+      const llama_pos p = static_cast<llama_pos>(prompt_len + i);
+      llama_batch_ext_set_pos(batch_, idx, &p);
+      llama_batch_ext_set_output_logits(batch_, idx, true);
+      draft_batch_indices.push_back(idx);
+    }
+
+    if (llama_process(ctx_, LLAMA_PROCESS_TYPE_DECODE, batch_) != 0) {
+      llama_memory_clear(mem, false);
+      cached_tokens_.clear();
+      return result;
+    }
+
+    bool all_accepted = true;
+    for (size_t i = 0; i <= draft_tokens.size(); ++i) {
+      const int32_t batch_idx =
+          (i == 0) ? last_prompt_batch_idx : draft_batch_indices[i - 1];
+      const float* raw_logits = llama_get_logits_ith(ctx_, batch_idx);
+
+      int32_t prev2 = -1;
+      int32_t prev1 = -1;
+      if (i == 0) {
+        prev1 = prompt_tokens.back();
+        if (prompt_tokens.size() >= 2) {
+          prev2 = prompt_tokens[prompt_tokens.size() - 2];
+        }
+      } else if (i == 1) {
+        prev2 = prompt_tokens.back();
+        prev1 = draft_tokens[0];
+      } else {
+        prev2 = draft_tokens[i - 2];
+        prev1 = draft_tokens[i - 1];
+      }
+
+      float lp = 0.0f;
+      const int32_t best_tok = SelectBestTokenLocked(
+          raw_logits, prev2, prev1, reading_hash, req.personal_ngram,
+          req.personalization_scale, &lp);
+
+      if (i < draft_tokens.size()) {
+        if (best_tok == draft_tokens[i]) {
+          generated_tokens.push_back(best_tok);
+          total_log_prob += lp;
+          ++log_prob_count;
+          continue;
+        }
+        // Mismatch at draft_tokens[i]: discard KV states from prompt_len + i.
+        all_accepted = false;
+        const size_t keep_pos = prompt_len + i;
+        if (!llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(keep_pos),
+                                 -1)) {
+          llama_memory_clear(mem, false);
+          cached_tokens_.clear();
+          return result;
+        }
+        cur_pos = keep_pos;
+        if (IsStopTokenLocked(best_tok)) {
+          finished = true;
+        } else {
+          generated_tokens.push_back(best_tok);
+          total_log_prob += lp;
+          ++log_prob_count;
+          pending_tok = best_tok;
+        }
+        break;
+      } else {
+        // Verified all D draft tokens; check whether EOS follows.
+        if (IsStopTokenLocked(best_tok)) {
+          total_log_prob += lp;
+          ++log_prob_count;
+          finished = true;
+        } else {
+          all_accepted = false;
+          cur_pos = prompt_len + draft_tokens.size();
+          generated_tokens.push_back(best_tok);
+          total_log_prob += lp;
+          ++log_prob_count;
+          pending_tok = best_tok;
+        }
+      }
+    }
+
+    if (all_accepted && finished) {
+      cached_tokens_ = prompt_tokens;
+      cached_tokens_.insert(cached_tokens_.end(), draft_tokens.begin(),
+                            draft_tokens.end());
+
+      const auto end_tp = Clock::now();
+      result.elapsed_ms =
+          std::chrono::duration<double, std::milli>(end_tp - start_tp).count();
+      result.ok = true;
+      result.speculative_hit = true;
+      result.output_text = req.draft_text;
+      result.avg_log_prob =
+          log_prob_count > 0
+              ? static_cast<float>(total_log_prob / log_prob_count)
+              : 0.0f;
+      return result;
+    }
+  } else {
+    // Evaluate prompt suffix directly in chunks up to n_batch_.
+    for (size_t offset = lcp; offset < prompt_len;) {
+      if (Clock::now() >= deadline) {
+        llama_memory_clear(mem, false);
+        cached_tokens_.clear();
+        result.timed_out = true;
+        result.elapsed_ms =
+            std::chrono::duration<double, std::milli>(Clock::now() - start_tp)
+                .count();
+        return result;
+      }
+      const size_t chunk_end =
+          std::min(prompt_len, offset + static_cast<size_t>(n_batch_));
+      llama_batch_ext_clear(batch_);
+      int32_t last_idx = -1;
+      for (size_t i = offset; i < chunk_end; ++i) {
+        const int32_t idx =
+            llama_batch_ext_add_token(batch_, 0, prompt_tokens[i]);
+        if (idx < 0) {
+          llama_memory_clear(mem, false);
+          cached_tokens_.clear();
+          return result;
+        }
+        const llama_pos p = static_cast<llama_pos>(i);
+        llama_batch_ext_set_pos(batch_, idx, &p);
+        const bool is_last = (i + 1 == prompt_len);
+        llama_batch_ext_set_output_logits(batch_, idx, is_last);
+        if (is_last) {
+          last_idx = idx;
+        }
+      }
+      if (llama_process(ctx_, LLAMA_PROCESS_TYPE_DECODE, batch_) != 0) {
+        llama_memory_clear(mem, false);
+        cached_tokens_.clear();
+        return result;
+      }
+      if (chunk_end == prompt_len) {
+        const float* raw_logits = llama_get_logits_ith(ctx_, last_idx);
+        const int32_t prev1 = prompt_tokens.back();
+        const int32_t prev2 =
+            prompt_tokens.size() >= 2 ? prompt_tokens[prompt_tokens.size() - 2]
+                                      : -1;
+        float lp = 0.0f;
+        const int32_t first_tok = SelectBestTokenLocked(
+            raw_logits, prev2, prev1, reading_hash, req.personal_ngram,
+            req.personalization_scale, &lp);
+        if (IsStopTokenLocked(first_tok)) {
+          finished = true;
+        } else {
+          generated_tokens.push_back(first_tok);
+          total_log_prob += lp;
+          ++log_prob_count;
+          pending_tok = first_tok;
+        }
+      }
+      offset = chunk_end;
+    }
+    cur_pos = prompt_len;
+  }
+
+  // Autoregressive decoding loop for any remaining tokens.
+  const int32_t max_tokens = std::max<int32_t>(1, req.max_new_tokens);
+  while (!finished && pending_tok != LLAMA_TOKEN_NULL &&
+         static_cast<int32_t>(generated_tokens.size()) < max_tokens &&
+         cur_pos + 1 < static_cast<size_t>(n_ctx_)) {
+    if (Clock::now() >= deadline) {
+      result.timed_out = true;
+      break;
+    }
+    if (HasRepetitionLoop(generated_tokens)) {
+      break;
+    }
+
+    llama_batch_ext_clear(batch_);
+    const int32_t idx = llama_batch_ext_add_token(batch_, 0, pending_tok);
+    if (idx < 0) {
+      break;
+    }
+    const llama_pos p = static_cast<llama_pos>(cur_pos);
+    llama_batch_ext_set_pos(batch_, idx, &p);
+    llama_batch_ext_set_output_logits(batch_, idx, true);
+
+    if (llama_process(ctx_, LLAMA_PROCESS_TYPE_DECODE, batch_) != 0) {
+      llama_memory_clear(mem, false);
+      cached_tokens_.clear();
+      return result;
+    }
+    ++cur_pos;
+
+    const int32_t prev1 = generated_tokens.back();
+    const int32_t prev2 = generated_tokens.size() >= 2
+                              ? generated_tokens[generated_tokens.size() - 2]
+                              : prompt_tokens.back();
+    const float* raw_logits = llama_get_logits_ith(ctx_, idx);
+    float lp = 0.0f;
+    const int32_t next_tok = SelectBestTokenLocked(
+        raw_logits, prev2, prev1, reading_hash, req.personal_ngram,
+        req.personalization_scale, &lp);
+    if (IsStopTokenLocked(next_tok)) {
+      finished = true;
+      break;
+    }
+    generated_tokens.push_back(next_tok);
+    total_log_prob += lp;
+    ++log_prob_count;
+    pending_tok = next_tok;
+  }
+
+  // Update cached_tokens_ to accurately reflect KV cache positions [0..cur_pos).
+  cached_tokens_ = prompt_tokens;
+  if (cur_pos > prompt_len) {
+    const size_t extra = std::min(cur_pos - prompt_len, generated_tokens.size());
+    cached_tokens_.insert(cached_tokens_.end(), generated_tokens.begin(),
+                          generated_tokens.begin() + extra);
+  }
+
+  result.elapsed_ms =
+      std::chrono::duration<double, std::milli>(Clock::now() - start_tp)
+          .count();
+  if (result.timed_out || generated_tokens.empty()) {
+    return result;
+  }
+
+  std::string output = DetokenizeLocked(generated_tokens);
+  // Truncate at first Zenzai control token (U+EE00..U+EE07 UTF-8: EE B8 80..87)
+  // in case the model emits a PUA delimiter instead of EOS.
+  for (size_t i = 0; i + 2 < output.size(); ++i) {
+    const auto b0 = static_cast<unsigned char>(output[i]);
+    const auto b1 = static_cast<unsigned char>(output[i + 1]);
+    const auto b2 = static_cast<unsigned char>(output[i + 2]);
+    if (b0 == 0xEE && b1 == 0xB8 && b2 >= 0x80 && b2 <= 0x87) {
+      output.resize(i);
+      break;
+    }
+  }
+  if (output.empty() || !strings::IsValidUtf8(output) ||
+      ContainsZenzaiControlToken(output)) {
+    return result;
+  }
+
+  const size_t reading_chars = Util::CharsLen(req.prompt.reading_hiragana);
+  const size_t out_chars = Util::CharsLen(output);
+  if (out_chars > std::max<size_t>(reading_chars * 2 + 8, 16)) {
+    return result;
+  }
+
+  result.ok = true;
+  result.output_text = std::move(output);
+  result.avg_log_prob =
+      log_prob_count > 0 ? static_cast<float>(total_log_prob / log_prob_count)
+                         : 0.0f;
+  return result;
+}
+
+}  // namespace zenzai
+}  // namespace mozc
