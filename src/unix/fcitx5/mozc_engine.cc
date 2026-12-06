@@ -85,45 +85,45 @@ const struct CompositionModeInfo {
   mozc::commands::CompositionMode mode;
 } kPropCompositionModes[] = {
     {
-        "mogru-mode-direct",
-        "fcitx_mogru_direct",
+        "mozenz-mode-direct",
+        "fcitx_mozenz_direct",
         "A",
         N_("Direct"),
         mozc::commands::DIRECT,
     },
     {
-        "mogru-mode-hiragana",
-        "fcitx_mogru_hiragana",
+        "mozenz-mode-hiragana",
+        "fcitx_mozenz_hiragana",
         "\xe3\x81\x82",  // Hiragana letter A in UTF-8.
         N_("Hiragana"),
         mozc::commands::HIRAGANA,
     },
     {
-        "mogru-mode-katakana_full",
-        "fcitx_mogru_katakana_full",
+        "mozenz-mode-katakana_full",
+        "fcitx_mozenz_katakana_full",
         "\xe3\x82\xa2",  // Katakana letter A.
         N_("Full Katakana"),
         mozc::commands::FULL_KATAKANA,
     },
     {
 
-        "mogru-mode-alpha_half",
-        "fcitx_mogru_alpha_half",
+        "mozenz-mode-alpha_half",
+        "fcitx_mozenz_alpha_half",
         "A",
         N_("Half ASCII"),
         mozc::commands::HALF_ASCII,
     },
     {
 
-        "mogru-mode-alpha_full",
-        "fcitx_mogru_alpha_full",
+        "mozenz-mode-alpha_full",
+        "fcitx_mozenz_alpha_full",
         "\xef\xbc\xa1",  // Full width ASCII letter A.
         N_("Full ASCII"),
         mozc::commands::FULL_ASCII,
     },
     {
-        "mogru-mode-katakana_half",
-        "fcitx_mogru_katakana_half",
+        "mozenz-mode-katakana_half",
+        "fcitx_mozenz_katakana_half",
         "\xef\xbd\xb1",  // Half width Katakana letter A.
         N_("Half Katakana"),
         mozc::commands::HALF_KATAKANA,
@@ -157,7 +157,7 @@ static_assert(mozc::commands::NUM_OF_COMPOSITIONS == kNumCompositionModes,
 
 Instance* Init(Instance* instance) {
   int argc = 1;
-  char argv0[] = "fcitx_mogru";
+  char argv0[] = "fcitx_mozenz";
   char* _argv[] = {argv0};
   char** argv = _argv;
   mozc::InitMozc(argv[0], &argc, &argv);
@@ -178,12 +178,12 @@ MozcEngine::MozcEngine(Instance* instance, std::string addonName)
     modeActions_.push_back(std::make_unique<MozcModeSubAction>(this, command));
   }
 
-  instance_->inputContextManager().registerProperty("mogruState", &factory_);
-  instance_->userInterfaceManager().registerAction("mogru-tool",
+  instance_->inputContextManager().registerProperty("mozenzState", &factory_);
+  instance_->userInterfaceManager().registerAction("mozenz-tool",
                                                    &toolAction_);
-  toolAction_.setShortText(_("MoGRU Settings"));
-  toolAction_.setLongText(_("MoGRU Settings"));
-  toolAction_.setIcon("fcitx_mogru_tool");
+  toolAction_.setShortText(_("Mozenz Settings"));
+  toolAction_.setLongText(_("Mozenz Settings"));
+  toolAction_.setIcon("fcitx_mozenz_tool");
 
   int i = 0;
   for (auto& modeAction : modeActions_) {
@@ -194,7 +194,7 @@ MozcEngine::MozcEngine(Instance* instance, std::string addonName)
   }
 
   separatorAction_.setSeparator(true);
-  instance_->userInterfaceManager().registerAction("mogru-separator",
+  instance_->userInterfaceManager().registerAction("mozenz-separator",
                                                    &separatorAction_);
 
   SemanticVersion version;
@@ -207,34 +207,34 @@ MozcEngine::MozcEngine(Instance* instance, std::string addonName)
     toolMenu_.addAction(&separatorAction_);
   }
 
-  instance_->userInterfaceManager().registerAction("mogru-tool-config",
+  instance_->userInterfaceManager().registerAction("mozenz-tool-config",
                                                    &configToolAction_);
   configToolAction_.setShortText(_("Configuration Tool"));
-  configToolAction_.setIcon("fcitx_mogru_properties");
+  configToolAction_.setIcon("fcitx_mozenz_properties");
   configToolAction_.connect<SimpleAction::Activated>([](InputContext*) {
-    mozc::Process::SpawnMozcProcess("mogru_tool", "--mode=config_dialog");
+    mozc::Process::SpawnMozcProcess("mozenz_tool", "--mode=config_dialog");
   });
 
-  instance_->userInterfaceManager().registerAction("mogru-tool-dict",
+  instance_->userInterfaceManager().registerAction("mozenz-tool-dict",
                                                    &dictionaryToolAction_);
   dictionaryToolAction_.setShortText(_("Dictionary Tool"));
-  dictionaryToolAction_.setIcon("fcitx_mogru_dictionary");
+  dictionaryToolAction_.setIcon("fcitx_mozenz_dictionary");
   dictionaryToolAction_.connect<SimpleAction::Activated>([](InputContext*) {
-    mozc::Process::SpawnMozcProcess("mogru_tool", "--mode=dictionary_tool");
+    mozc::Process::SpawnMozcProcess("mozenz_tool", "--mode=dictionary_tool");
   });
 
-  instance_->userInterfaceManager().registerAction("mogru-tool-add",
+  instance_->userInterfaceManager().registerAction("mozenz-tool-add",
                                                    &addWordAction_);
   addWordAction_.setShortText(_("Add Word"));
   addWordAction_.connect<SimpleAction::Activated>([](InputContext*) {
-    mozc::Process::SpawnMozcProcess("mogru_tool", "--mode=word_register_dialog");
+    mozc::Process::SpawnMozcProcess("mozenz_tool", "--mode=word_register_dialog");
   });
 
-  instance_->userInterfaceManager().registerAction("mogru-tool-about",
+  instance_->userInterfaceManager().registerAction("mozenz-tool-about",
                                                    &aboutAction_);
-  aboutAction_.setShortText(_("About MoGRU"));
+  aboutAction_.setShortText(_("About Mozenz"));
   aboutAction_.connect<SimpleAction::Activated>([](InputContext*) {
-    mozc::Process::SpawnMozcProcess("mogru_tool", "--mode=about_dialog");
+    mozc::Process::SpawnMozcProcess("mozenz_tool", "--mode=about_dialog");
   });
 
   toolMenu_.addAction(&configToolAction_);
@@ -287,7 +287,7 @@ void MozcEngine::OnFocusedAppChanged() {
     if (ic == nullptr) {
       return true;
     }
-    if (!IsMoGRUActiveInputMethod(instance_->inputMethod(ic))) {
+    if (!IsMozenzActiveInputMethod(instance_->inputMethod(ic))) {
       return true;
     }
     if (auto* state = mozcState(ic)) {
@@ -320,7 +320,7 @@ std::string MozcEngine::GetConfigPath() const {
   } else if (!addonName_.empty()) {
     name = addonName_;
   } else {
-    name = "mogru";
+    name = "mozenz";
   }
 
   const std::string preferred_path = "conf/" + name + ".conf";
@@ -331,12 +331,14 @@ std::string MozcEngine::GetConfigPath() const {
     if (mozc::FileUtil::FileExists(full_path).ok()) {
       return preferred_path;
     }
-    // Fallback: check if old mozc-gru.conf exists when running as mogru
-    if (name == "mogru") {
-      const std::string old_path =
-          mozc::FileUtil::JoinPath(home, ".config/fcitx5/conf/mozc-gru.conf");
-      if (mozc::FileUtil::FileExists(old_path).ok()) {
-        return "conf/mozc-gru.conf";
+    // Fallback: check legacy mogru.conf / mozc-gru.conf when running as mozenz
+    if (name == "mozenz" || name == "mogru") {
+      for (const char* legacy_name : {"mogru.conf", "mozc-gru.conf"}) {
+        const std::string old_path = mozc::FileUtil::JoinPath(
+            home, std::string(".config/fcitx5/conf/") + legacy_name);
+        if (mozc::FileUtil::FileExists(old_path).ok()) {
+          return std::string("conf/") + legacy_name;
+        }
       }
     }
   }

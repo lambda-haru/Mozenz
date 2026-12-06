@@ -43,18 +43,32 @@ jobs:
           restore-keys: |
             bazel-repo-${{ runner.os }}-
 
+      - name: Restore Zenzai GGUF models cache
+        id: zenzai-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            models/zenz-v3.2-small-Q5_K_M.gguf
+            models/zenz-v3.2-xsmall-Q5_K_M.gguf
+            models/ZENZAI_LICENSE.txt
+          key: zenzai-models-v1-${{ hashFiles('scripts/download_zenzai_models.py') }}
+
+      - name: Download Zenzai GGUF models
+        if: steps.zenzai-cache.outputs.cache-hit != 'true'
+        run: python3 scripts/download_zenzai_models.py --models small,xsmall
+
       - name: bazel build
         working-directory: ./src
         run: |
           bazelisk build --repository_cache=${HOME}/.cache/bazel-repo package --config release_build
-          bazelisk build --repository_cache=${HOME}/.cache/bazel-repo -c opt //unix/fcitx5:fcitx5-mogru.so //unix/fcitx5:fcitx5-mozc-gru.so //gui/tool:mozc_tool --//unix/fcitx5:use_server=False
+          bazelisk build --repository_cache=${HOME}/.cache/bazel-repo -c opt //unix/fcitx5:fcitx5-mozenz.so //unix/fcitx5:fcitx5-mogru.so //unix/fcitx5:fcitx5-mozc-gru.so //gui/tool:mozc_tool --//unix/fcitx5:use_server=False
 
-      - name: Prepare MoGRU Linux Package
+      - name: Prepare Mozenz Linux Package
         run: |
           mkdir -p package_linux/icons/hicolor/128x128/apps
           mkdir -p package_linux/icons/hicolor/48x48/apps
           mkdir -p package_linux/icons/hicolor/32x32/apps
-          mkdir -p package_linux/icons/mogru
+          mkdir -p package_linux/icons/mozenz
           mkdir -p package_linux/models
 
           # 既存 package (旧 mozc.zip) の全成果物を展開
@@ -62,50 +76,52 @@ jobs:
           # 不要な IBus / Emacs / 旧 mozc ディレクトリを削除しスリム化
           rm -rf package_linux/usr/share/ibus* package_linux/usr/lib/ibus* package_linux/usr/share/icons/mozc package_linux/tmp package_linux/usr/bin/mozc_emacs_helper package_linux/usr/share/emacs package_linux/mozc_tool
           if [ -d package_linux/usr/lib/mozc ]; then
-            mkdir -p package_linux/usr/lib/mogru
-            mv -f package_linux/usr/lib/mozc/* package_linux/usr/lib/mogru/ 2>/dev/null || true
+            mkdir -p package_linux/usr/lib/mozenz
+            mv -f package_linux/usr/lib/mozc/* package_linux/usr/lib/mozenz/ 2>/dev/null || true
             rm -rf package_linux/usr/lib/mozc
           fi
 
-          # fcitx5-mogru.so を追加（ルート直下および usr/lib/fcitx5 配下）
-          cp -f src/bazel-bin/unix/fcitx5/fcitx5-mogru.so package_linux/
+          # fcitx5-mozenz.so を追加（ルート直下および usr/lib/fcitx5 配下）
+          cp -f src/bazel-bin/unix/fcitx5/fcitx5-mozenz.so package_linux/
           mkdir -p package_linux/usr/lib/fcitx5
-          cp -f src/bazel-bin/unix/fcitx5/fcitx5-mogru.so package_linux/usr/lib/fcitx5/
+          cp -f src/bazel-bin/unix/fcitx5/fcitx5-mozenz.so package_linux/usr/lib/fcitx5/
 
-          # GUI ツールをルート直下にコピー (mogru_tool のみ配置し、mozc_tool は排除)
-          cp -f src/bazel-bin/gui/tool/mozc_tool package_linux/mogru_tool
+          # GUI ツールをルート直下にコピー (mozenz_tool のみ配置し、mozc_tool は排除)
+          cp -f src/bazel-bin/gui/tool/mozc_tool package_linux/mozenz_tool
           rm -f package_linux/mozc_tool
-          if [ -f package_linux/usr/lib/mogru/mozc_tool ]; then
-            mv -f package_linux/usr/lib/mogru/mozc_tool package_linux/usr/lib/mogru/mogru_tool
+          if [ -f package_linux/usr/lib/mozenz/mozc_tool ]; then
+            mv -f package_linux/usr/lib/mozenz/mozc_tool package_linux/usr/lib/mozenz/mozenz_tool
           fi
 
-          # モデルファイル
+          # モデルファイル (GRU + Zenzai GGUF + ライセンス)
           cp -f models/*.bin package_linux/models/ 2>/dev/null || true
+          cp -f models/*.gguf package_linux/models/ 2>/dev/null || true
+          cp -f models/ZENZAI_LICENSE.txt package_linux/models/ 2>/dev/null || true
           cp -f models/*.ini package_linux/models/ 2>/dev/null || true
 
           # アイコンアセット（128x128）
-          cp -f src/data/images/product_icon_32bpp-128.png package_linux/icons/hicolor/128x128/apps/fcitx_mogru.png
-          cp -f src/data/images/product_icon_32bpp-128.png package_linux/icons/hicolor/128x128/apps/mogru.png
-          cp -f src/data/images/product_icon_32bpp-128.png package_linux/icons/mogru/product_icon_32bpp-128.png
+          cp -f src/data/images/product_icon_32bpp-128.png package_linux/icons/hicolor/128x128/apps/fcitx_mozenz.png
+          cp -f src/data/images/product_icon_32bpp-128.png package_linux/icons/hicolor/128x128/apps/mozenz.png
+          cp -f src/data/images/product_icon_32bpp-128.png package_linux/icons/mozenz/product_icon_32bpp-128.png
 
           # アイコンアセット（32x32）
-          cp -f src/data/images/unix/ime_product_icon_opensource-32.png package_linux/icons/hicolor/32x32/apps/fcitx_mogru.png
-          cp -f src/data/images/unix/ime_product_icon_opensource-32.png package_linux/icons/hicolor/32x32/apps/mogru.png
-          cp -f src/data/images/unix/ime_product_icon_opensource-32.png package_linux/icons/hicolor/32x32/apps/org.fcitx.Fcitx5.Addon.MoGRU.png
-          cp -f src/data/images/unix/ime_product_icon_opensource-32.png package_linux/icons/mogru/ime_product_icon_opensource-32.png
+          cp -f src/data/images/unix/ime_product_icon_opensource-32.png package_linux/icons/hicolor/32x32/apps/fcitx_mozenz.png
+          cp -f src/data/images/unix/ime_product_icon_opensource-32.png package_linux/icons/hicolor/32x32/apps/mozenz.png
+          cp -f src/data/images/unix/ime_product_icon_opensource-32.png package_linux/icons/hicolor/32x32/apps/org.fcitx.Fcitx5.Addon.Mozenz.png
+          cp -f src/data/images/unix/ime_product_icon_opensource-32.png package_linux/icons/mozenz/ime_product_icon_opensource-32.png
 
           # アイコンアセット（48x48）
           for mode in direct hiragana katakana_full katakana_half alpha_full alpha_half; do
             if [ -f "src/data/images/unix/48x48/${mode}.png" ]; then
-              cp -f "src/data/images/unix/48x48/${mode}.png" "package_linux/icons/hicolor/48x48/apps/fcitx_mogru_${mode}.png"
+              cp -f "src/data/images/unix/48x48/${mode}.png" "package_linux/icons/hicolor/48x48/apps/fcitx_mozenz_${mode}.png"
             fi
           done
 
           # ツールメニュー用アイコン（48x48）
-          cp -f src/data/images/unix/ui-tool.png package_linux/icons/hicolor/48x48/apps/fcitx_mogru_tool.png
-          cp -f src/data/images/unix/ui-properties.png package_linux/icons/hicolor/48x48/apps/fcitx_mogru_properties.png
-          cp -f src/data/images/unix/ui-dictionary.png package_linux/icons/hicolor/48x48/apps/fcitx_mogru_dictionary.png
-          cp -f src/data/images/unix/ui-*.png package_linux/icons/mogru/ 2>/dev/null || true
+          cp -f src/data/images/unix/ui-tool.png package_linux/icons/hicolor/48x48/apps/fcitx_mozenz_tool.png
+          cp -f src/data/images/unix/ui-properties.png package_linux/icons/hicolor/48x48/apps/fcitx_mozenz_properties.png
+          cp -f src/data/images/unix/ui-dictionary.png package_linux/icons/hicolor/48x48/apps/fcitx_mozenz_dictionary.png
+          cp -f src/data/images/unix/ui-*.png package_linux/icons/mozenz/ 2>/dev/null || true
 
           # スタンドアロンインストーラスクリプトの同梱
           cp -f scripts/install_linux.sh package_linux/install.sh
@@ -117,18 +133,18 @@ jobs:
           cp -f src/unix/gnome_extension/extension.js package_linux/gnome_extension/
           cp -f src/unix/gnome_extension/app_resolver.js package_linux/gnome_extension/
 
-      - name: Upload MoGRU Linux Artifact
+      - name: Upload Mozenz Linux Artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
-          name: MoGRU-linux
+          name: Mozenz-linux
           path: package_linux/
           if-no-files-found: warn
 
-      - name: Upload fcitx5-mogru Artifact
+      - name: Upload fcitx5-mozenz Artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
-          name: fcitx5-mogru.so
-          path: src/bazel-bin/unix/fcitx5/fcitx5-mogru.so
+          name: fcitx5-mozenz.so
+          path: src/bazel-bin/unix/fcitx5/fcitx5-mozenz.so
           if-no-files-found: warn
 
   test:
@@ -166,7 +182,7 @@ jobs:
       - name: bazel test
         working-directory: ./src
         run: |
-          bazelisk test --repository_cache=${HOME}/.cache/bazel-repo ... -c dbg --build_tests_only --test_output=errors --build_event_json_file=bep.jsonl
+          bazelisk test --repository_cache=${HOME}/.cache/bazel-repo ... //zenzai/... //rewriter:zenzai_rewriter_test -c dbg --build_tests_only --test_output=errors --build_event_json_file=bep.jsonl
 
       - name: Collect failing test logs
         if: failure()

@@ -86,13 +86,13 @@ namespace {
 #if defined(MOZC_SERVER_DIR)
 constexpr absl::string_view kMozcServerDir = MOZC_SERVER_DIR;
 #else  // MOZC_SERVER_DIR
-constexpr absl::string_view kMozcServerDir = "/usr/lib/mogru";
+constexpr absl::string_view kMozcServerDir = "/usr/lib/mozenz";
 #endif  // MOZC_SERVER_DIR
 
 #if defined(MOZC_DOCUMENT_DIR)
 constexpr absl::string_view kMozcDocumentDir = MOZC_DOCUMENT_DIR;
 #else  // MOZC_DOCUMENT_DIR
-constexpr absl::string_view kMozcDocumentDir = "/usr/lib/mogru/documents";
+constexpr absl::string_view kMozcDocumentDir = "/usr/lib/mozenz/documents";
 #endif  // MOZC_DOCUMENT_DIR
 
 class ProgramInvocationNameHolder final {
@@ -212,16 +212,16 @@ std::string UserProfileDirectoryImpl::GetUserProfileDirectory() const {
     ::mkdir(dir.c_str(), 0755);
     return FileUtil::JoinPath(dir, "JapaneseInput");
 #else   //  GOOGLE_JAPANESE_INPUT_BUILD
-    return FileUtil::JoinPath(dir, "MoGRU");
+    return FileUtil::JoinPath(dir, "Mozenz");
 #endif  //  GOOGLE_JAPANESE_INPUT_BUILD
 
 #elif defined(__linux__)
     // 1. If $XDG_CONFIG_HOME is defined:
-    //    use "$XDG_CONFIG_HOME/mogru".
+    //    use "$XDG_CONFIG_HOME/mozenz".
     // 2. Otherwise:
-    //    use "$HOME/.config/mogru" as the default value of $XDG_CONFIG_HOME.
-    // Legacy directories (~/.mozc, ~/.mogru) are strictly not used as user profile
-    // directories and are migrated in the config module.
+    //    use "$HOME/.config/mozenz" as the default value of $XDG_CONFIG_HOME.
+    // Legacy directories (~/.mozc, ~/.mogru, ~/.config/mogru) are strictly not
+    // used as user profile directories and are migrated in the config module.
     // https://specifications.freedesktop.org/basedir-spec/basedir-spec-latest.html
     std::string home = Environ::GetEnv("HOME");
     if (home.empty()) {
@@ -233,14 +233,14 @@ std::string UserProfileDirectoryImpl::GetUserProfileDirectory() const {
       }
     }
     if (home.empty()) {
-      return "/tmp/mogru";
+      return "/tmp/mozenz";
     }
 
     const std::string xdg_config_home = Environ::GetEnv("XDG_CONFIG_HOME");
     if (!xdg_config_home.empty()) {
-      return FileUtil::JoinPath(xdg_config_home, "mogru");
+      return FileUtil::JoinPath(xdg_config_home, "mozenz");
     }
-    return FileUtil::JoinPath(home, ".config/mogru");
+    return FileUtil::JoinPath(home, ".config/mozenz");
 
 #else  // Supported platforms
     LOG(ERROR) << "Undefined target platform.";

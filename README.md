@@ -1,42 +1,45 @@
-# [MoGRU - Neural Language Model Integrated Mozc](https://github.com/lambda-haru/MoGRU)
+# [Mozenz - Zenzai + GRU Neural Language Model Integrated Mozc](https://github.com/lambda-haru/Mozenz)
 
-[![Linux](https://github.com/lambda-haru/MoGRU/actions/workflows/linux.yaml/badge.svg)](https://github.com/lambda-haru/MoGRU/actions/workflows/linux.yaml)
-[![macOS](https://github.com/lambda-haru/MoGRU/actions/workflows/macos.yaml/badge.svg)](https://github.com/lambda-haru/MoGRU/actions/workflows/macos.yaml)
-[![Windows](https://github.com/lambda-haru/MoGRU/actions/workflows/windows.yaml/badge.svg)](https://github.com/lambda-haru/MoGRU/actions/workflows/windows.yaml)
+[![Linux](https://github.com/lambda-haru/Mozenz/actions/workflows/linux.yaml/badge.svg)](https://github.com/lambda-haru/Mozenz/actions/workflows/linux.yaml)
+[![macOS](https://github.com/lambda-haru/Mozenz/actions/workflows/macos.yaml/badge.svg)](https://github.com/lambda-haru/Mozenz/actions/workflows/macos.yaml)
+[![Windows](https://github.com/lambda-haru/Mozenz/actions/workflows/windows.yaml/badge.svg)](https://github.com/lambda-haru/Mozenz/actions/workflows/windows.yaml)
 [![License](https://img.shields.io/badge/License-BSD_3--Clause-blue.svg)](LICENSE)
 
-**MoGRU** は、オープンソースかな漢字変換エンジン [Mozc](https://github.com/google/mozc) に、**文字単位 GRU ニューラル言語モデル（GRU Scorer）** と **リアルタイム・ライブ変換** を統合した日本語入力システムです。
+**Mozenz**（旧 **MoGRU**）は、オープンソースかな漢字変換エンジン [Mozc](https://github.com/google/mozc) に、**Zenzai (`zenz-v3.2` / `llama.cpp`)** と **文字単位 GRU ニューラル言語モデル（GRU Scorer）** のハイブリッド適応ルーティング、および **リアルタイム・ライブ変換** を統合した日本語入力システムです。
 
 ---
 
 ## 主な特徴
 
+- **Zenzai + GRU ハイブリッド適応変換 (`auto` / `zenzai` / `gru`)**:
+  - **通常変換（Space 等）**: Zenzai (`zenz-v3.2-small` GGUF) を優先使用し、GRU の Top-1 変換結果をドラフトとした **Speculative Verification（投機的検証）** により高速・高精度な文脈変換を行います。
+  - **ライブ変換**: まず超軽量な GRU で即座に応答し、レイテンシ EMA・入力長・文節数・先行文脈長・GRU 信頼度マージンに応じて Zenzai へ自動エスカレーションします（セッション内ヒステリシス付き）。
 - **ライブ変換 & 高度な入力制御**: 入力と同時にリアルタイムでインライン自動変換。長文入力時の**前文節固定**（計算量抑制）、**段階的自動確定（Auto-Commit）**、**末尾ひらがな除外（遅延変換）**、文節区切り記号 `/` の表示にも対応しています。
-- **GRU 言語モデルによる高精度変換**: 前後の文脈や先行入力テキスト（最大32文字）を文字単位 GRU モデル（大域的ビームサーチ $B=8$）で評価し、同音異義語選択・**文節区切り再編成（Resegmentation）**・候補変更時の**後続文節インタラクティブ再評価**を行います。
-- **インプロセス・オンライン継続学習 & インスタント速習モード**: 変換確定履歴からリアルタイム（< 1ms）に重みを微調整。L2アンカー正則化による忘却防止に加え、1回の確定で即座にトップ候補へ学習させる**インスタント速習モード**や、直後の取消操作による**学習ロールバック（Revert）**を備えています。
-- **文脈プロファイル & アプリ連動自動切り替え**: 用途別の6種類の組み込みプロファイル（`default` / `business` / `coding` / `casual` / `creative` / `instant`）に加え、**プロファイルの自由な新規追加・複製・削除**に対応。プロファイルごとに GRU 重みだけでなく Mozc の予測・変換・文節境界履歴 DB も完全に分離され、アクティブアプリに応じて自動で切り替わります。
-- **インラインコマンド候補**: 通常変換中に「`プロファイル` / `profile`」や「`インスタント` / `instant`」を変換するだけで、プロファイル切替・アプリ紐付け・インスタント速習モードの ON/OFF をキーボード操作のみで完結できます。
+- **インプロセス推論 & オンライン個人学習**:
+  - **Zenzai (`llama.cpp`)**: OpenMP ランタイム非依存の静的リンク構成（CPU SIMD / macOS Metal 対応）。`zenz-v3` プロンプト仕様（v1/v2/v2.5/v3 切替対応）と個人 N-gram モデル（`zenzai_user_ngram_<profile>.bin`）によるオンライン学習・インスタント昇格・直後 `Revert` ロールバックに対応。
+  - **GRU Scorer**: 前後の文脈や先行入力テキスト（最大32文字）を文字単位 GRU（大域的ビームサーチ）で評価し、同音異義語選択・文節再分割・フォールバック・ドラフト生成を担当。確定履歴からリアルタイム微調整も行います。
+- **文脈プロファイル & アプリ連動自動切り替え**: 用途別の6種類の組み込みプロファイル（`default` / `business` / `coding` / `casual` / `creative` / `instant`）に加え、**プロファイルの自由な新規追加・複製・削除**に対応。プロファイルごとに Zenzai プロンプト情報（Topic/Style 等）・Zenzai 個人 N-gram・GRU 重み・Mozc 変換履歴 DB を完全分離し、アクティブアプリやウィンドウ単位で自動切替します。
+- **インラインコマンド候補**: 通常変換中に「`プロファイル` / `profile`」「`エンジン` / `ぜんざい` / `zenzai`」「`インスタント` / `instant`」を変換するだけで、プロファイル切替・変換エンジンモード切替（`auto`/`zenzai`/`gru`）・インスタント速習モードの ON/OFF をキーボード操作のみで完結できます。
 - **英語自動フォールバック**: 日本語モードのまま英単語（例: `mergesuru` → `merge` + `する`）を入力した場合でも、内蔵英単語辞書とユーザー登録単語から英単語候補を自動復元します（ライブ変換中も動作）。
-- **高精度モデル同梱 & SIMD / FP16 高速化**: 超軽量な標準モデル（$H=128$）に加え、高精度モデル（$H=256$）を同梱。x86_64（AVX2 + FMA）および ARM64（NEON + FP16）向け最適化により低遅延で推論します。
-- **変換統計・マルチプラットフォーム・独立共存**: ライブ変換 / Top-1 正確率などの統計計測、macOS 専用 SwiftUI UI、Linux（Fcitx5）サーバーレス直結動作に対応し、システム標準の Mozc とも設定・バイナリ単位で完全に共存可能です。
+- **変換統計・マルチプラットフォーム・独立共存 & 無破壊移行**: Zenzai / GRU のエンジン別ルーティング統計を含む変換統計、macOS SwiftUI 専用 UI、Linux（Fcitx5）サーバーレス直結動作に対応。旧 MoGRU（`~/.config/mogru` 等）からの初回起動時・非破壊自動コピー移行をサポートします。
 
 ---
 
 ## インストール
 
-[Releases](https://github.com/lambda-haru/MoGRU/releases) からお使いの OS に合わせたインストーラをダウンロードして実行してください（ビルド不要・言語モデル同梱）。
+[Releases](https://github.com/lambda-haru/Mozenz/releases) からお使いの OS に合わせたインストーラをダウンロードして実行してください（ビルド不要・GRU + Zenzai GGUF モデル同梱）。
 
 ### Windows
-`MoGRU-windows-x64.msi`（ARM64 環境は `MoGRU-windows-arm64.msi`）を実行してインストールしてください（または `MoGRU-windows-*.zip` を展開して `install.ps1` を実行することも可能です）。
+`Mozenz-windows-x64.msi`（ARM64 環境は `Mozenz-windows-arm64.msi`）を実行してインストールしてください（または `Mozenz-windows-*.zip` を展開して `install.ps1` を実行することも可能です）。
 
 ### macOS
-`MoGRU-macOS-arm64.pkg` を実行してインストールしてください（または `MoGRU-macOS-arm64.zip` を展開して `install.sh` を実行することも可能です）。
+`Mozenz-macOS-arm64.pkg` を実行してインストールしてください（または `Mozenz-macOS-arm64.zip` を展開して `install.sh` を実行することも可能です）。
 
 ### Linux (Fcitx5)
-`MoGRU-linux.zip` を展開し、付属の `install.sh` を実行してください（`sudo` 不要・`~/.local` に導入されます）。
+`Mozenz-linux.zip` を展開し、付属の `install.sh` を実行してください（`sudo` 不要・`~/.local` に導入されます）。
 ```bash
-unzip MoGRU-linux.zip
-cd MoGRU-linux
+unzip Mozenz-linux.zip
+cd Mozenz-linux
 ./install.sh
 ```
 
@@ -44,9 +47,13 @@ cd MoGRU-linux
 <summary>ソースコードから自前ビルドする場合（開発者向け）</summary>
 
 ```bash
+# 1. Zenzai GGUF モデル（small / xsmall）を models/ にダウンロード & SHA-256 検証
+python3 scripts/download_zenzai_models.py --models small,xsmall
+
+# 2. ビルド
 # Linux (Fcitx5)
 cd src
-bazelisk build -c opt //unix/fcitx5:fcitx5-mogru.so //gui/tool:mozc_tool --//unix/fcitx5:use_server=False
+bazelisk build -c opt //unix/fcitx5:fcitx5-mozenz.so //gui/tool:mozc_tool --//unix/fcitx5:use_server=False
 
 # macOS
 cd src
@@ -64,29 +71,30 @@ bazelisk build package --config release_build
 
 ### GUI 設定ツール（3タブ構成）
 
-GUI 設定ツール（Linux: Fcitx5 設定、macOS: 環境設定、Windows: プロパティ）には、MoGRU 専用の 3 つのタブがあります（再起動不要で即座に反映）。
+GUI 設定ツール（Linux: Fcitx5 設定、macOS: 環境設定、Windows: プロパティ）には、Mozenz 専用の 3 つのタブがあります（再起動不要で即座に反映）。
 
-1. **MoGRU設定** (`MoGRU`): ライブ変換の ON/OFF と詳細動作、プロファイルの選択・追加・削除・アプリ連動設定、ユーザー追加英単語、モデルファイル指定、統計閲覧・リセット
+1. **Mozenz設定** (`Mozenz`): Zenzai 統合設定（エンジンモード `auto`/`zenzai`/`gru`・プロンプトバージョン・ライブ変換レイテンシ予算・スレッド/GPU レイヤー・プロファイル別 Topic/Style）、ライブ変換制御、プロファイルの選択・追加・削除・アプリ連動設定、ユーザー追加英単語、モデルファイル指定、エンジン別統計閲覧・リセット
 2. **ビームサーチ・ペナルティ** (`Beam Search & Penalty`): GRU スコア重み、文字種別ペナルティ、文節再分割、英語フォールバック閾値、GRU スコア表示切替
-3. **モデル・学習** (`Model & Learning`): オンライン継続学習の学習率・学習モード・L2正則化、インスタント速習モード、個人学習モデルのリセット
+3. **モデル・学習** (`Model & Learning`): オンライン継続学習の学習率・学習モード・L2正則化、インスタント速習モード、個人学習モデル（GRU + Zenzai 個人 N-gram）のリセット
 
-### 高精度モデル ($H=256$) への切り替え
+### Zenzai / 高精度 GRU モデルについて
 
-「MoGRU設定」タブのモデルファイル設定で以下をセットで指定します（再起動不要で即座に反映）：
-- ベースモデル: `grumodel_new.bin`
-- 文字辞書: `chardata_new.bin`
+- **Zenzai GGUF モデル**: 標準では導入済みモデルディレクトリから `zenz-v3.2-small-Q5_K_M.gguf`（未配置時は `zenz-v3.2-xsmall-Q5_K_M.gguf`）を自動検出し、`zenzai_model_path` で任意パスへの差し替えも可能です。GGUF 未配置時は自動的に GRU フォールバックで動作します。
+- **GRU 高精度モデル ($H=256$) への切り替え**: 「Mozenz設定」タブのモデルファイル設定で以下をセットで指定します（再起動不要）：
+  - ベースモデル: `grumodel_new.bin`
+  - 文字辞書: `chardata_new.bin`
 
 ### 設定ファイル・モデル配置先 & 共存仕様
 
 | 項目 | Linux | macOS | Windows |
 | :--- | :--- | :--- | :--- |
-| 設定・学習データ保存先 | `~/.config/mogru/`<br>(`$XDG_CONFIG_HOME/mogru/`) | `~/Library/Application Support/MoGRU/` | `%USERPROFILE%\AppData\LocalLow\MoGRU\` |
+| 設定・学習データ保存先 | `~/.config/mozenz/`<br>(`$XDG_CONFIG_HOME/mozenz/`) | `~/Library/Application Support/Mozenz/` | `%USERPROFILE%\AppData\LocalLow\Mozenz\` |
 | 設定ファイル | `gru_config.ini` | `gru_config.ini` | `gru_config.ini` |
-| 同梱モデル配置先 | `~/.local/share/mogru/models/` | `/Library/Input Methods/MoGRU.app/Contents/Resources/models/`<br>*(または `~/Library/Input Methods/...`)* | `C:\Program Files\MoGRU\models\` |
+| 同梱モデル配置先 | `~/.local/share/mozenz/models/` | `/Library/Input Methods/Mozenz.app/Contents/Resources/models/`<br>*(または `~/Library/Input Methods/...`)* | `C:\Program Files\Mozenz\models\` |
 
 - **ホットリロード**: `gru_config.ini` の更新は最短1秒間隔で自動検知して再読み込みされます。
 - **システム標準 Mozc との完全共存**: バイナリ名・macOS Bundle ID・Windows COM CLSID / レジストリ・設定ディレクトリが標準 Mozc から分離されているため、既存環境と併用できます。
-- **旧環境からの自動マイグレーション**: 旧 Mozc / 旧 MoGRU ディレクトリからの設定・学習ファイルの自動引き継ぎに対応しています。
+- **旧 MoGRU 環境からの無破壊移行**: 初回起動時に旧 MoGRU ディレクトリ（`~/.config/mogru/` 等）から `gru_config.ini`・各種学習/統計/履歴 DB を自動コピーします（元の旧 MoGRU ファイルは削除されません）。
 
 ---
 
@@ -140,18 +148,18 @@ GUI 設定ツール（Linux: Fcitx5 設定、macOS: 環境設定、Windows: プ�
 | `instant` | 即時適応重視 | `enable_instant_mode=true`, `instant_learning_rate=0.80`, `instant_max_weight_delta=2.0`, `online_learning_rate=0.80`, `online_learning_mode=output_only` |
 
 - **プロファイルの自由な追加 & 複製（カスタムプロファイル作成）**:
-  - GUI 設定ツールの「MoGRU設定」タブにある「**追加...**」ボタンから、半角英数字（`_`, `-` 含む）で任意のプロファイルを自由に追加できます。
+  - GUI 設定ツールの「Mozenz設定」タブにある「**追加...**」ボタンから、半角英数字（`_`, `-` 含む）で任意のプロファイルを自由に追加できます。
   - 新規プロファイル作成時は、**現在表示中のプロファイルの設定値がそのまま初期値として複製・引き継がれる**ため、好みのプリセット（`coding` や `business` 等）をベースにした独自の派生プロファイルを簡単に作成可能です。
   - 設定ファイル（`gru_config.ini`）に `[profile.<名前>]` セクション（または `[<名前>]`）を直接追記することでも作成できます。
 - **プロファイルの安全な削除 & データクリーンアップ**:
   - 不要になったプロファイルは「**削除**」ボタンから削除できます（`default` プロファイルは保護されており削除不可）。
-  - 削除確認時に「**このプロファイル専用の学習データ・変換履歴ファイルも完全に削除する**」を有効にすると、ディスク上に保存されている専用の GRU 個人学習モデル（`grumodel_user_<profile>.bin`）および各種履歴 DB（`segment_<profile>.db`, `boundary_<profile>.db`, `.history_<profile>.db`）もまとめて安全に消去されます。
+  - 削除確認時に「**このプロファイル専用の学習データ・変換履歴ファイルも完全に削除する**」を有効にすると、ディスク上に保存されている専用の学習ファイル（`grumodel_user_<profile>.bin`, `zenzai_user_ngram_<profile>.bin`）および各種履歴 DB（`segment_<profile>.db`, `boundary_<profile>.db`, `.history_<profile>.db`）もまとめて安全に消去されます。
   - 削除したプロファイルがアプリ自動切り替え（`app_profile_map`）に登録されていた場合は関連付けが自動的に解除され、削除対象が現在のアクティブプロファイルだった場合は即座に `default` へ安全にフォールバックします。
   - `business` や `creative` などの組み込みプロファイルも不要であれば削除（非表示）でき、設定ファイルの `deleted_profiles` に記録されます（再度「追加...」で同じ名前を指定することでいつでも初期設定値で復元可能）。
 - **学習・変換履歴の完全分離**:
-  - プロファイルごとに GRU 個人重み（`grumodel_user_<profile>.bin`）だけでなく、Mozc 本体の変換履歴・文節境界・予測履歴 DB（`segment_<profile>.db`, `boundary_<profile>.db`, `.history_<profile>.db` 等）も個別に分離保存されるため、用途ごとの変換癖が混ざりません。
+  - プロファイルごとに GRU 個人重み（`grumodel_user_<profile>.bin`）と Zenzai 個人 N-gram（`zenzai_user_ngram_<profile>.bin`）だけでなく、Mozc 本体の変換履歴・文節境界・予測履歴 DB（`segment_<profile>.db`, `boundary_<profile>.db`, `.history_<profile>.db` 等）も個別に分離保存されるため、用途ごとの変換癖が混ざりません。
 - **アクティブアプリ連動切り替え** (`enable_app_profile_switching = true`, デフォルト `app_profile_map = "code:coding,cursor:coding,slack:business,discord:casual"`):
-  - Fcitx5 等のアクティブアプリ名（`gnome-shell` / `kwin_wayland` / `mutter` / `weston` / `xwayland` / `ibus-portal` 等のコンポジタ・プロキシは自動除外）、GNOME + Wayland 環境向けの同梱 GNOME Shell 拡張機能（[`src/unix/gnome_extension/`](src/unix/gnome_extension/README.md)）、または環境変数 `MOGRU_APP_NAME` / `MOZC_CURRENT_APP` に応じてプロファイルを自動切替します。追加したカスタムプロファイルも紐付け可能です。
+  - Fcitx5 等のアクティブアプリ名（`gnome-shell` / `kwin_wayland` / `mutter` / `weston` / `xwayland` / `ibus-portal` 等のコンポジタ・プロキシは自動除外）、GNOME + Wayland 環境向けの同梱 GNOME Shell 拡張機能（[`src/unix/gnome_extension/`](src/unix/gnome_extension/README.md)）、または環境変数 `MOZENZ_APP_NAME` / `MOGRU_APP_NAME` / `MOZC_CURRENT_APP` に応じてプロファイルを自動切替します。追加したカスタムプロファイルも紐付け可能です。
 - **ウィンドウごとのプロファイル記憶・フォーカス連動切替** (`enable_window_profile_memory = true`):
   - 新規ウィンドウはアプリ登録（`app_profile_map`）または設定画面の `current_profile` で開始し、そのウィンドウ内でインラインコマンドによりプロファイルを切り替えると、グローバル設定（`gru_config.ini` の `current_profile`）を上書きせずに **そのウィンドウ専用** としてセッション内メモリに記憶します。
   - 別のウィンドウへフォーカスを切り替えると各ウィンドウに記憶されたプロファイル（未指定のウィンドウは `app_profile_map` / `current_profile`）へ自動的に切り替わります。
@@ -159,32 +167,36 @@ GUI 設定ツール（Linux: Fcitx5 設定、macOS: 環境設定、Windows: プ�
 
 ### 6. インラインコマンド候補（変換操作だけで設定変更）
 
-通常変換中（誤確定防止のためライブ変換中は非表示）に以下の読みを入力して変換・確定すると、GUI を開かずに即時実行・設定更新が行われます。
+通常変換中（誤確定防止のためライブ変換中は非表示）に以下の読みを入力して変換・確定すると、GUI を開かずに即時実行・設定更新が行われます（既存の `MoGRU:` プレフィックス入力も後方互換で受理）。
 
 | 読み・キーワード | 生成されるコマンド候補 | 動作 |
 | :--- | :--- | :--- |
-| `ぷろふぁいる` / `プロファイル` / `profile` | `MoGRU: プロファイル切替 [<profile>]`<br>*(有効な全プロファイル：組み込み & 追加したカスタムプロファイル)* | ウィンドウ記憶有効かつウィンドウ ID 取得時は現在のウィンドウにのみ切替・記憶（無効/未取得時は `current_profile` を切替・保存） |
-| 同上（現在ウィンドウに記憶プロファイルあり） | `MoGRU: このウィンドウのプロファイル記憶を解除` | 現在のウィンドウの手動記憶を解除し、アプリ登録 / デフォルト設定へ戻す |
-| 同上（アクティブアプリ名取得可能時） | `MoGRU: 現在のアプリ (<app>) を [<profile>] に登録` | 現在のアプリを指定プロファイルへ自動登録し、現在ウィンドウの手動記憶を解除 |
-| `いんすたんと` / `インスタント` / `instant` | `MoGRU: インスタント速習モード ON` / `OFF` | インスタント速習モードのトグル |
+| `ぷろふぁいる` / `プロファイル` / `profile` | `Mozenz: プロファイル切替 [<profile>]`<br>*(有効な全プロファイル：組み込み & 追加したカスタムプロファイル)* | ウィンドウ記憶有効かつウィンドウ ID 取得時は現在のウィンドウにのみ切替・記憶（無効/未取得時は `current_profile` を切替・保存） |
+| 同上（現在ウィンドウに記憶プロファイルあり） | `Mozenz: このウィンドウのプロファイル記憶を解除` | 現在のウィンドウの手動記憶を解除し、アプリ登録 / デフォルト設定へ戻す |
+| 同上（アクティブアプリ名取得可能時） | `Mozenz: 現在のアプリ (<app>) を [<profile>] に登録` | 現在のアプリを指定プロファイルへ自動登録し、現在ウィンドウの手動記憶を解除 |
+| `えんじん` / `エンジン` / `engine` / `ぜんざい` / `zenzai` | `Mozenz: エンジン切替 [auto]` / `[zenzai]` / `[gru]` | ハイブリッド適応ルーティングのエンジンモードを即時切替 |
+| `いんすたんと` / `インスタント` / `instant` | `Mozenz: インスタント速習モード ON` / `OFF` | インスタント速習モードのトグル |
 
 ### 7. 変換正確率統計 & 詳細履歴ログ
 
-- **変換正確率統計** (`enable_conversion_stats = true`): ライブ変換正確率、Space 変換の Top-1 正確率（文単位 / 文節単位）、文節リサイズ回数、総確定回数・総文字数を集計し、設定ディレクトリ内の `conversion_stats.json` に自動保存します。GUI の「MoGRU設定」タブから閲覧・最新化・リセットが可能です。
+- **変換正確率統計** (`enable_conversion_stats = true`): ライブ変換正確率、Space 変換の Top-1 正確率（文単位 / 文節単位）、文節リサイズ回数、総確定回数・総文字数、および **Zenzai / GRU エンジン別ルーティング回数・Zenzai 採用回数**を集計し、設定ディレクトリ内の `conversion_stats.json` に自動保存します。GUI の「Mozenz設定」タブから閲覧・最新化・リセットが可能です。
 - **詳細変換履歴ログ** (`enable_conversion_history_log = false`): 有効化すると確定ごとの変換履歴を設定ディレクトリ内の `conversion_history.tsv` へ追記保存します。
 
 ### 8. 入力体験の改善とプラットフォーム・高速化
 
 - **Shift キー解放時の即座なローマ字復帰**: Shift キーを押して一時的に半角英数（ASCII）モードへ入った後、Shift を離して次の英字を入力すると即座に元のローマ字入力モードへ復帰します。
 - **句読点の統一と学習正規化**: カスタムローマ字テーブル使用時も句読点設定（`、` / `。`・`，` / `．` 等）に準拠し、辞書参照時は数値間を除いて出力スタイルを維持します。GRU 学習・推論内部（`CharIndex`）でも `,`/`.`/`，`/`．`/`､`/`｡` を `、` / `。` へ統一正規化します。
-- **macOS SwiftUI 専用 UI**: macOS 版では SwiftUI ベースのネイティブ候補ウィンドウおよび用例情報（Infolist）ウィンドウを備えています。
-- **Linux (Fcitx5) サーバーレス直結動作**: `use_server=False` により別プロセスの `mozc_server` を立てずにインプロセスで動作し、`config1.db` および `gru_config.ini` のタイムスタンプ（mtime）監視により設定変更を自動リロードします。
-- **SIMD / FP16 高速化**: x86_64（AVX2 + FMA）および ARM64（NEON + ARMv8.2-A FP16）によるベクトル演算・FP16 推論・入力ゲート事前計算に対応しています（環境変数 `MOGRU_DISABLE_FP16=1` で FP16 推論を無効化可能）。
+- **macOS SwiftUI 専用 UI & Metal アクセラレーション**: macOS 版では SwiftUI ベースのネイティブ候補ウィンドウおよび用例情報（Infolist）ウィンドウを備え、`zenzai_gpu_layers = -1` により `llama.cpp` Metal オフロードも自動利用します。
+- **Linux (Fcitx5) サーバーレス直結動作**: `use_server=False` により別プロセスの `mozc_server` を立てずにインプロセスで動作し、`config1.db` および `gru_config.ini` のタイムスタンプ（mtime）監視により設定変更を自動リロードします（OpenMP ランタイム非依存ビルド）。
+- **SIMD / FP16 高速化**: x86_64（AVX2 + FMA）および ARM64（NEON + ARMv8.2-A FP16）によるベクトル演算・FP16 推論・入力ゲート事前計算に対応しています（環境変数 `MOGRU_DISABLE_FP16=1` で GRU FP16 推論を無効化可能）。
 
 <details>
-<summary>環境変数オーバーライド（MOZC_GRU_* 等）について</summary>
+<summary>環境変数オーバーライド（MOZC_ZENZAI_* / MOZC_GRU_* 等）について</summary>
 
-テストや一時的な運用向けに、`gru_config.ini` の各設定項目を環境変数 `MOZC_GRU_*` で上書きできます（例: `MOZC_GRU_USER_ENGLISH_WORDS`, `MOZC_GRU_ENABLE_CONVERSION_STATS`, `MOZC_GRU_CONVERSION_STATS_PATH`, `MOZC_GRU_ENABLE_CONVERSION_HISTORY_LOG` など）。また、`MOGRU_APP_NAME` または `MOZC_CURRENT_APP` でアプリ連動プロファイル用のアプリ名を指定でき、`MOGRU_DISABLE_FP16=1` で ARM64 FP16 推論を無効化できます。
+テストや一時的な運用向けに、`gru_config.ini` の各設定項目を環境変数で上書きできます：
+- **Zenzai / ハイブリッド制御**: `MOZC_NEURAL_ENGINE_MODE`, `MOZC_ZENZAI_ENABLE`, `MOZC_ZENZAI_MODEL_PATH`, `MOZC_ZENZAI_PROMPT_VERSION`, `MOZC_ZENZAI_USER_NGRAM_PATH`
+- **GRU / 共通制御**: `MOZC_GRU_PROFILE`, `MOZC_GRU_USER_ENGLISH_WORDS`, `MOZC_GRU_ENABLE_CONVERSION_STATS`, `MOZC_GRU_CONVERSION_STATS_PATH`, `MOZC_GRU_ENABLE_CONVERSION_HISTORY_LOG` など（詳細は `docs/configurations.md` 参照）
+- **アプリ識別・ランタイム**: `MOZENZ_APP_NAME`（フォールバック: `MOGRU_APP_NAME` / `MOZC_CURRENT_APP`）, `MOGRU_DISABLE_FP16=1`
 
 </details>
 
@@ -193,6 +205,8 @@ GUI 設定ツール（Linux: Fcitx5 設定、macOS: 環境設定、Windows: プ�
 ## ライセンス & 謝辞
 
 - 本プロジェクトは [Google Mozc](https://github.com/google/mozc) をベースにしています。
-- **MoGRU 拡張コード**: Copyright (c) 2026 Haruhiro Obora ([BSD 3-Clause](LICENSE))
+- **Mozenz (旧 MoGRU) 拡張コード**: Copyright (c) 2026 Haruhiro Obora ([BSD 3-Clause](LICENSE))
+- **Zenzai ニューラルかな漢字変換モデル (`zenz-v3.2-small` / `zenz-v3.2-xsmall`)**: Keita Miwa, Naoki Takahashi / azooKey ([Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0))
+- **llama.cpp**: Georgi Gerganov and contributors ([MIT License](https://opensource.org/licenses/MIT))
 - **Mozc オリジナルコード**: Google LLC ([BSD 3-Clause](LICENSE))
 - **Fcitx5 モジュール**: CSSlayer and The Fcitx Team ([LGPL-2.1+ / GPL-2.0+](src/unix/fcitx5/org.fcitx.Fcitx5.Addon.Mozc.metainfo.xml.in))

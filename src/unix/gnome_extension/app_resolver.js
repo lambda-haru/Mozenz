@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 /**
- * Pure focused-application resolution and sanitization logic for MoGRU.
+ * Pure focused-application resolution and sanitization logic for Mozenz.
  *
  * Kept free of GNOME Shell runtime imports (`Meta`, `Shell`, `Main`) so it can
  * be unit-tested standalone with `gjs`.
@@ -153,7 +153,7 @@ export function isGenericRuntimeName(name) {
 }
 
 /**
- * Sanitizes an application identifier so it never breaks MoGRU's
+ * Sanitizes an application identifier so it never breaks Mozenz's
  * `app_profile_map` (`,` / `:` delimiters) or inline command parser (`)` / `]`),
  * and filters out compositor/proxy names.
  *

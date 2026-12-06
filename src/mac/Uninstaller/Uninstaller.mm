@@ -81,10 +81,10 @@ bool DeleteFiles(const AuthorizationRef &auth) {
       "/Applications/GoogleJapaneseInput.localized", nullptr};
 #else   // GOOGLE_JAPANESE_INPUT_BUILD
   const char *kRemovePaths[] = {
-      "/Library/Input Methods/MoGRU.app",
-      "/Library/LaunchAgents/org.mogru.inputmethod.Japanese.Converter.plist",
-      "/Library/LaunchAgents/org.mogru.inputmethod.Japanese.Renderer.plist",
-      "/Applications/MoGRU",
+      "/Library/Input Methods/Mozenz.app",
+      "/Library/LaunchAgents/org.mozenz.inputmethod.Japanese.Converter.plist",
+      "/Library/LaunchAgents/org.mozenz.inputmethod.Japanese.Renderer.plist",
+      "/Applications/Mozenz",
       nullptr};
 #endif  // GOOGLE_JAPANESE_INPUT_BUILD
   for (int i = 0; kRemovePaths[i] != nullptr; ++i) {

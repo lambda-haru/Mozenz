@@ -57,8 +57,8 @@
     http://msdn.microsoft.com/en-us/library/aa367850.aspx.
     So we change the product ID for every new version.
   -->
-  <Package Name="MoGRU" Language="1041" Codepage="932" Version="$(var.MozcVersion)" Manufacturer="Google LLC" UpgradeCode="$(var.UpgradeCode)" InstallerVersion="500">
-    <SummaryInformation Keywords="Installer" Description="MoGRU インストーラー" Manufacturer="Google LLC" Codepage="932" />
+  <Package Name="Mozenz" Language="1041" Codepage="932" Version="$(var.MozcVersion)" Manufacturer="Google LLC" UpgradeCode="$(var.UpgradeCode)" InstallerVersion="500">
+    <SummaryInformation Keywords="Installer" Description="Mozenz インストーラー" Manufacturer="Google LLC" Codepage="932" />
 
     <!--
        While obtaining the OS build number from the registry does not seem to be officially
@@ -101,10 +101,10 @@
     <Property Id="OS_BUILD_NUMBER" Secure="yes">
       <RegistrySearch Id="CurrentBuildNumberValue" Type="raw" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion" Name="CurrentBuildNumber" />
     </Property>
-    <Launch Condition="(OS_BUILD_NUMBER AND (OS_BUILD_NUMBER &gt;= 17763)) OR (REMOVE=&quot;ALL&quot;)" Message="MoGRU をインストールするには Windows 10 1809 以降にアップグレードする必要があります。" />
+    <Launch Condition="(OS_BUILD_NUMBER AND (OS_BUILD_NUMBER &gt;= 17763)) OR (REMOVE=&quot;ALL&quot;)" Message="Mozenz をインストールするには Windows 10 1809 以降にアップグレードする必要があります。" />
 
     <!-- Check if the user have the administrative privileges. -->
-    <Launch Condition="Privileged" Message="MoGRU をインストールするには管理者権限が必要です。" />
+    <Launch Condition="Privileged" Message="Mozenz をインストールするには管理者権限が必要です。" />
     <Media Id="1" Cabinet="Mozc.cab" EmbedCab="yes" CompressionLevel="high" />
 
     <?if $(var.MozcTIP64ArmPath) == "" and $(var.MozcTIP64XPath) == "" and $(var.MozcUniversalInstaller) == "" ?>
@@ -136,10 +136,10 @@
     </Upgrade>
 
     <UI>
-      <Error Id="4000" Message="新しいバージョンの MoGRU が既にインストールされています。" />
+      <Error Id="4000" Message="新しいバージョンの Mozenz が既にインストールされています。" />
     </UI>
 
-    <Feature Id="MozcInstall" Title="MoGRU" Level="1">
+    <Feature Id="MozcInstall" Title="Mozenz" Level="1">
       <ComponentRef Id="MozcTIP32" />
       <ComponentRef Id="MozcTIP64" />
       <?if $(var.MozcTIP64ArmPath) != "" and $(var.MozcTIP64XPath) != "" ?>
@@ -174,6 +174,15 @@
       <ComponentRef Id="GruCharDataBin" />
       <ComponentRef Id="GruModelNewBin" />
       <ComponentRef Id="GruCharDataNewBin" />
+      <?if $(var.HasZenzaiSmall) = "Yes" ?>
+        <ComponentRef Id="ZenzaiSmallGguf" />
+      <?endif?>
+      <?if $(var.HasZenzaiXsmall) = "Yes" ?>
+        <ComponentRef Id="ZenzaiXsmallGguf" />
+      <?endif?>
+      <?if $(var.HasZenzaiLicense) = "Yes" ?>
+        <ComponentRef Id="ZenzaiLicenseTxt" />
+      <?endif?>
     </Feature>
 
     <Binary Id="mozc_installer_helper.dll" SourceFile="$(var.CustomActions64Path)" />
@@ -245,12 +254,12 @@
     </InstallExecuteSequence>
 
     <StandardDirectory Id="ProgramFilesFolder">
-      <Directory Id="MozcDir" Name="MoGRU">
+      <Directory Id="MozcDir" Name="Mozenz">
         <Component Id="MozcConverter">
-          <File Id="mozc_server.exe" Name="mogru_server.exe" DiskId="1" Checksum="yes" Source="$(var.MozcServer64Path)" Vital="yes" />
+          <File Id="mozc_server.exe" Name="mozenz_server.exe" DiskId="1" Checksum="yes" Source="$(var.MozcServer64Path)" Vital="yes" />
         </Component>
         <Component Id="MozcCacheService">
-          <File Id="mozc_cache_service.exe" Name="mogru_cache_service.exe" DiskId="1" Checksum="yes" Source="$(var.MozcCacheService64Path)" Vital="yes" KeyPath="yes" />
+          <File Id="mozc_cache_service.exe" Name="mozenz_cache_service.exe" DiskId="1" Checksum="yes" Source="$(var.MozcCacheService64Path)" Vital="yes" KeyPath="yes" />
           <!--
             To use localized description, set Description as follows:
               Description="@[#mozc_cache_service.exe],-N"
@@ -264,7 +273,7 @@
             |mozc::kMozcCacheServiceName| defined in base/const.h.
             TODO(yukawa): Share these parameters. http://b/2357270
           -->
-          <ServiceInstall Id="MozcCacheService" Name="MoGRUCacheService" DisplayName="@[#mozc_cache_service.exe],-100" Description="@[#mozc_cache_service.exe],-101" Type="ownProcess" Start="auto" ErrorControl="normal" />
+          <ServiceInstall Id="MozcCacheService" Name="MozenzCacheService" DisplayName="@[#mozc_cache_service.exe],-100" Description="@[#mozc_cache_service.exe],-101" Type="ownProcess" Start="auto" ErrorControl="normal" />
           <!--
             The following entry which stops our cache service both on
             installation and uninstallation should be the first entry in
@@ -272,30 +281,30 @@
             recognise that the specified service will be stopped during the
             instalaltion.  See http://b/2440272 for details.
           -->
-          <ServiceControl Id="StopMozcCacheService" Name="MoGRUCacheService" Stop="both" Remove="uninstall" Wait="yes" />
+          <ServiceControl Id="StopMozcCacheService" Name="MozenzCacheService" Stop="both" Remove="uninstall" Wait="yes" />
         </Component>
         <Component Id="MozcTIP32" Permanent="no" Bitness="always32">
-          <File Id="mozc_tip32.dll" Name="mogru_tip32.dll" DiskId="1" Checksum="yes" Source="$(var.MozcTIP32Path)" Vital="yes" />
+          <File Id="mozc_tip32.dll" Name="mozenz_tip32.dll" DiskId="1" Checksum="yes" Source="$(var.MozcTIP32Path)" Vital="yes" />
         </Component>
         <Component Id="MozcTIP64" Permanent="no" Bitness="always64">
-          <File Id="mozc_tip64.dll" Name="mogru_tip64.dll" DiskId="1" Checksum="yes" Source="$(var.MozcTIP64Path)" Vital="yes" />
+          <File Id="mozc_tip64.dll" Name="mozenz_tip64.dll" DiskId="1" Checksum="yes" Source="$(var.MozcTIP64Path)" Vital="yes" />
         </Component>
         <?if $(var.MozcTIP64ArmPath) != "" and $(var.MozcTIP64XPath) != "" ?>
           <Component Id="MozcTIP64Arm" Permanent="no" Bitness="always64">
-            <File Id="mozc_tip64arm.dll" Name="mogru_tip64arm.dll" DiskId="1" Checksum="yes" Source="$(var.MozcTIP64ArmPath)" Vital="yes" />
+            <File Id="mozc_tip64arm.dll" Name="mozenz_tip64arm.dll" DiskId="1" Checksum="yes" Source="$(var.MozcTIP64ArmPath)" Vital="yes" />
           </Component>
           <Component Id="MozcTIP64X" Permanent="no" Bitness="always64">
-            <File Id="mozc_tip64x.dll" Name="mogru_tip64x.dll" DiskId="1" Checksum="yes" Source="$(var.MozcTIP64XPath)" Vital="yes" />
+            <File Id="mozc_tip64x.dll" Name="mozenz_tip64x.dll" DiskId="1" Checksum="yes" Source="$(var.MozcTIP64XPath)" Vital="yes" />
           </Component>
         <?endif?>
         <Component Id="MozcBroker" Permanent="no">
-          <File Id="mozc_broker.exe" Name="mogru_broker.exe" DiskId="1" Checksum="yes" Source="$(var.MozcBroker64Path)" Vital="yes" />
+          <File Id="mozc_broker.exe" Name="mozenz_broker.exe" DiskId="1" Checksum="yes" Source="$(var.MozcBroker64Path)" Vital="yes" />
         </Component>
         <Component Id="MozcRenderer">
-          <File Id="mozc_renderer.exe" Name="mogru_renderer.exe" DiskId="1" Vital="yes" Checksum="yes" Source="$(var.MozcRenderer64Path)" />
+          <File Id="mozc_renderer.exe" Name="mozenz_renderer.exe" DiskId="1" Vital="yes" Checksum="yes" Source="$(var.MozcRenderer64Path)" />
         </Component>
         <Component Id="MozcTool">
-          <File Id="mozc_tool.exe" Name="mogru_tool.exe" DiskId="1" Checksum="yes" Source="$(var.MozcToolPath)" Vital="yes" />
+          <File Id="mozc_tool.exe" Name="mozenz_tool.exe" DiskId="1" Checksum="yes" Source="$(var.MozcToolPath)" Vital="yes" />
         </Component>
         <?if $(var.VSConfigurationName) = "Release" ?>
           <Component Id="msvcp140">
@@ -367,6 +376,24 @@
             <RemoveFile Id="chardata_new.bin" Name="chardata_new.bin" On="install" />
             <File Id="chardata_new.bin" Name="chardata_new.bin" DiskId="1" Checksum="yes" Vital="yes" Source="$(var.ModelsDir)/chardata_new.bin" />
           </Component>
+          <?if $(var.HasZenzaiSmall) = "Yes" ?>
+            <Component Id="ZenzaiSmallGguf">
+              <RemoveFile Id="zenz_v3_2_small_Q5_K_M.gguf" Name="zenz-v3.2-small-Q5_K_M.gguf" On="install" />
+              <File Id="zenz_v3_2_small_Q5_K_M.gguf" Name="zenz-v3.2-small-Q5_K_M.gguf" DiskId="1" Checksum="yes" Vital="yes" Source="$(var.ModelsDir)/zenz-v3.2-small-Q5_K_M.gguf" />
+            </Component>
+          <?endif?>
+          <?if $(var.HasZenzaiXsmall) = "Yes" ?>
+            <Component Id="ZenzaiXsmallGguf">
+              <RemoveFile Id="zenz_v3_2_xsmall_Q5_K_M.gguf" Name="zenz-v3.2-xsmall-Q5_K_M.gguf" On="install" />
+              <File Id="zenz_v3_2_xsmall_Q5_K_M.gguf" Name="zenz-v3.2-xsmall-Q5_K_M.gguf" DiskId="1" Checksum="yes" Vital="yes" Source="$(var.ModelsDir)/zenz-v3.2-xsmall-Q5_K_M.gguf" />
+            </Component>
+          <?endif?>
+          <?if $(var.HasZenzaiLicense) = "Yes" ?>
+            <Component Id="ZenzaiLicenseTxt">
+              <RemoveFile Id="ZENZAI_LICENSE.txt" Name="ZENZAI_LICENSE.txt" On="install" />
+              <File Id="ZENZAI_LICENSE.txt" Name="ZENZAI_LICENSE.txt" DiskId="1" Checksum="yes" Source="$(var.ModelsDir)/ZENZAI_LICENSE.txt" />
+            </Component>
+          <?endif?>
         </Directory>
         <Directory Id="QtPlatformsPluginDir" Name="platforms">
           <?if $(var.VSConfigurationName) = "Debug" ?>
@@ -387,21 +414,21 @@
     </StandardDirectory>
 
     <!--
-      Write registry keys to make sure mogru_server.exe and
-      mogru_renderer.exe exit when a user logoff via remote desctop
+      Write registry keys to make sure mozenz_server.exe and
+      mozenz_renderer.exe exit when a user logoff via remote desctop
       connection.
     -->
     <Component Id="SysProcs" Directory="TARGETDIR">
-      <RegistryValue Id="SysProcsMozcConverter" Root="HKLM" Key="SYSTEM\CurrentControlSet\Control\Terminal Server\SysProcs" Name="mogru_server.exe" Value="0" Action="write" Type="integer" />
-      <RegistryValue Id="SysProcsMozcRenderer" Root="HKLM" Key="SYSTEM\CurrentControlSet\Control\Terminal Server\SysProcs" Name="mogru_renderer.exe" Value="0" Action="write" Type="integer" />
+      <RegistryValue Id="SysProcsMozcConverter" Root="HKLM" Key="SYSTEM\CurrentControlSet\Control\Terminal Server\SysProcs" Name="mozenz_server.exe" Value="0" Action="write" Type="integer" />
+      <RegistryValue Id="SysProcsMozcRenderer" Root="HKLM" Key="SYSTEM\CurrentControlSet\Control\Terminal Server\SysProcs" Name="mozenz_renderer.exe" Value="0" Action="write" Type="integer" />
     </Component>
 
     <!--
-      Write a registry key to launch mogru_server.exe and
-      mogru_renderer.exe automatically after user logon.
+      Write a registry key to launch mozenz_server.exe and
+      mozenz_renderer.exe automatically after user logon.
     -->
     <Component Id="PrelaunchProcesses" Directory="TARGETDIR">
-      <RegistryValue Id="RunBroker" Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="MoGRU Prelauncher" Action="write" Type="string" Value="&quot;[MozcDir]mogru_broker.exe&quot; --mode=prelaunch_processes" />
+      <RegistryValue Id="RunBroker" Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="Mozenz Prelauncher" Action="write" Type="string" Value="&quot;[MozcDir]mozenz_broker.exe&quot; --mode=prelaunch_processes" />
     </Component>
   </Package>
 </Wix>

@@ -67,8 +67,9 @@ std::string FormatInputContextWindowId(const unsigned char* uuid_bytes,
   return absl::StrCat("ic:", hex);
 }
 
-bool IsMoGRUActiveInputMethod(absl::string_view im_name) {
-  return im_name == "mozc" || im_name == "mogru" || im_name == "mozc-gru";
+bool IsMozenzActiveInputMethod(absl::string_view im_name) {
+  return im_name == "mozenz" || im_name == "mozc" || im_name == "mogru" ||
+         im_name == "mozc-gru";
 }
 
 }  // namespace fcitx

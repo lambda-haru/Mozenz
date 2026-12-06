@@ -240,23 +240,22 @@ bool Process::SpawnMozcProcess(absl::string_view filename,
                                absl::string_view arg, size_t* pid) {
 #ifdef __linux__
   if (const char* home = std::getenv("HOME")) {
-    const std::string local_path = FileUtil::JoinPath(
-        home, FileUtil::JoinPath(".local/lib/mogru", filename));
-    if (FileUtil::FileExists(local_path).ok()) {
-      return Process::SpawnProcess(local_path, arg, pid);
-    }
-    // Fallback: search mogru_tool or mozc_tool interchangeably
-    if (filename == "mozc_tool") {
-      const std::string alt_path = FileUtil::JoinPath(
-          home, FileUtil::JoinPath(".local/lib/mogru", "mogru_tool"));
-      if (FileUtil::FileExists(alt_path).ok()) {
-        return Process::SpawnProcess(alt_path, arg, pid);
+    for (const char* rel_dir : {".local/lib/mozenz", ".local/lib/mogru"}) {
+      const std::string local_path = FileUtil::JoinPath(
+          home, FileUtil::JoinPath(rel_dir, filename));
+      if (FileUtil::FileExists(local_path).ok()) {
+        return Process::SpawnProcess(local_path, arg, pid);
       }
-    } else if (filename == "mogru_tool") {
-      const std::string alt_path = FileUtil::JoinPath(
-          home, FileUtil::JoinPath(".local/lib/mogru", "mozc_tool"));
-      if (FileUtil::FileExists(alt_path).ok()) {
-        return Process::SpawnProcess(alt_path, arg, pid);
+      // Fallback: search mozenz_tool, mogru_tool, or mozc_tool interchangeably
+      if (filename == "mozenz_tool" || filename == "mogru_tool" ||
+          filename == "mozc_tool") {
+        for (const char* alt_name : {"mozenz_tool", "mogru_tool", "mozc_tool"}) {
+          const std::string alt_path = FileUtil::JoinPath(
+              home, FileUtil::JoinPath(rel_dir, alt_name));
+          if (FileUtil::FileExists(alt_path).ok()) {
+            return Process::SpawnProcess(alt_path, arg, pid);
+          }
+        }
       }
     }
   }
@@ -267,17 +266,14 @@ bool Process::SpawnMozcProcess(absl::string_view filename,
     return Process::SpawnProcess(server_path, arg, pid);
   }
 #ifdef __linux__
-  if (filename == "mozc_tool") {
-    const std::string alt_server_path =
-        FileUtil::JoinPath(SystemUtil::GetServerDirectory(), "mogru_tool");
-    if (FileUtil::FileExists(alt_server_path).ok()) {
-      return Process::SpawnProcess(alt_server_path, arg, pid);
-    }
-  } else if (filename == "mogru_tool") {
-    const std::string alt_server_path =
-        FileUtil::JoinPath(SystemUtil::GetServerDirectory(), "mozc_tool");
-    if (FileUtil::FileExists(alt_server_path).ok()) {
-      return Process::SpawnProcess(alt_server_path, arg, pid);
+  if (filename == "mozenz_tool" || filename == "mogru_tool" ||
+      filename == "mozc_tool") {
+    for (const char* alt_name : {"mozenz_tool", "mogru_tool", "mozc_tool"}) {
+      const std::string alt_server_path =
+          FileUtil::JoinPath(SystemUtil::GetServerDirectory(), alt_name);
+      if (FileUtil::FileExists(alt_server_path).ok()) {
+        return Process::SpawnProcess(alt_server_path, arg, pid);
+      }
     }
   }
 #endif  // __linux__

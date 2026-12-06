@@ -1725,7 +1725,7 @@
        </widget>
        <widget class="QWidget" name="mogruTab">
         <attribute name="title">
-         <string>MoGRU</string>
+         <string>Mozenz</string>
         </attribute>
         <layout class="QVBoxLayout" name="mogruTabVerticalLayout">
          <property name="leftMargin">
@@ -1829,9 +1829,165 @@
               </widget>
              </item>
              <item>
+              <widget class="QGroupBox" name="zenzaiGeneralGroupBox">
+               <property name="title">
+                <string>Zenzai Neural Engine &amp; Adaptive Router</string>
+               </property>
+               <layout class="QFormLayout" name="zenzaiGeneralFormLayout">
+                <item row="0" column="0" colspan="2">
+                 <widget class="QCheckBox" name="enableZenzaiRewriterCheckBox">
+                  <property name="text">
+                   <string>Enable Zenzai neural kana-kanji engine (zenz-v3.2 via llama.cpp)</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="1" column="0">
+                 <widget class="QLabel" name="neuralEngineModeLabel">
+                  <property name="text">
+                   <string>Neural Engine Routing Mode:</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="1" column="1">
+                 <widget class="QComboBox" name="neuralEngineModeComboBox"/>
+                </item>
+                <item row="2" column="0">
+                 <widget class="QLabel" name="zenzaiPromptVersionLabel">
+                  <property name="text">
+                   <string>Prompt Format Version:</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="2" column="1">
+                 <widget class="QComboBox" name="zenzaiPromptVersionComboBox"/>
+                </item>
+                <item row="3" column="0">
+                 <widget class="QLabel" name="zenzaiLiveLatencyBudgetLabel">
+                  <property name="text">
+                   <string>Live Conversion Latency Budget (ms):</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="3" column="1">
+                 <widget class="QSpinBox" name="zenzaiLiveLatencyBudgetSpinBox">
+                  <property name="minimum">
+                   <number>5</number>
+                  </property>
+                  <property name="maximum">
+                   <number>500</number>
+                  </property>
+                  <property name="value">
+                   <number>35</number>
+                  </property>
+                 </widget>
+                </item>
+                <item row="4" column="0">
+                 <widget class="QLabel" name="zenzaiLiveEscalationMinCharsLabel">
+                  <property name="text">
+                   <string>Live Escalation Min Span Length (chars):</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="4" column="1">
+                 <widget class="QSpinBox" name="zenzaiLiveEscalationMinCharsSpinBox">
+                  <property name="minimum">
+                   <number>1</number>
+                  </property>
+                  <property name="maximum">
+                   <number>32</number>
+                  </property>
+                  <property name="value">
+                   <number>4</number>
+                  </property>
+                 </widget>
+                </item>
+                <item row="5" column="0">
+                 <widget class="QLabel" name="zenzaiThreadsLabel">
+                  <property name="text">
+                   <string>CPU Threads (0 = Auto):</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="5" column="1">
+                 <widget class="QSpinBox" name="zenzaiThreadsSpinBox">
+                  <property name="minimum">
+                   <number>0</number>
+                  </property>
+                  <property name="maximum">
+                   <number>64</number>
+                  </property>
+                  <property name="value">
+                   <number>0</number>
+                  </property>
+                 </widget>
+                </item>
+                <item row="6" column="0">
+                 <widget class="QLabel" name="zenzaiGpuLayersLabel">
+                  <property name="text">
+                   <string>GPU Offload Layers (-1 = Auto, 0 = CPU):</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="6" column="1">
+                 <widget class="QSpinBox" name="zenzaiGpuLayersSpinBox">
+                  <property name="minimum">
+                   <number>-1</number>
+                  </property>
+                  <property name="maximum">
+                   <number>99</number>
+                  </property>
+                  <property name="value">
+                   <number>-1</number>
+                  </property>
+                 </widget>
+                </item>
+                <item row="7" column="0">
+                 <widget class="QLabel" name="zenzaiProfileLabel">
+                  <property name="text">
+                   <string>v3 Context Profile (\uEE03):</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="7" column="1">
+                 <widget class="QLineEdit" name="zenzaiProfileLineEdit"/>
+                </item>
+                <item row="8" column="0">
+                 <widget class="QLabel" name="zenzaiTopicLabel">
+                  <property name="text">
+                   <string>v3 Context Topic (\uEE04):</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="8" column="1">
+                 <widget class="QLineEdit" name="zenzaiTopicLineEdit"/>
+                </item>
+                <item row="9" column="0">
+                 <widget class="QLabel" name="zenzaiStyleLabel">
+                  <property name="text">
+                   <string>v3 Context Style (\uEE05):</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="9" column="1">
+                 <widget class="QLineEdit" name="zenzaiStyleLineEdit"/>
+                </item>
+                <item row="10" column="0">
+                 <widget class="QLabel" name="zenzaiPreferenceLabel">
+                  <property name="text">
+                   <string>v3 Context Preference (\uEE06):</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="10" column="1">
+                 <widget class="QLineEdit" name="zenzaiPreferenceLineEdit"/>
+                </item>
+               </layout>
+              </widget>
+             </item>
+             <item>
               <widget class="QGroupBox" name="gruGeneralGroupBox">
                <property name="title">
-                <string>MoGRU Neural Conversion Settings</string>
+                <string>Mozenz Hybrid Conversion &amp; Live Conversion</string>
                </property>
                <layout class="QFormLayout" name="gruGeneralFormLayout">
                 <item row="0" column="0" colspan="2">
@@ -2068,6 +2224,23 @@
                    <widget class="QLabel" name="overallStatsValueLabel">
                     <property name="text">
                      <string>Total: 0 commits, 0 characters</string>
+                    </property>
+                    <property name="textInteractionFlags">
+                     <set>Qt::TextInteractionFlag::LinksAccessibleByMouse|Qt::TextInteractionFlag::TextSelectableByMouse</set>
+                    </property>
+                   </widget>
+                  </item>
+                  <item row="3" column="0">
+                   <widget class="QLabel" name="neuralRoutingStatsTitleLabel">
+                    <property name="text">
+                     <string>Neural Engine Usage (Zenzai / GRU):</string>
+                    </property>
+                   </widget>
+                  </item>
+                  <item row="3" column="1">
+                   <widget class="QLabel" name="neuralRoutingStatsValueLabel">
+                    <property name="text">
+                     <string>Zenzai: 0 / GRU: 0 (Speculative Hits: 0, Timeouts: 0)</string>
                     </property>
                     <property name="textInteractionFlags">
                      <set>Qt::TextInteractionFlag::LinksAccessibleByMouse|Qt::TextInteractionFlag::TextSelectableByMouse</set>
@@ -2580,6 +2753,40 @@
                   </property>
                  </widget>
                 </item>
+                <item row="3" column="0">
+                 <widget class="QLabel" name="zenzaiModelPathLabel">
+                  <property name="text">
+                   <string>Zenzai Model (*.gguf):</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="3" column="1">
+                 <widget class="QLineEdit" name="zenzaiModelPathLineEdit"/>
+                </item>
+                <item row="3" column="2">
+                 <widget class="QPushButton" name="browseZenzaiModelPathButton">
+                  <property name="text">
+                   <string>Browse...</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="4" column="0">
+                 <widget class="QLabel" name="zenzaiUserNgramPathLabel">
+                  <property name="text">
+                   <string>Zenzai User N-gram (zenzai_user_ngram.bin):</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="4" column="1">
+                 <widget class="QLineEdit" name="zenzaiUserNgramPathLineEdit"/>
+                </item>
+                <item row="4" column="2">
+                 <widget class="QPushButton" name="browseZenzaiUserNgramPathButton">
+                  <property name="text">
+                   <string>Browse...</string>
+                  </property>
+                 </widget>
+                </item>
                </layout>
               </widget>
              </item>
@@ -2741,6 +2948,72 @@
                  <widget class="QPushButton" name="resetGruUserModelButton">
                   <property name="text">
                    <string>Reset Learned GRU Model (Delete grumodel_user.bin)</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="9" column="0" colspan="2">
+                 <widget class="QCheckBox" name="enableZenzaiPersonalizationCheckBox">
+                  <property name="text">
+                   <string>Enable Zenzai Personal N-gram Logit Bias Learning</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="10" column="0">
+                 <widget class="QLabel" name="zenzaiPersonalizationScaleLabel">
+                  <property name="text">
+                   <string>Zenzai Personalization Bias Scale:</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="10" column="1">
+                 <widget class="QDoubleSpinBox" name="zenzaiPersonalizationScaleSpinBox">
+                  <property name="decimals">
+                   <number>2</number>
+                  </property>
+                  <property name="minimum">
+                   <double>0.000000000000000</double>
+                  </property>
+                  <property name="maximum">
+                   <double>5.000000000000000</double>
+                  </property>
+                  <property name="singleStep">
+                   <double>0.100000000000000</double>
+                  </property>
+                  <property name="value">
+                   <double>1.500000000000000</double>
+                  </property>
+                 </widget>
+                </item>
+                <item row="11" column="0">
+                 <widget class="QLabel" name="zenzaiInstantBoostLabel">
+                  <property name="text">
+                   <string>Zenzai Instant Mode Logit Boost:</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="11" column="1">
+                 <widget class="QDoubleSpinBox" name="zenzaiInstantBoostSpinBox">
+                  <property name="decimals">
+                   <number>2</number>
+                  </property>
+                  <property name="minimum">
+                   <double>0.000000000000000</double>
+                  </property>
+                  <property name="maximum">
+                   <double>15.000000000000000</double>
+                  </property>
+                  <property name="singleStep">
+                   <double>0.500000000000000</double>
+                  </property>
+                  <property name="value">
+                   <double>4.000000000000000</double>
+                  </property>
+                 </widget>
+                </item>
+                <item row="12" column="0" colspan="2">
+                 <widget class="QPushButton" name="resetZenzaiNgramButton">
+                  <property name="text">
+                   <string>Reset Zenzai Personal N-gram (Delete zenzai_user_ngram.bin)</string>
                   </property>
                  </widget>
                 </item>

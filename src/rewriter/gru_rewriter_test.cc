@@ -1545,7 +1545,7 @@ TEST_F(GruRewriterTest, KatakanaKeyTriggersProfileSwitchCommand) {
   EXPECT_TRUE(rewriter_->Rewrite(request, &segments));
   bool found_cmd = false;
   for (size_t i = 1; i < seg->candidates_size(); ++i) {
-    if (seg->candidate(i).value == "MoGRU: プロファイル切替 [business]") {
+    if (seg->candidate(i).value == "Mozenz: プロファイル切替 [business]") {
       found_cmd = true;
       EXPECT_TRUE(seg->candidate(i).attributes & converter::Attribute::COMMAND_CANDIDATE);
       break;
@@ -1571,7 +1571,7 @@ TEST_F(GruRewriterTest, InlineCommandCandidatesAndProfileSwitching) {
 
     bool found_coding_cmd = false;
     for (size_t i = 1; i < seg->candidates_size(); ++i) {
-      if (seg->candidate(i).value == "MoGRU: プロファイル切替 [coding]") {
+      if (seg->candidate(i).value == "Mozenz: プロファイル切替 [coding]") {
         found_coding_cmd = true;
         EXPECT_TRUE(seg->candidate(i).attributes & converter::Attribute::COMMAND_CANDIDATE);
         EXPECT_EQ(seg->candidate(i).description, "プログラミング・技術向けに切替");
@@ -1596,7 +1596,7 @@ TEST_F(GruRewriterTest, InlineCommandCandidatesAndProfileSwitching) {
     rewriter_->Rewrite(live_request, &live_segments);
     for (size_t i = 0; i < live_seg->candidates_size(); ++i) {
       EXPECT_FALSE(live_seg->candidate(i).attributes & converter::Attribute::COMMAND_CANDIDATE);
-      EXPECT_FALSE(absl::StartsWith(live_seg->candidate(i).value, "MoGRU:"));
+      EXPECT_FALSE(absl::StartsWith(live_seg->candidate(i).value, "Mozenz:"));
     }
 
     // Commit coding profile switch command
@@ -1604,7 +1604,7 @@ TEST_F(GruRewriterTest, InlineCommandCandidatesAndProfileSwitching) {
     Segment* fixed = commit_segments.add_segment();
     fixed->set_key("ぷろふぁいる");
     fixed->set_segment_type(Segment::FIXED_VALUE);
-    AddCandidate("ぷろふぁいる", "MoGRU: プロファイル切替 [coding]", 0, fixed);
+    AddCandidate("ぷろふぁいる", "Mozenz: プロファイル切替 [coding]", 0, fixed);
     rewriter_->Finish(request, commit_segments);
 
     // Verify penalty_config has switched to coding
@@ -1626,7 +1626,7 @@ TEST_F(GruRewriterTest, InlineCommandCandidatesAndProfileSwitching) {
 
     bool found_instant_cmd = false;
     for (size_t i = 1; i < seg->candidates_size(); ++i) {
-      if (seg->candidate(i).value == "MoGRU: インスタント速習モード ON") {
+      if (seg->candidate(i).value == "Mozenz: インスタント速習モード ON") {
         found_instant_cmd = true;
         EXPECT_EQ(seg->candidate(i).description, "1回確定で限界学習するモードを有効化");
         EXPECT_FALSE(absl::StrContains(seg->candidate(i).description, "NLL="));
@@ -1640,7 +1640,7 @@ TEST_F(GruRewriterTest, InlineCommandCandidatesAndProfileSwitching) {
     Segment* fixed = commit_segments.add_segment();
     fixed->set_key("いんすたんと");
     fixed->set_segment_type(Segment::FIXED_VALUE);
-    AddCandidate("いんすたんと", "MoGRU: インスタント速習モード ON", 0, fixed);
+    AddCandidate("いんすたんと", "Mozenz: インスタント速習モード ON", 0, fixed);
     rewriter_->Finish(request, commit_segments);
 
     GruPenaltyConfig cfg = rewriter_->penalty_config();
@@ -1660,9 +1660,9 @@ TEST_F(GruRewriterTest, InlineCommandCandidatesAndProfileSwitching) {
     bool found_off = false;
     bool found_on = false;
     for (size_t i = 0; i < seg2->candidates_size(); ++i) {
-      if (seg2->candidate(i).value == "MoGRU: インスタント速習モード OFF") {
+      if (seg2->candidate(i).value == "Mozenz: インスタント速習モード OFF") {
         found_off = true;
-      } else if (seg2->candidate(i).value == "MoGRU: インスタント速習モード ON") {
+      } else if (seg2->candidate(i).value == "Mozenz: インスタント速習モード ON") {
         found_on = true;
       }
     }
@@ -1674,7 +1674,7 @@ TEST_F(GruRewriterTest, InlineCommandCandidatesAndProfileSwitching) {
     Segment* fixed_off = commit_off.add_segment();
     fixed_off->set_key("いんすたんと");
     fixed_off->set_segment_type(Segment::FIXED_VALUE);
-    AddCandidate("いんすたんと", "MoGRU: インスタント速習モード OFF", 0, fixed_off);
+    AddCandidate("いんすたんと", "Mozenz: インスタント速習モード OFF", 0, fixed_off);
     rewriter_->Finish(request, commit_off);
     ASSERT_TRUE(rewriter_->Reload());
     EXPECT_EQ(rewriter_->active_profile(), "coding");
@@ -1712,7 +1712,7 @@ TEST_F(GruRewriterTest, AppRegistrationCommandCandidateAndCommit) {
 
   bool found_app_bind_cmd = false;
   for (size_t i = 1; i < seg->candidates_size(); ++i) {
-    if (seg->candidate(i).value == "MoGRU: 現在のアプリ (gedit) を [default] に登録") {
+    if (seg->candidate(i).value == "Mozenz: 現在のアプリ (gedit) を [default] に登録") {
       found_app_bind_cmd = true;
       EXPECT_TRUE(seg->candidate(i).attributes & converter::Attribute::COMMAND_CANDIDATE);
       EXPECT_EQ(seg->candidate(i).description, "アプリ「gedit」使用時にプロファイル [default] を自動適用");
@@ -1726,7 +1726,7 @@ TEST_F(GruRewriterTest, AppRegistrationCommandCandidateAndCommit) {
   Segment* fixed = commit_segments.add_segment();
   fixed->set_key("プロファイル");
   fixed->set_segment_type(Segment::FIXED_VALUE);
-  AddCandidate("プロファイル", "MoGRU: 現在のアプリ (gedit) を [creative] に登録", 0, fixed);
+  AddCandidate("プロファイル", "Mozenz: 現在のアプリ (gedit) を [creative] に登録", 0, fixed);
   rewriter_->Finish(request, commit_segments);
 
   EXPECT_EQ(rewriter_->active_profile(), "creative");
@@ -1838,11 +1838,11 @@ TEST_F(GruRewriterTest, CustomProfileAddAndDeleteRoundTripAndInlineCommands) {
   bool found_novel_cmd = false;
   bool found_business_cmd = false;
   for (size_t i = 1; i < seg->candidates_size(); ++i) {
-    if (seg->candidate(i).value == "MoGRU: プロファイル切替 [novel]") {
+    if (seg->candidate(i).value == "Mozenz: プロファイル切替 [novel]") {
       found_novel_cmd = true;
       EXPECT_EQ(seg->candidate(i).description, "カスタムプロファイル [novel] に切替");
     }
-    if (seg->candidate(i).value == "MoGRU: プロファイル切替 [business]") {
+    if (seg->candidate(i).value == "Mozenz: プロファイル切替 [business]") {
       found_business_cmd = true;
     }
   }
@@ -1863,10 +1863,10 @@ TEST_F(GruRewriterTest, RestrictedInlineCommandKeywordsOnly) {
     bool found_profile_cmd = false;
     bool found_instant_cmd = false;
     for (size_t i = 0; i < seg->candidates_size(); ++i) {
-      if (absl::StartsWith(seg->candidate(i).value, "MoGRU: プロファイル切替 [")) {
+      if (absl::StartsWith(seg->candidate(i).value, "Mozenz: プロファイル切替 [")) {
         found_profile_cmd = true;
       }
-      if (absl::StartsWith(seg->candidate(i).value, "MoGRU: インスタント速習モード")) {
+      if (absl::StartsWith(seg->candidate(i).value, "Mozenz: インスタント速習モード")) {
         found_instant_cmd = true;
       }
     }
@@ -1884,10 +1884,10 @@ TEST_F(GruRewriterTest, RestrictedInlineCommandKeywordsOnly) {
     bool found_profile_cmd = false;
     bool found_instant_cmd = false;
     for (size_t i = 0; i < seg->candidates_size(); ++i) {
-      if (absl::StartsWith(seg->candidate(i).value, "MoGRU: プロファイル切替 [")) {
+      if (absl::StartsWith(seg->candidate(i).value, "Mozenz: プロファイル切替 [")) {
         found_profile_cmd = true;
       }
-      if (absl::StartsWith(seg->candidate(i).value, "MoGRU: インスタント速習モード")) {
+      if (absl::StartsWith(seg->candidate(i).value, "Mozenz: インスタント速習モード")) {
         found_instant_cmd = true;
       }
     }
@@ -1907,10 +1907,10 @@ TEST_F(GruRewriterTest, RestrictedInlineCommandKeywordsOnly) {
     bool found_profile_cmd = false;
     bool found_instant_cmd = false;
     for (size_t i = 1; i < seg->candidates_size(); ++i) {
-      if (absl::StartsWith(seg->candidate(i).value, "MoGRU: プロファイル切替 [")) {
+      if (absl::StartsWith(seg->candidate(i).value, "Mozenz: プロファイル切替 [")) {
         found_profile_cmd = true;
       }
-      if (absl::StartsWith(seg->candidate(i).value, "MoGRU: インスタント速習モード")) {
+      if (absl::StartsWith(seg->candidate(i).value, "Mozenz: インスタント速習モード")) {
         found_instant_cmd = true;
       }
     }
@@ -1927,10 +1927,10 @@ TEST_F(GruRewriterTest, RestrictedInlineCommandKeywordsOnly) {
     bool found_profile_cmd = false;
     bool found_instant_cmd = false;
     for (size_t i = 1; i < seg->candidates_size(); ++i) {
-      if (absl::StartsWith(seg->candidate(i).value, "MoGRU: プロファイル切替 [")) {
+      if (absl::StartsWith(seg->candidate(i).value, "Mozenz: プロファイル切替 [")) {
         found_profile_cmd = true;
       }
-      if (absl::StartsWith(seg->candidate(i).value, "MoGRU: インスタント速習モード")) {
+      if (absl::StartsWith(seg->candidate(i).value, "Mozenz: インスタント速習モード")) {
         found_instant_cmd = true;
       }
     }
@@ -1977,7 +1977,7 @@ TEST_F(GruRewriterTest, RestrictedInlineCommandKeywordsOnly) {
     rewriter_->Rewrite(request, &segments);
     for (size_t i = 0; i < seg->candidates_size(); ++i) {
       EXPECT_FALSE(seg->candidate(i).attributes & converter::Attribute::COMMAND_CANDIDATE);
-      EXPECT_FALSE(absl::StartsWith(seg->candidate(i).value, "MoGRU:"));
+      EXPECT_FALSE(absl::StartsWith(seg->candidate(i).value, "Mozenz:"));
     }
   }
 }
@@ -2034,7 +2034,7 @@ TEST_F(GruRewriterTest, InstantModeTogglePersistsAcrossProfilesAndAppSwitching) 
 
     bool found_on = false;
     for (size_t i = 0; i < seg->candidates_size(); ++i) {
-      if (seg->candidate(i).value == "MoGRU: インスタント速習モード ON") {
+      if (seg->candidate(i).value == "Mozenz: インスタント速習モード ON") {
         found_on = true;
       }
     }
@@ -2045,7 +2045,7 @@ TEST_F(GruRewriterTest, InstantModeTogglePersistsAcrossProfilesAndAppSwitching) 
     Segment* fixed_on = commit_on.add_segment();
     fixed_on->set_key("いんsたんt");
     fixed_on->set_segment_type(Segment::FIXED_VALUE);
-    AddCandidate("いんsたんt", "MoGRU: インスタント速習モード ON", 0, fixed_on);
+    AddCandidate("いんsたんt", "Mozenz: インスタント速習モード ON", 0, fixed_on);
     rewriter_->Finish(req, commit_on);
 
     ASSERT_TRUE(rewriter_->Reload());
@@ -2062,7 +2062,7 @@ TEST_F(GruRewriterTest, InstantModeTogglePersistsAcrossProfilesAndAppSwitching) 
     EXPECT_TRUE(rewriter_->Rewrite(req, &segs2));
     bool found_off = false;
     for (size_t i = 0; i < seg2->candidates_size(); ++i) {
-      if (seg2->candidate(i).value == "MoGRU: インスタント速習モード OFF") {
+      if (seg2->candidate(i).value == "Mozenz: インスタント速習モード OFF") {
         found_off = true;
       }
     }
@@ -2962,7 +2962,7 @@ TEST_F(GruRewriterTest, WindowProfileMemoryPerWindowAndFocusSwitch) {
     bool found_reset_cmd = false;
     const Segment& seg = segs.segment(0);
     for (size_t i = 0; i < seg.candidates_size(); ++i) {
-      if (seg.candidate(i).value == "MoGRU: プロファイル切替 [business]") {
+      if (seg.candidate(i).value == "Mozenz: プロファイル切替 [business]") {
         found_business_desc =
             seg.candidate(i).description.find("（このウィンドウに記憶）") !=
             std::string::npos;
@@ -2976,7 +2976,7 @@ TEST_F(GruRewriterTest, WindowProfileMemoryPerWindowAndFocusSwitch) {
   }
 
   // 2. Switch win1 manually to "business": global current_profile stays "default".
-  commit_command(win1, "MoGRU: プロファイル切替 [business]");
+  commit_command(win1, "Mozenz: プロファイル切替 [business]");
   EXPECT_EQ(rewriter_->active_profile(), "business");
   EXPECT_EQ(config::GruConfigManager::LoadConfig(config_path).current_profile,
             "default");
@@ -3027,7 +3027,7 @@ TEST_F(GruRewriterTest, WindowProfileMemoryPerWindowAndFocusSwitch) {
   commands::Context win4;
   win4.set_window_id("gnome:40");
   win4.set_application_name("gedit");
-  commit_command(win4, "MoGRU: プロファイル切替 [casual]");
+  commit_command(win4, "Mozenz: プロファイル切替 [casual]");
   EXPECT_EQ(rewriter_->active_profile(), "casual");
 
   cfg = config::GruConfigManager::LoadConfig(config_path);

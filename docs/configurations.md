@@ -64,8 +64,9 @@ Full customization is also available.
 
 ## Configuration path
 
-MoGRU creates configuration files under `$XDG_CONFIG_HOME/mogru` (default:
-`~/.config/mogru`).
+Mozenz creates configuration files under `$XDG_CONFIG_HOME/mozenz` (default:
+`~/.config/mozenz`). On first launch, existing files in legacy `mogru` / `MoGRU`
+directories are non-destructively copied if missing in the Mozenz directory.
 
 ## Configuration files
 
@@ -93,8 +94,8 @@ bazelisk build @com_google_protobuf//:protoc
 
 ## IBus
 
-IBus specific configurations are customizable in `~/.config/mogru/ibus_config.textproto`
-(or `$XDG_CONFIG_HOME/mogru/ibus_config.textproto`).
+IBus specific configurations are customizable in `~/.config/mozenz/ibus_config.textproto`
+(or `$XDG_CONFIG_HOME/mozenz/ibus_config.textproto`).
 
 Here is the default configuration:
 
@@ -331,3 +332,40 @@ highlighted keys are different points from the Japanese layout.
 
 If the `engine.layout` is set to `default` or other values, the above mapping
 for the Japanese layout is used.
+
+## Zenzai & Hybrid Engine Configuration (`gru_config.ini`)
+
+Mozenz stores neural engine and profile settings in `gru_config.ini` under the
+user configuration directory:
+
+- Linux: `~/.config/mozenz/gru_config.ini` (`$XDG_CONFIG_HOME/mozenz/gru_config.ini`)
+- macOS: `~/Library/Application Support/Mozenz/gru_config.ini`
+- Windows: `%USERPROFILE%\AppData\LocalLow\Mozenz\gru_config.ini`
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `neural_engine_mode` | `auto` | Engine routing policy: `auto` (adaptive Zenzai + GRU), `zenzai` (always Zenzai when model loaded), `gru` (GRU only). |
+| `enable_zenzai_rewriter` | `true` | Enables or disables the Zenzai GGUF rewriter stage. |
+| `zenzai_model_path` | *(empty)* | Explicit path to a Zenzai `.gguf` file; empty auto-discovers `zenz-v3.2-small-Q5_K_M.gguf` / `zenz-v3.2-xsmall-Q5_K_M.gguf`. |
+| `zenzai_prompt_version` | `v3` | Prompt encoding version (`v1`, `v2`, `v2.5`, `v3`). |
+| `zenzai_profile` | *(empty)* | Per-profile Zenzai persona / profile tag (`zenz-v3`). |
+| `zenzai_topic` | *(empty)* | Per-profile domain topic hint (`zenz-v3`). |
+| `zenzai_style` | *(empty)* | Per-profile writing style hint (`zenz-v3`). |
+| `zenzai_preference` | *(empty)* | Per-profile extra preference hint (`zenz-v3`). |
+| `zenzai_max_left_context_chars` | `64` | Maximum preceding committed/left-context characters passed to Zenzai. |
+| `zenzai_max_right_context_chars` | `32` | Maximum following right-context characters passed to Zenzai. |
+| `zenzai_threads` | `0` | Worker thread count for `llama.cpp` inference (`0` = automatic). |
+| `zenzai_gpu_layers` | `-1` | GPU offload layer count (`-1` = automatic; Metal on macOS). |
+| `zenzai_live_latency_budget_ms` | `35` | Adaptive latency budget (ms) for escalating live conversion to Zenzai. |
+| `zenzai_live_timeout_ms` | `80` | Soft timeout (ms) per Zenzai live conversion decode pass. |
+| `zenzai_conversion_timeout_ms` | `300` | Soft timeout (ms) per normal conversion decode pass. |
+| `zenzai_live_escalation_min_chars` | `4` | Minimum Kana character length before live conversion considers Zenzai escalation. |
+| `zenzai_live_low_confidence_margin` | `250.0` | GRU top-1 minus top-2 score margin threshold below which live conversion escalates to Zenzai. |
+| `enable_zenzai_personalization` | `true` | Enables per-profile token-ID `PersonalNgramModel` learning and scoring. |
+| `zenzai_personalization_scale` | `1.5` | Logit boost multiplier for learned N-gram transitions. |
+| `zenzai_instant_boost` | `4.0` | Extra boost when `enable_instant_mode` is active for the profile. |
+| `zenzai_user_ngram_path` | *(empty)* | Override path for `zenzai_user_ngram[_<profile>].bin`. |
+
+Environment overrides: `MOZC_NEURAL_ENGINE_MODE`, `MOZC_ZENZAI_ENABLE`,
+`MOZC_ZENZAI_MODEL_PATH`, `MOZC_ZENZAI_PROMPT_VERSION`,
+`MOZC_ZENZAI_USER_NGRAM_PATH`, `MOZENZ_APP_NAME` (fallback `MOGRU_APP_NAME`).

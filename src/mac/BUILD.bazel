@@ -130,6 +130,11 @@ alias(
     actual = ":mozc_macos",
 )
 
+alias(
+    name = "Mozenz",
+    actual = ":mozc_macos",
+)
+
 mozc_objc_library(
     name = "common",
     hdrs = ["common.h"],
@@ -347,7 +352,7 @@ mozc_macos_application(
     bundle_name = "Uninstall" +
                   mozc_select(
                       default = "GoogleJapaneseInput",
-                      oss = "MoGRU",
+                      oss = "Mozenz",
                       prod = "GoogleJapaneseInput",
                   ),
     infoplists = ["Uninstaller/Info.plist"],
@@ -414,6 +419,7 @@ genrule(
         ":tweak_postflight",
         "//data/english:google_10000_english",
         "@mogru_models//:model_files",
+        "@mogru_models//:zenzai_model_files",
     ] + mozc_select(
         # Common files for all build types.
         macos = [
@@ -509,7 +515,7 @@ mozc_py_binary(
 genrule(
     name = "package",
     srcs = [":package_files"],
-    outs = ["MoGRU.pkg"],
+    outs = ["Mozenz.pkg"],
     cmd = "$(location :build_package) --input $(location :package_files)" +
           " --output $@" +
           ' --codesign_identity "' + CODESIGN_IDENTITY_INSTALLER_SELECT + '"' +
@@ -537,7 +543,7 @@ genrule(
         ":keystone_install",
         ":package",
     ],
-    outs = ["MoGRU.dmg"],
+    outs = ["Mozenz.dmg"],
     cmd = " ".join([
         "$(location //build_tools:build_diskimage_mac)",
         "--output $@",
@@ -546,7 +552,7 @@ genrule(
     ]) +
     # mozc_select cannot be in join, as it's treated as a function rather than a string.
     mozc_select(
-        default = " --volname MoGRU",
+        default = " --volname Mozenz",
         prod = " --volname GoogleJapaneseInput",
     ),
     exec_compatible_with = ["@platforms//os:macos"],
@@ -560,7 +566,7 @@ genrule(
 genrule(
     name = "diskimage_signed",
     srcs = [":diskimage"],
-    outs = ["MoGRU_signed.dmg"],
+    outs = ["Mozenz_signed.dmg"],
     cmd = " ".join([
         "cp $(location :diskimage) $@ &&",
         "chmod u+w $@ &&",
@@ -572,7 +578,7 @@ genrule(
     ]) +
     # mozc_select cannot be in join, as it's treated as a function rather than a string.
     mozc_select(
-        default = " --identifier MoGRU",
+        default = " --identifier Mozenz",
         prod = " --identifier GoogleJapaneseInput",
     ) + ' --sign "' + CODESIGN_IDENTITY_SELECT + '"' + " $@",
     exec_compatible_with = ["@platforms//os:macos"],

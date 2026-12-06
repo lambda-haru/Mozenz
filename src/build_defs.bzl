@@ -229,6 +229,7 @@ def mozc_win32_resource_from_template(
     _rc_defines = {
         "Mozc": ["MOZC_BUILD"],
         "MoGRU": ["MOZC_BUILD"],
+        "Mozenz": ["MOZC_BUILD"],
         "GoogleJapaneseInput": ["GOOGLE_JAPANESE_INPUT_BUILD"],
     }.get(BRANDING, [])
 

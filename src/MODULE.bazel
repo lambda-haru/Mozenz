@@ -414,11 +414,11 @@ http_archive(
     url = "https://github.com/hiroyuki-komatsu/japanpost_zipcode/raw/621d059fbcbfae17bfca15b439692bae934268c3/ken_all.zip",
 )
 
-# MoGRU prebuilt language models
+# MoGRU / Mozenz prebuilt language models
 new_local_repository(
     name = "mogru_models",
     build_file_content = """
-exports_files(glob(["*.bin", "*.ini"]))
+exports_files(glob(["*.bin", "*.ini", "*.gguf", "*.txt"]))
 
 filegroup(
     name = "model_files",
@@ -428,6 +428,12 @@ filegroup(
         "grumodel.bin",
         "grumodel_new.bin",
     ],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "zenzai_model_files",
+    srcs = glob(["*.gguf", "*.txt"], allow_empty = True),
     visibility = ["//visibility:public"],
 )
 """,

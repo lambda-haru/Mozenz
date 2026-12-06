@@ -80,6 +80,7 @@ class ForwarderInfo:
     return {
         'Mozc': 'mozc_tip64x.dll',
         'MoGRU': 'mozc_tip64x.dll',
+        'Mozenz': 'mozc_tip64x.dll',
         'GoogleJapaneseInput': 'GoogleIMEJaTIP64X.dll',
     }[self.branding]
 
@@ -88,6 +89,7 @@ class ForwarderInfo:
     return {
         'Mozc': 'mozc_tip64.dll',
         'MoGRU': 'mozc_tip64.dll',
+        'Mozenz': 'mozenz_tip64.dll',
         'GoogleJapaneseInput': 'GoogleIMEJaTIP64.dll',
     }[self.branding]
 
@@ -96,6 +98,7 @@ class ForwarderInfo:
     return {
         'Mozc': 'mozc_tip64arm.dll',
         'MoGRU': 'mozc_tip64arm.dll',
+        'Mozenz': 'mozenz_tip64arm.dll',
         'GoogleJapaneseInput': 'GoogleIMEJaTIP64Arm.dll',
     }[self.branding]
 
@@ -104,6 +107,7 @@ class ForwarderInfo:
     return {
         'Mozc': 'Mozc TIP Module Forwarder',
         'MoGRU': 'MoGRU TIP Module Forwarder',
+        'Mozenz': 'Mozenz TIP Module Forwarder',
         'GoogleJapaneseInput': 'Google 日本語入力 TIP モジュール フォワーダー',
     }[self.branding]
 
@@ -112,6 +116,7 @@ class ForwarderInfo:
     return {
         'Mozc': 'Mozc',
         'MoGRU': 'MoGRU',
+        'Mozenz': 'Mozenz',
         'GoogleJapaneseInput': 'Google 日本語入力',
     }[self.branding]
 
@@ -342,7 +347,7 @@ def parse_args() -> argparse.Namespace:
       '--branding',
       dest='branding',
       default='Mozc',
-      choices=['Mozc', 'MoGRU', 'GoogleJapaneseInput'],
+      choices=['Mozc', 'MoGRU', 'Mozenz', 'GoogleJapaneseInput'],
       help='branding',
   )
   parser.add_argument(

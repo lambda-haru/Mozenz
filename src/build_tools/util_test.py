@@ -53,7 +53,7 @@ class UtilTest(unittest.TestCase):
         zf.writestr(zinfo_file, 'echo hello')
         zf.writestr(
             zinfo_sym,
-            '/Library/Input Methods/MoGRU.app/Contents/Resources/ConfigDialog.app',
+            '/Library/Input Methods/Mozenz.app/Contents/Resources/ConfigDialog.app',
         )
 
       util.ExtractZip(zip_path, extract_dir)
@@ -67,7 +67,7 @@ class UtilTest(unittest.TestCase):
         self.assertTrue(os.path.islink(sym_path))
         self.assertEqual(
             os.readlink(sym_path),
-            '/Library/Input Methods/MoGRU.app/Contents/Resources/ConfigDialog.app',
+            '/Library/Input Methods/Mozenz.app/Contents/Resources/ConfigDialog.app',
         )
 
 

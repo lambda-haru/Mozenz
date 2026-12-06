@@ -62,8 +62,8 @@ def main():
   args = ParseArguments()
 
   if args.oss:
-    identifier = 'org.mogru.pkg.JapaneseInput'
-    pkg_name = 'MoGRU.pkg'
+    identifier = 'org.mozenz.pkg.JapaneseInput'
+    pkg_name = 'Mozenz.pkg'
   else:
     identifier = 'com.google.pkg.GoogleJapaneseInput'
     pkg_name = 'GoogleJapaneseInput.pkg'

@@ -148,7 +148,7 @@ struct InlineCommandResult {
 };
 
 inline constexpr absl::string_view kWindowProfileResetCommand =
-    "MoGRU: このウィンドウのプロファイル記憶を解除";
+    "Mozenz: このウィンドウのプロファイル記憶を解除";
 
 class GruConfigManager {
  public:
@@ -328,9 +328,9 @@ class GruConfigManager {
   // `experimental_features` `"close_window:<id>"`).
   static void ProcessContextNotifications(const commands::Context* context);
 
-  // Executes a MoGRU inline command candidate ("プロファイル切替", "記憶解除",
-  // "現在のアプリ登録", "インスタント速習モード") consistently across
-  // EngineConverter and GruRewriter.
+  // Executes a Mozenz / legacy MoGRU inline command candidate
+  // ("プロファイル切替", "記憶解除", "現在のアプリ登録", "インスタント速習モード",
+  // "エンジン切替") consistently across EngineConverter, GruRewriter, and ZenzaiRewriter.
   static InlineCommandResult ExecuteInlineCommandCandidate(
       absl::string_view candidate_value,
       const commands::Context* context,
@@ -367,7 +367,7 @@ class GruConfigManager {
       const GruPenaltyConfig& base_config = GruPenaltyConfig());
 
   // Saves `config` to gru_config.ini and synchronizes any secondary profile
-  // copies as well as ~/.config/fcitx5/conf/mogru.conf on Linux if present.
+  // copies as well as ~/.config/fcitx5/conf/mozenz.conf on Linux if present.
   static bool SaveConfig(const GruPenaltyConfig& config,
                          const std::string& explicit_path = "");
 

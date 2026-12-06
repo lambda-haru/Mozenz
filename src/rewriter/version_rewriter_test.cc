@@ -107,9 +107,9 @@ TEST_F(VersionRewriterTest, MobileEnvironmentTest) {
 TEST_F(VersionRewriterTest, RewriteTestVersion) {
 #ifdef GOOGLE_JAPANESE_INPUT_BUILD
   constexpr absl::string_view kVersionPrefixExpected = "GoogleJapaneseInput-";
-  constexpr absl::string_view kVersionPrefixUnexpected = "MoGRU-";
+  constexpr absl::string_view kVersionPrefixUnexpected = "Mozenz-";
 #else   // GOOGLE_JAPANESE_INPUT_BUILD
-  constexpr absl::string_view kVersionPrefixExpected = "MoGRU-";
+  constexpr absl::string_view kVersionPrefixExpected = "Mozenz-";
   constexpr absl::string_view kVersionPrefixUnexpected = "GoogleJapaneseInput-";
 #endif  // GOOGLE_JAPANESE_INPUT_BUILD
 

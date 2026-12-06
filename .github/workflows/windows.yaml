@@ -80,6 +80,21 @@ jobs:
           path: src/third_party/qt
           key: ${{ steps.qt-cache.outputs.cache-primary-key }}
 
+      - name: Restore Zenzai GGUF models cache
+        id: zenzai-cache-x64
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            models/zenz-v3.2-small-Q5_K_M.gguf
+            models/zenz-v3.2-xsmall-Q5_K_M.gguf
+            models/ZENZAI_LICENSE.txt
+          key: zenzai-models-v1-${{ hashFiles('scripts/download_zenzai_models.py') }}
+
+      - name: Download Zenzai GGUF models
+        if: steps.zenzai-cache-x64.outputs.cache-hit != 'true'
+        shell: cmd
+        run: python scripts\download_zenzai_models.py --models small,xsmall
+
       - name: build artifacts
         shell: cmd
         working-directory: .\src
@@ -88,24 +103,24 @@ jobs:
         run: |
           bazelisk build package --config release_build
 
-      - name: Prepare MoGRU Windows Package
+      - name: Prepare Mozenz Windows Package
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path package_win -Force | Out-Null
           Copy-Item src\bazel-bin\win32\installer\*.msi package_win\ -Force
           Copy-Item scripts\install_windows.ps1 package_win\install.ps1 -Force
 
-      - name: upload MoGRU-windows-x64.zip
+      - name: upload Mozenz-windows-x64.zip
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
-          name: MoGRU-windows-x64
+          name: Mozenz-windows-x64
           path: package_win/
           if-no-files-found: warn
 
-      - name: upload MoGRU64_x64.msi
+      - name: upload Mozenz64_x64.msi
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
-          name: MoGRU64_x64.msi
+          name: Mozenz64_x64.msi
           path: src/bazel-bin/win32/installer/*.msi
           if-no-files-found: warn
 
@@ -174,6 +189,21 @@ jobs:
           path: src/third_party/qt
           key: ${{ steps.qt-cache.outputs.cache-primary-key }}
 
+      - name: Restore Zenzai GGUF models cache
+        id: zenzai-cache-arm64
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            models/zenz-v3.2-small-Q5_K_M.gguf
+            models/zenz-v3.2-xsmall-Q5_K_M.gguf
+            models/ZENZAI_LICENSE.txt
+          key: zenzai-models-v1-${{ hashFiles('scripts/download_zenzai_models.py') }}
+
+      - name: Download Zenzai GGUF models
+        if: steps.zenzai-cache-arm64.outputs.cache-hit != 'true'
+        shell: cmd
+        run: python scripts\download_zenzai_models.py --models small,xsmall
+
       - name: build artifacts
         shell: cmd
         working-directory: .\src
@@ -182,24 +212,24 @@ jobs:
         run: |
           bazelisk build package --config release_build
 
-      - name: Prepare MoGRU Windows ARM64 Package
+      - name: Prepare Mozenz Windows ARM64 Package
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path package_win_arm64 -Force | Out-Null
           Copy-Item src\bazel-bin\win32\installer\*.msi package_win_arm64\ -Force
           Copy-Item scripts\install_windows.ps1 package_win_arm64\install.ps1 -Force
 
-      - name: upload MoGRU-windows-arm64.zip
+      - name: upload Mozenz-windows-arm64.zip
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
-          name: MoGRU-windows-arm64
+          name: Mozenz-windows-arm64
           path: package_win_arm64/
           if-no-files-found: warn
 
-      - name: upload MoGRU64_arm64.msi
+      - name: upload Mozenz64_arm64.msi
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
-          name: MoGRU64_arm64.msi
+          name: Mozenz64_arm64.msi
           path: src/bazel-bin/win32/installer/*.msi
           if-no-files-found: warn
 

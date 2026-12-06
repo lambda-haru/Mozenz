@@ -3,12 +3,12 @@
 <plist version="1.0">
 <dict>
 	<key>Program</key>
-	<string>/Library/Input Methods/MoGRU.app/Contents/Resources/MoGRUConverter.app/Contents/MacOS/MoGRUConverter</string>
+	<string>/Library/Input Methods/Mozenz.app/Contents/Resources/MozenzConverter.app/Contents/MacOS/MozenzConverter</string>
 	<key>Label</key>
-	<string>org.mogru.inputmethod.Japanese.Converter</string>
+	<string>org.mozenz.inputmethod.Japanese.Converter</string>
 	<key>MachServices</key>
 	<dict>
-		<key>org.mogru.inputmethod.Japanese.Converter.session</key>
+		<key>org.mozenz.inputmethod.Japanese.Converter.session</key>
 		<true/>
 	</dict>
 	<key>KeepAlive</key>

@@ -1,4 +1,4 @@
 #!/bin/sh
 
-rm -Rf "/Applications/MoGRU"
+rm -Rf "/Applications/Mozenz"
 /usr/bin/true

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Mozc GRU Unified Cross-Platform Installer Entrypoint
+# Mozenz Unified Cross-Platform Installer Entrypoint
 # ==============================================================================
 set -euo pipefail
 
@@ -8,7 +8,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 OS_NAME="$(uname -s 2>/dev/null || echo "Unknown")"
 
-echo "=== MoGRU (Neural Language Model) Installer ==="
+echo "=== Mozenz (Zenzai + GRU Neural Language Model) Installer ==="
 echo "Detected Operating System: $OS_NAME"
 
 case "$OS_NAME" in

@@ -84,8 +84,8 @@ def OutputXml(component, ibus_mozc_path):
   print("""
 <!-- Settings of <engines> and <layout> are stored in ibus_config.textproto -->
 <!-- under the user configuration directory, which is either of: -->
-<!-- * $XDG_CONFIG_HOME/mogru/ibus_config.textproto -->
-<!-- * $HOME/.config/mogru/ibus_config.textproto -->
+<!-- * $XDG_CONFIG_HOME/mozenz/ibus_config.textproto -->
+<!-- * $HOME/.config/mozenz/ibus_config.textproto -->
 <!-- `ibus write-cache; ibus restart` might be necessary to apply changes. -->
 """)
 
@@ -163,7 +163,7 @@ def main():
       'version': '0.0.0.0',
       'author': 'Google LLC',
       'license': 'New BSD',
-      'homepage': 'https://github.com/lambda-haru/MoGRU',
+      'homepage': 'https://github.com/lambda-haru/Mozenz',
       'textdomain': 'ibus-mozc',
   }
 

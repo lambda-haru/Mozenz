@@ -80,6 +80,9 @@ class ConfigDialog : public QDialog, private Ui::ConfigDialog {
   virtual void BrowseGruChardataPath();
   virtual void BrowseGruUserModelPath();
   virtual void ResetGruUserModel();
+  virtual void BrowseZenzaiModelPath();
+  virtual void BrowseZenzaiUserNgramPath();
+  virtual void ResetZenzaiUserNgram();
   virtual void ReloadGruConfigFromDisk();
   virtual void CheckGruConfigFileModified();
   virtual void RefreshConversionStatsUi();

@@ -3601,7 +3601,7 @@ TEST_F(EngineConverterTest, ExecuteCommandCandidate) {
     SetAiueo(&segments);
     SetCommandCandidate(&segments, 0, 0, converter::Candidate::DEFAULT_COMMAND);
     segments.mutable_conversion_segment(0)->mutable_candidate(0)->value =
-        "MoGRU: プロファイル切替 [business]";
+        "Mozenz: プロファイル切替 [business]";
     EXPECT_CALL(*mock_converter, StartConversion(_, _))
         .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
@@ -3629,7 +3629,7 @@ TEST_F(EngineConverterTest, ExecuteCommandCandidate) {
     SetAiueo(&segments);
     SetCommandCandidate(&segments, 0, 0, converter::Candidate::DEFAULT_COMMAND);
     segments.mutable_conversion_segment(0)->mutable_candidate(0)->value =
-        "MoGRU: 現在のアプリ (slack) を [business] に登録";
+        "Mozenz: 現在のアプリ (slack) を [business] に登録";
     EXPECT_CALL(*mock_converter, StartConversion(_, _))
         .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
@@ -3663,7 +3663,7 @@ TEST_F(EngineConverterTest, ExecuteCommandCandidate) {
       SetAiueo(&segments);
       SetCommandCandidate(&segments, 0, 0, converter::Candidate::DEFAULT_COMMAND);
       segments.mutable_conversion_segment(0)->mutable_candidate(0)->value =
-          "MoGRU: インスタント速習モード ON";
+          "Mozenz: インスタント速習モード ON";
       EXPECT_CALL(*mock_converter, StartConversion(_, _))
           .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
@@ -3685,7 +3685,7 @@ TEST_F(EngineConverterTest, ExecuteCommandCandidate) {
       SetAiueo(&segments);
       SetCommandCandidate(&segments, 0, 0, converter::Candidate::DEFAULT_COMMAND);
       segments.mutable_conversion_segment(0)->mutable_candidate(0)->value =
-          "MoGRU: インスタント速習モード OFF";
+          "Mozenz: インスタント速習モード OFF";
       EXPECT_CALL(*mock_converter, StartConversion(_, _))
           .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 

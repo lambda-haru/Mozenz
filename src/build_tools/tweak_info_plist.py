@@ -91,8 +91,8 @@ def main():
     domain_prefix = 'com.google'
     product_name = 'Google Japanese Input'
   else:
-    domain_prefix = 'org.mogru'
-    product_name = 'MoGRU'
+    domain_prefix = 'org.mozenz'
+    product_name = 'Mozenz'
 
   variables = {
       'GOOGLE_VERSIONINFO_LONG': long_version,

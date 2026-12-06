@@ -15,17 +15,17 @@
 
 namespace fcitx {
 
-// Subscribes to the MoGRU GNOME Shell extension over Session D-Bus to track
+// Subscribes to the Mozenz GNOME Shell extension over Session D-Bus to track
 // the currently focused application name and root window ID on GNOME + Wayland
 // without blocking key event handling.
 class GnomeAppTracker {
  public:
   static constexpr const char* kBusName =
-      "io.github.lambda_haru.MoGRU.AppTracker";
+      "io.github.lambda_haru.Mozenz.AppTracker";
   static constexpr const char* kObjectPath =
-      "/io/github/lambda_haru/MoGRU/AppTracker";
+      "/io/github/lambda_haru/Mozenz/AppTracker";
   static constexpr const char* kInterface =
-      "io.github.lambda_haru.MoGRU.AppTracker";
+      "io.github.lambda_haru.Mozenz.AppTracker";
   static constexpr const char* kMethodGetFocusedAppInfo = "GetFocusedAppInfo";
   static constexpr const char* kSignalFocusedAppChanged = "FocusedAppChanged";
   static constexpr const char* kSignalWindowClosed = "WindowClosed";

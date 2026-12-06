@@ -14,7 +14,7 @@ namespace fcitx {
 // Trims |raw_name| and returns empty string if empty or a compositor/proxy name.
 std::string NormalizeUsableAppName(absl::string_view raw_name);
 
-// Resolves the effective application name for MoGRU context/profile switching.
+// Resolves the effective application name for Mozenz context/profile switching.
 // Prefers |ic_program| unless it is empty or a Wayland/XWayland compositor or
 // IM portal proxy name, in which case it falls back to |gnome_focused_app|
 // supplied by the GNOME Shell extension.
@@ -34,8 +34,8 @@ std::string ResolveWindowId(bool gnome_service_available,
 std::string FormatInputContextWindowId(const unsigned char* uuid_bytes,
                                        size_t uuid_len);
 
-// Returns true if |im_name| identifies an active MoGRU / Mozc input method.
-bool IsMoGRUActiveInputMethod(absl::string_view im_name);
+// Returns true if |im_name| identifies an active Mozenz / Mozc input method.
+bool IsMozenzActiveInputMethod(absl::string_view im_name);
 
 }  // namespace fcitx
 

@@ -43,8 +43,8 @@ exports_files(
 pkg_zip(
     name = "launch_agents",
     srcs = [
-        "LaunchAgents/org.mogru.inputmethod.Japanese.Converter.plist",
-        "LaunchAgents/org.mogru.inputmethod.Japanese.Renderer.plist",
+        "LaunchAgents/org.mozenz.inputmethod.Japanese.Converter.plist",
+        "LaunchAgents/org.mozenz.inputmethod.Japanese.Renderer.plist",
     ],
     out = "launch_agents.zip",
     strip_prefix = ".",

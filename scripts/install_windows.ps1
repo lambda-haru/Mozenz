@@ -1,7 +1,7 @@
 # ==============================================================================
-# MoGRU Installer for Windows (PowerShell)
+# Mozenz Installer for Windows (PowerShell)
 # ==============================================================================
-# Installs MoGRU from a prebuilt release package (zip, msi, or directory).
+# Installs Mozenz from a prebuilt release package (zip, msi, or directory).
 # Run with: Set-ExecutionPolicy Bypass -Scope Process -Force; .\install.ps1
 # ==============================================================================
 
@@ -10,13 +10,13 @@ $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = Split-Path -Parent $ScriptDir
 
-Write-Host "=== MoGRU Installer for Windows ===" -ForegroundColor Cyan
+Write-Host "=== Mozenz Installer for Windows ===" -ForegroundColor Cyan
 
 $PackageArg = ""
 for ($i = 0; $i -lt $args.Count; $i++) {
     if ($args[$i] -in @("-h", "--help", "-Help")) {
-        Write-Host "Usage: .\install.ps1 [ <path-to-MoGRU-windows-x64.zip-or-msi-or-dir> ]"
-        Write-Host "       (When run inside extracted MoGRU package, arguments can be omitted)"
+        Write-Host "Usage: .\install.ps1 [ <path-to-Mozenz-windows-x64.zip-or-msi-or-dir> ]"
+        Write-Host "       (When run inside extracted Mozenz package, arguments can be omitted)"
         exit 0
     } elseif ($args[$i] -in @("--binary", "-Binary", "-b")) {
         if ($i + 1 -lt $args.Count) {
@@ -31,7 +31,10 @@ for ($i = 0; $i -lt $args.Count; $i++) {
 if (-not $PackageArg) {
     # Auto-detection when run without arguments inside extracted package or alongside zip
     $LocalMsi = Get-ChildItem -Path $ScriptDir -Filter "*.msi" -ErrorAction SilentlyContinue | Select-Object -First 1
-    $LocalZip = Get-ChildItem -Path $ScriptDir -Filter "MoGRU-windows-*.zip" -ErrorAction SilentlyContinue | Select-Object -First 1
+    $LocalZip = Get-ChildItem -Path $ScriptDir -Filter "Mozenz-windows-*.zip" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $LocalZip) {
+        $LocalZip = Get-ChildItem -Path $ScriptDir -Filter "MoGRU-windows-*.zip" -ErrorAction SilentlyContinue | Select-Object -First 1
+    }
     if ($LocalMsi) {
         $PackageArg = $LocalMsi.FullName
         Write-Host "[+] Auto-detected MSI installer at: $($LocalMsi.FullName)" -ForegroundColor Green
@@ -44,7 +47,7 @@ if (-not $PackageArg) {
         if ($CurrMsi) {
             $PackageArg = $CurrMsi.FullName
         } else {
-            Write-Error "[!] No MoGRU package (.zip or .msi) found. Please run this script inside an extracted package or specify the path to MoGRU-windows-x64.zip."
+            Write-Error "[!] No Mozenz package (.zip or .msi) found. Please run this script inside an extracted package or specify the path to Mozenz-windows-x64.zip."
             exit 1
         }
     }
@@ -82,7 +85,7 @@ try {
             $PackageModelsDir = $FoundModels.FullName
         }
     } elseif ($ResolvedPath -match '\.zip$') {
-        $TempExtractDir = Join-Path ([System.IO.Path]::GetTempPath()) ("mogru_install_" + [guid]::NewGuid().ToString("N"))
+        $TempExtractDir = Join-Path ([System.IO.Path]::GetTempPath()) ("mozenz_install_" + [guid]::NewGuid().ToString("N"))
         Write-Host "[+] Extracting package archive: $ResolvedPath" -ForegroundColor Cyan
         Expand-Archive -LiteralPath $ResolvedPath -DestinationPath $TempExtractDir -Force
         $FoundMsi = Get-ChildItem -Path $TempExtractDir -Filter "*.msi" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -111,10 +114,10 @@ try {
     Write-Host "[+] Installing MSI: $MsiPath" -ForegroundColor Green
 
     # 1. Run MSI Installation
-    # Note: The MSI installer already bundles base models in C:\Program Files\MoGRU\models\,
-    # and GruConfigManager automatically initializes %USERPROFILE%\AppData\LocalLow\MoGRU\gru_config.ini
-    # on first launch.
-    Write-Host "=== Installing MoGRU ===" -ForegroundColor Cyan
+    # Note: The MSI installer already bundles base models in C:\Program Files\Mozenz\models\,
+    # and GruConfigManager automatically initializes %USERPROFILE%\AppData\LocalLow\Mozenz\gru_config.ini
+    # on first launch (while preserving legacy %USERPROFILE%\AppData\LocalLow\MoGRU user files for migration).
+    Write-Host "=== Installing Mozenz ===" -ForegroundColor Cyan
     $Process = Start-Process -FilePath "msiexec.exe" -ArgumentList "/i `"$MsiPath`" /qb" -Wait -PassThru
     if ($Process.ExitCode -ne 0 -and $Process.ExitCode -ne 3010) {
         Write-Error "msiexec.exe failed with exit code $($Process.ExitCode)."
@@ -126,28 +129,14 @@ try {
     }
 }
 
-# 2. Clean up stale duplicate base models in user profile and legacy Mozc directories
-$UserMoGruDir = Join-Path $env:USERPROFILE "AppData\LocalLow\MoGRU"
-if (Test-Path $UserMoGruDir) {
+# 2. Clean up stale duplicate base models in user profile (preserve legacy MoGRU user files for migration)
+$UserMozenzDir = Join-Path $env:USERPROFILE "AppData\LocalLow\Mozenz"
+if (Test-Path $UserMozenzDir) {
     foreach ($ModelName in @("grumodel.bin", "chardata.bin", "grumodel_new.bin", "chardata_new.bin")) {
-        Remove-Item -Path (Join-Path $UserMoGruDir $ModelName) -Force -ErrorAction SilentlyContinue
-    }
-}
-
-$LegacyDirs = @(
-    (Join-Path $env:USERPROFILE "AppData\LocalLow\Mozc"),
-    (Join-Path $env:USERPROFILE "AppData\LocalLow\Google\JapaneseInput")
-)
-foreach ($LegacyDir in $LegacyDirs) {
-    if (Test-Path $LegacyDir) {
-        Remove-Item -Path (Join-Path $LegacyDir "grumodel.bin") -Force -ErrorAction SilentlyContinue
-        Remove-Item -Path (Join-Path $LegacyDir "chardata.bin") -Force -ErrorAction SilentlyContinue
-        Remove-Item -Path (Join-Path $LegacyDir "gru_config.ini") -Force -ErrorAction SilentlyContinue
-        Remove-Item -Path (Join-Path $LegacyDir "gru_config.ini.bak") -Force -ErrorAction SilentlyContinue
-        Remove-Item -Path (Join-Path $LegacyDir "grumodel_user.bin") -Force -ErrorAction SilentlyContinue
+        Remove-Item -Path (Join-Path $UserMozenzDir $ModelName) -Force -ErrorAction SilentlyContinue
     }
 }
 
 Write-Host "=== Installation Complete! ===" -ForegroundColor Green
-Write-Host "MoGRU (Mozc with GRU Language Model) is now installed on Windows."
-Write-Host "You can switch to MoGRU using Windows Key + Space."
+Write-Host "Mozenz (Mozc with Zenzai + GRU Language Models) is now installed on Windows."
+Write-Host "You can switch to Mozenz using Windows Key + Space."

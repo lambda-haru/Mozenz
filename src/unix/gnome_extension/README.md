@@ -1,12 +1,12 @@
-# MoGRU Active App Tracker (GNOME Shell Extension)
+# Mozenz Active App Tracker (GNOME Shell Extension)
 
-GNOME + Wayland 環境において、現在フォーカス中のアプリケーション識別子を取得し、Session D-Bus 経由で `fcitx5-mogru` に供給するための GNOME Shell 拡張機能です（対応バージョン: GNOME Shell 45〜50）。
+GNOME + Wayland 環境において、現在フォーカス中のアプリケーション識別子を取得し、Session D-Bus 経由で `fcitx5-mozenz` に供給するための GNOME Shell 拡張機能です（対応バージョン: GNOME Shell 45〜50）。
 
 ## D-Bus インターフェース
 
-- **Bus Name**: `io.github.lambda_haru.MoGRU.AppTracker`
-- **Object Path**: `/io/github/lambda_haru/MoGRU/AppTracker`
-- **Interface**: `io.github.lambda_haru.MoGRU.AppTracker`
+- **Bus Name**: `io.github.lambda_haru.Mozenz.AppTracker`
+- **Object Path**: `/io/github/lambda_haru/Mozenz/AppTracker`
+- **Interface**: `io.github.lambda_haru.Mozenz.AppTracker`
 
 ### メソッド
 
@@ -30,7 +30,7 @@ GNOME + Wayland 環境において、現在フォーカス中のアプリケー�
 - `FocusedAppChanged(s appName, a{sv} info)`
   - フォーカス変更（同一アプリ内の別ウィンドウ切替を含む）や遅延属性更新時に発火します（同一状態への重複通知は抑止）。
 - `WindowClosed(t windowId)`
-  - ウィンドウが閉じられた（`unmanaged`）際に発火し、MoGRU のウィンドウ別プロファイル記憶を破棄します。
+  - ウィンドウが閉じられた（`unmanaged`）際に発火し、Mozenz のウィンドウ別プロファイル記憶を破棄します。
 
 ## テスト・動作確認
 
@@ -40,11 +40,11 @@ gjs -m src/unix/gnome_extension/app_resolver_test.js
 
 # 稼働中の GNOME Shell での D-Bus 確認
 gdbus call --session \
-  --dest io.github.lambda_haru.MoGRU.AppTracker \
-  --object-path /io/github/lambda_haru/MoGRU/AppTracker \
-  --method io.github.lambda_haru.MoGRU.AppTracker.GetFocusedAppInfo
+  --dest io.github.lambda_haru.Mozenz.AppTracker \
+  --object-path /io/github/lambda_haru/Mozenz/AppTracker \
+  --method io.github.lambda_haru.Mozenz.AppTracker.GetFocusedAppInfo
 
 gdbus monitor --session \
-  --dest io.github.lambda_haru.MoGRU.AppTracker \
-  --object-path /io/github/lambda_haru/MoGRU/AppTracker
+  --dest io.github.lambda_haru.Mozenz.AppTracker \
+  --object-path /io/github/lambda_haru/Mozenz/AppTracker
 ```

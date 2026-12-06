@@ -2183,7 +2183,7 @@ bool EngineConverter::MaybePerformCommandCandidate(
         if (cmd_res.config_saved && converter_) {
           const_cast<ConverterInterface*>(converter_.get())->Reload();
         }
-        LOG(INFO) << "EngineConverter: Executed MoGRU inline command '"
+        LOG(INFO) << "EngineConverter: Executed Mozenz inline command '"
                   << candidate.value
                   << "', active_profile=" << cmd_res.active_profile;
         return true;

@@ -60,36 +60,36 @@ TEST_F(SystemUtilTest, GetUserProfileDirectory) {
   FileUtilMock file_util_mock;
   SystemUtil::SetUserProfileDirectory("");
 
-  // The default path is "$HOME/.config/mogru".
-  EXPECT_FALSE(FileUtil::DirectoryExists("/home/mozcuser/.config/mogru").ok());
-  EXPECT_EQ("/home/mozcuser/.config/mogru",
+  // The default path is "$HOME/.config/mozenz".
+  EXPECT_FALSE(FileUtil::DirectoryExists("/home/mozcuser/.config/mozenz").ok());
+  EXPECT_EQ("/home/mozcuser/.config/mozenz",
             SystemUtil::GetUserProfileDirectory());
-  EXPECT_OK(FileUtil::DirectoryExists("/home/mozcuser/.config/mogru"));
+  EXPECT_OK(FileUtil::DirectoryExists("/home/mozcuser/.config/mozenz"));
 
   environ_mock.SetEnv("XDG_CONFIG_HOME", "/tmp/config");
 
   // Once the dir is initialized, the value is not changed.
-  EXPECT_EQ("/home/mozcuser/.config/mogru",
+  EXPECT_EQ("/home/mozcuser/.config/mozenz",
             SystemUtil::GetUserProfileDirectory());
 
   // Resets the cache by setting an empty string.
   SystemUtil::SetUserProfileDirectory("");
 
   // $XDG_CONFIG_HOME is already set with "/tmp/config" in above.
-  // If $XDG_CONFIG_HOME is specified, "$XDG_CONFIG_HOME/mogru" is used.
-  EXPECT_FALSE(FileUtil::DirectoryExists("/tmp/config/mogru").ok());
-  EXPECT_EQ("/tmp/config/mogru", SystemUtil::GetUserProfileDirectory());
-  EXPECT_OK(FileUtil::DirectoryExists("/tmp/config/mogru"));
+  // If $XDG_CONFIG_HOME is specified, "$XDG_CONFIG_HOME/mozenz" is used.
+  EXPECT_FALSE(FileUtil::DirectoryExists("/tmp/config/mozenz").ok());
+  EXPECT_EQ("/tmp/config/mozenz", SystemUtil::GetUserProfileDirectory());
+  EXPECT_OK(FileUtil::DirectoryExists("/tmp/config/mozenz"));
 
   // Resets again.
   SystemUtil::SetUserProfileDirectory("");
 
-  // Even if legacy "$HOME/.mogru" exists, ~/.config/mogru (or $XDG_CONFIG_HOME/mogru)
+  // Even if legacy "$HOME/.mogru" exists, ~/.config/mozenz (or $XDG_CONFIG_HOME/mozenz)
   // is strictly used to enforce directory unification.
   EXPECT_OK(FileUtil::CreateDirectory("/home/mozcuser/.mogru"));
   EXPECT_OK(FileUtil::DirectoryExists("/home/mozcuser/.mogru"));
   environ_mock.SetEnv("XDG_CONFIG_HOME", "");
-  EXPECT_EQ("/home/mozcuser/.config/mogru", SystemUtil::GetUserProfileDirectory());
+  EXPECT_EQ("/home/mozcuser/.config/mozenz", SystemUtil::GetUserProfileDirectory());
 
   // Resets again to avoid side effects to other tests.
   SystemUtil::SetUserProfileDirectory("");

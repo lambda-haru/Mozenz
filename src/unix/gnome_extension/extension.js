@@ -13,9 +13,9 @@ import {
   resolveFocusedWindowInfo,
 } from './app_resolver.js';
 
-const DBUS_NAME = 'io.github.lambda_haru.MoGRU.AppTracker';
-const DBUS_PATH = '/io/github/lambda_haru/MoGRU/AppTracker';
-const DBUS_INTERFACE = 'io.github.lambda_haru.MoGRU.AppTracker';
+const DBUS_NAME = 'io.github.lambda_haru.Mozenz.AppTracker';
+const DBUS_PATH = '/io/github/lambda_haru/Mozenz/AppTracker';
+const DBUS_INTERFACE = 'io.github.lambda_haru.Mozenz.AppTracker';
 
 const DBUS_INTERFACE_XML = `
 <node>
@@ -85,7 +85,7 @@ function buildVariantDict(info) {
   };
 }
 
-export default class MoGRUAppTrackerExtension extends Extension {
+export default class MozenzAppTrackerExtension extends Extension {
   enable() {
     this._textDecoder = new TextDecoder('utf-8');
     this._tracker = Shell.WindowTracker.get_default();
@@ -106,7 +106,7 @@ export default class MoGRUAppTrackerExtension extends Extension {
     try {
       this._dbusImpl.export(Gio.DBus.session, DBUS_PATH);
     } catch (e) {
-      console.error(`[MoGRU] Failed to export D-Bus object at ${DBUS_PATH}: ${e}`);
+      console.error(`[Mozenz] Failed to export D-Bus object at ${DBUS_PATH}: ${e}`);
     }
 
     const ownFlags =
@@ -185,7 +185,7 @@ export default class MoGRUAppTrackerExtension extends Extension {
       try {
         this._dbusImpl.unexport();
       } catch (e) {
-        console.error(`[MoGRU] Failed to unexport D-Bus object: ${e}`);
+        console.error(`[Mozenz] Failed to unexport D-Bus object: ${e}`);
       }
       this._dbusImpl.run_dispose?.();
       this._dbusImpl = null;
@@ -252,7 +252,7 @@ export default class MoGRUAppTrackerExtension extends Extension {
             new GLib.Variant('(t)', [winId])
           );
         } catch (e) {
-          console.error(`[MoGRU] Failed to emit WindowClosed: ${e}`);
+          console.error(`[Mozenz] Failed to emit WindowClosed: ${e}`);
         }
       }
     });
@@ -362,7 +362,7 @@ export default class MoGRUAppTrackerExtension extends Extension {
           ])
         );
       } catch (e) {
-        console.error(`[MoGRU] Failed to emit FocusedAppChanged signal: ${e}`);
+        console.error(`[Mozenz] Failed to emit FocusedAppChanged signal: ${e}`);
       }
     }
   }

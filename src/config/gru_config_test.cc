@@ -255,7 +255,7 @@ TEST_F(GruConfigModeIndicatorTest, ExecuteInlineCommandCandidatePerWindow) {
   GruPenaltyConfig out_cfg;
   const InlineCommandResult switch_res =
       GruConfigManager::ExecuteInlineCommandCandidate(
-          "MoGRU: プロファイル切替 [business]", &win1, config_file_, &out_cfg);
+          "Mozenz: プロファイル切替 [business]", &win1, config_file_, &out_cfg);
   EXPECT_TRUE(switch_res.handled);
   EXPECT_FALSE(switch_res.config_saved);
   EXPECT_EQ(switch_res.active_profile, "business");
@@ -294,7 +294,7 @@ TEST_F(GruConfigModeIndicatorTest, ExecuteInlineCommandCandidatePerWindow) {
   GruConfigManager::SetWindowProfileOverride("gnome:203", "business");
   const InlineCommandResult bind_res =
       GruConfigManager::ExecuteInlineCommandCandidate(
-          "MoGRU: 現在のアプリ (code) を [creative] に登録", &win_code,
+          "Mozenz: 現在のアプリ (code) を [creative] に登録", &win_code,
           config_file_, &out_cfg);
   EXPECT_TRUE(bind_res.handled);
   EXPECT_TRUE(bind_res.config_saved);
@@ -304,11 +304,19 @@ TEST_F(GruConfigModeIndicatorTest, ExecuteInlineCommandCandidatePerWindow) {
   // Switch without window_id still writes current_profile to disk.
   const InlineCommandResult global_res =
       GruConfigManager::ExecuteInlineCommandCandidate(
-          "MoGRU: プロファイル切替 [casual]", nullptr, config_file_, &out_cfg);
+          "Mozenz: プロファイル切替 [casual]", nullptr, config_file_, &out_cfg);
   EXPECT_TRUE(global_res.handled);
   EXPECT_TRUE(global_res.config_saved);
   EXPECT_EQ(global_res.active_profile, "casual");
   EXPECT_EQ(GruConfigManager::LoadConfig(config_file_).current_profile, "casual");
+
+  // Legacy MoGRU prefix continues to be accepted for smooth upgrades.
+  const InlineCommandResult legacy_res =
+      GruConfigManager::ExecuteInlineCommandCandidate(
+          "MoGRU: プロファイル切替 [coding]", nullptr, config_file_, &out_cfg);
+  EXPECT_TRUE(legacy_res.handled);
+  EXPECT_TRUE(legacy_res.config_saved);
+  EXPECT_EQ(legacy_res.active_profile, "coding");
 }
 
 TEST_F(GruConfigModeIndicatorTest, WindowProfileOverrideLruEviction) {
@@ -357,10 +365,16 @@ TEST_F(GruConfigModeIndicatorTest, ZenzaiConfigRoundTripProfilesAndInlineSwitch)
   GruPenaltyConfig out_cfg;
   const InlineCommandResult eng_res =
       GruConfigManager::ExecuteInlineCommandCandidate(
-          "MoGRU: エンジン切替 [gru]", nullptr, config_file_, &out_cfg);
+          "Mozenz: エンジン切替 [gru]", nullptr, config_file_, &out_cfg);
   EXPECT_TRUE(eng_res.handled);
   EXPECT_TRUE(eng_res.config_saved);
   EXPECT_EQ(GruConfigManager::LoadConfig(config_file_).neural_engine_mode, "gru");
+
+  const InlineCommandResult legacy_eng_res =
+      GruConfigManager::ExecuteInlineCommandCandidate(
+          "MoGRU: エンジン切替 [auto]", nullptr, config_file_, &out_cfg);
+  EXPECT_TRUE(legacy_eng_res.handled);
+  EXPECT_EQ(GruConfigManager::LoadConfig(config_file_).neural_engine_mode, "auto");
 
   // ResolveZenzaiModelFilePath stays empty in tests when unspecified,
   // and resolves when an explicit file path is provided.

@@ -1083,7 +1083,8 @@ void GruRewriter::Finish(const ConversionRequest& request,
       const Segment& seg = segments.segment(i);
       if (seg.candidates_size() > 0 && seg.segment_type() == Segment::FIXED_VALUE) {
         const std::string& val = seg.candidate(0).value;
-        if (!absl::StartsWith(val, "MoGRU:")) {
+        if (!absl::StartsWith(val, "Mozenz:") &&
+            !absl::StartsWith(val, "MoGRU:")) {
           continue;
         }
         absl::MutexLock l(mutex_);
@@ -1420,7 +1421,7 @@ bool GruRewriter::Rewrite(const ConversionRequest& request,
             !config::GruConfigManager::GetWindowProfileOverride(window_id).empty();
         const std::string prof = active_profile();
         if (!current_app.empty()) {
-          add_cmd(absl::StrFormat("MoGRU: 現在のアプリ (%s) を [%s] に登録",
+          add_cmd(absl::StrFormat("Mozenz: 現在のアプリ (%s) を [%s] に登録",
                                   current_app, prof),
                   absl::StrFormat("アプリ「%s」使用時にプロファイル [%s] を自動適用",
                                   current_app, prof));
@@ -1451,16 +1452,16 @@ bool GruRewriter::Rewrite(const ConversionRequest& request,
         };
         for (const auto& p : avail_profiles) {
           if (p == "default") continue;
-          add_cmd(absl::StrFormat("MoGRU: プロファイル切替 [%s]", p),
+          add_cmd(absl::StrFormat("Mozenz: プロファイル切替 [%s]", p),
                   profile_desc(p));
         }
-        add_cmd("MoGRU: プロファイル切替 [default]", profile_desc("default"));
+        add_cmd("Mozenz: プロファイル切替 [default]", profile_desc("default"));
       }
       if (match_instant) {
         if (!penalty_config.enable_instant_mode) {
-          add_cmd("MoGRU: インスタント速習モード ON", "1回確定で限界学習するモードを有効化");
+          add_cmd("Mozenz: インスタント速習モード ON", "1回確定で限界学習するモードを有効化");
         } else {
-          add_cmd("MoGRU: インスタント速習モード OFF", "インスタント速習モードを解除");
+          add_cmd("Mozenz: インスタント速習モード OFF", "インスタント速習モードを解除");
         }
       }
       return true;

@@ -507,9 +507,9 @@ TEST_F(ZenzaiRewriterTest, InlineEngineSwitchCommandInjectedAndExecuted) {
   bool found_gru = false;
   for (size_t i = 0; i < segs.conversion_segment(0).candidates_size(); ++i) {
     const auto& cand = segs.conversion_segment(0).candidate(i);
-    if (cand.value == "MoGRU: エンジン切替 [auto]") found_auto = true;
-    if (cand.value == "MoGRU: エンジン切替 [zenzai]") found_zenzai = true;
-    if (cand.value == "MoGRU: エンジン切替 [gru]") found_gru = true;
+    if (cand.value == "Mozenz: エンジン切替 [auto]") found_auto = true;
+    if (cand.value == "Mozenz: エンジン切替 [zenzai]") found_zenzai = true;
+    if (cand.value == "Mozenz: エンジン切替 [gru]") found_gru = true;
   }
   EXPECT_TRUE(found_auto);
   EXPECT_TRUE(found_zenzai);
@@ -521,13 +521,13 @@ TEST_F(ZenzaiRewriterTest, InlineEngineSwitchCommandInjectedAndExecuted) {
   EXPECT_FALSE(rewriter_->Rewrite(MakeRequest(/*live_conversion=*/true),
                                   &live_segs));
 
-  // Committing "MoGRU: エンジン切替 [zenzai]" updates gru_config.ini.
+  // Committing "Mozenz: エンジン切替 [zenzai]" updates gru_config.ini.
   absl::SetFlag(&FLAGS_zenzai_engine_mode, "");
   Segments commit_segs;
   Segment* cseg = commit_segs.add_segment();
   cseg->set_key("えんじん");
   cseg->set_segment_type(Segment::FIXED_VALUE);
-  AddCandidate(cseg, "えんじん", "MoGRU: エンジン切替 [zenzai]", 1000,
+  AddCandidate(cseg, "えんじん", "Mozenz: エンジン切替 [zenzai]", 1000,
                converter::Attribute::COMMAND_CANDIDATE |
                    converter::Attribute::NO_LEARNING);
   rewriter_->Finish(req, commit_segs);

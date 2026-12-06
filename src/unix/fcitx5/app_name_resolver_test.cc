@@ -28,12 +28,13 @@ TEST(AppNameResolverTest, RejectsProxyFromGnomeFallback) {
   EXPECT_EQ(ResolveApplicationName("", ""), "");
 }
 
-TEST(AppNameResolverTest, IdentifiesActiveMoGRUInputMethod) {
-  EXPECT_TRUE(IsMoGRUActiveInputMethod("mogru"));
-  EXPECT_TRUE(IsMoGRUActiveInputMethod("mozc"));
-  EXPECT_TRUE(IsMoGRUActiveInputMethod("mozc-gru"));
-  EXPECT_FALSE(IsMoGRUActiveInputMethod("keyboard-us"));
-  EXPECT_FALSE(IsMoGRUActiveInputMethod(""));
+TEST(AppNameResolverTest, IdentifiesActiveMozenzInputMethod) {
+  EXPECT_TRUE(IsMozenzActiveInputMethod("mozenz"));
+  EXPECT_TRUE(IsMozenzActiveInputMethod("mogru"));
+  EXPECT_TRUE(IsMozenzActiveInputMethod("mozc"));
+  EXPECT_TRUE(IsMozenzActiveInputMethod("mozc-gru"));
+  EXPECT_FALSE(IsMozenzActiveInputMethod("keyboard-us"));
+  EXPECT_FALSE(IsMozenzActiveInputMethod(""));
 }
 
 TEST(AppNameResolverTest, ResolvesWindowIdForGnomeAndFallback) {

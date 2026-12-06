@@ -66,9 +66,9 @@ config_setting(
     visibility = ["//visibility:private"],
 )
 
-_WXS_FILE = ":installer_oss_64bit.wxs" if BRANDING in ("Mozc", "MoGRU") else ":installer_64bit.wxs"
+_WXS_FILE = ":installer_oss_64bit.wxs" if BRANDING in ("Mozc", "MoGRU", "Mozenz") else ":installer_64bit.wxs"
 
-_MSI_FILE = "MoGRU64.msi" if BRANDING == "MoGRU" else ("Mozc64.msi" if BRANDING == "Mozc" else "GoogleJapaneseInput64.msi")
+_MSI_FILE = "Mozenz64.msi" if BRANDING == "Mozenz" else ("MoGRU64.msi" if BRANDING == "MoGRU" else ("Mozc64.msi" if BRANDING == "Mozc" else "GoogleJapaneseInput64.msi"))
 
 selects.config_setting_group(
     name = "build_arm64_binaries",
@@ -97,6 +97,7 @@ genrule(
         "@mogru_models//:chardata_new.bin",
         "@mogru_models//:grumodel.bin",
         "@mogru_models//:grumodel_new.bin",
+        "@mogru_models//:zenzai_model_files",
         "@qt_win//:bin/Qt6Core.dll",
         "@wix//:wix.exe",
     ] + select({

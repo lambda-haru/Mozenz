@@ -383,7 +383,7 @@ bool MozcResponseParser::ParseResponse(const mozc::commands::Output& response,
   // SWITCH_COMPOSITION_MODE request only contains mode and id fields.
   if (response.has_mode()) {
     const std::string im = engine_->instance()->inputMethod(ic);
-    const bool is_active_im = IsMoGRUActiveInputMethod(im);
+    const bool is_active_im = IsMozenzActiveInputMethod(im);
     mozc_state->SetCompositionMode(
         response.mode(), !engine_->deactivating() && is_active_im);
   }

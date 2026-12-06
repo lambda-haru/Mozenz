@@ -35,8 +35,8 @@ namespace mozc {
 inline constexpr char kProductNameInEnglish[] = "Google Japanese Input";
 #define kProductPrefix "GoogleJapaneseInput"
 #else  // GOOGLE_JAPANESE_INPUT_BUILD
-inline constexpr char kProductNameInEnglish[] = "MoGRU";
-#define kProductPrefix "MoGRU"
+inline constexpr char kProductNameInEnglish[] = "Mozenz";
+#define kProductPrefix "Mozenz"
 #endif  // GOOGLE_JAPANESE_INPUT_BUILD
 
 inline constexpr char kVersionRewriterVersionPrefix[] = kProductPrefix "-";
@@ -98,35 +98,35 @@ inline constexpr wchar_t kMozcRegKey[] =
 inline constexpr wchar_t kElevatedProcessDisabledKey[] =
     L"Software\\Policies\\Google\\Google Japanese Input\\Preferences";
 #else   // !GOOGLE_JAPANESE_INPUT_BUILD
-inline constexpr char kCompanyNameInEnglish[] = "MoGRU Project";
+inline constexpr char kCompanyNameInEnglish[] = "Mozenz Project";
 // Use Local prefix so that modules running under AppContainer can access.
-inline constexpr char kEventPathPrefix[] = "Local\\MoGRU.event.";
-inline constexpr char kMutexPathPrefix[] = "Local\\MoGRU.mutex.";
-inline constexpr char kMozcServerName[] = "mogru_server.exe";
-inline constexpr char kIMEFile[] = "mogru_ja.ime";
-inline constexpr char kMozcTIP32[] = "mogru_tip32.dll";
-inline constexpr char kMozcTIP64[] = "mogru_tip64.dll";
-inline constexpr char kMozcTIP64X[] = "mogru_tip64x.dll";
-inline constexpr char kMozcBroker[] = "mogru_broker.exe";
-inline constexpr char kMozcTool[] = "mogru_tool.exe";
-inline constexpr char kMozcRenderer[] = "mogru_renderer.exe";
-inline constexpr char kMozcCacheServiceExeName[] = "mogru_cache_service.exe";
-inline constexpr wchar_t kMozcCacheServiceName[] = L"MoGRUCacheService";
+inline constexpr char kEventPathPrefix[] = "Local\\Mozenz.event.";
+inline constexpr char kMutexPathPrefix[] = "Local\\Mozenz.mutex.";
+inline constexpr char kMozcServerName[] = "mozenz_server.exe";
+inline constexpr char kIMEFile[] = "mozenz_ja.ime";
+inline constexpr char kMozcTIP32[] = "mozenz_tip32.dll";
+inline constexpr char kMozcTIP64[] = "mozenz_tip64.dll";
+inline constexpr char kMozcTIP64X[] = "mozenz_tip64x.dll";
+inline constexpr char kMozcBroker[] = "mozenz_broker.exe";
+inline constexpr char kMozcTool[] = "mozenz_tool.exe";
+inline constexpr char kMozcRenderer[] = "mozenz_renderer.exe";
+inline constexpr char kMozcCacheServiceExeName[] = "mozenz_cache_service.exe";
+inline constexpr wchar_t kMozcCacheServiceName[] = L"MozenzCacheService";
 inline constexpr wchar_t kMessageReceiverMessageName[] =
-    L"mogru.renderer.message";
-inline constexpr wchar_t kMessageReceiverClassName[] = L"mogru.renderer.window";
-inline constexpr wchar_t kCandidateWindowClassName[] = L"MoGRUCandidateWindow";
+    L"mozenz.renderer.message";
+inline constexpr wchar_t kMessageReceiverClassName[] = L"mozenz.renderer.window";
+inline constexpr wchar_t kCandidateWindowClassName[] = L"MozenzCandidateWindow";
 inline constexpr wchar_t kCompositionWindowClassName[] =
-    L"MoGRUCompositionWindow";
-inline constexpr wchar_t kIndicatorWindowClassName[] = L"MoGRUIndicatorWindow";
-inline constexpr wchar_t kInfolistWindowClassName[] = L"MoGRUInfolistWindow";
-inline constexpr wchar_t kIMEUIWndClassName[] = L"MoGRUUIWindow";
-inline constexpr char kIPCPrefix[] = "\\\\.\\pipe\\mogru.";
-inline constexpr wchar_t kCandidateUIDescription[] = L"MoGRUCandidateUI";
-inline constexpr wchar_t kConfigurationDisplayname[] = L"MoGRU Configuration";
-inline constexpr wchar_t kMozcRegKey[] = L"Software\\MoGRU Project\\MoGRU";
+    L"MozenzCompositionWindow";
+inline constexpr wchar_t kIndicatorWindowClassName[] = L"MozenzIndicatorWindow";
+inline constexpr wchar_t kInfolistWindowClassName[] = L"MozenzInfolistWindow";
+inline constexpr wchar_t kIMEUIWndClassName[] = L"MozenzUIWindow";
+inline constexpr char kIPCPrefix[] = "\\\\.\\pipe\\mozenz.";
+inline constexpr wchar_t kCandidateUIDescription[] = L"MozenzCandidateUI";
+inline constexpr wchar_t kConfigurationDisplayname[] = L"Mozenz Configuration";
+inline constexpr wchar_t kMozcRegKey[] = L"Software\\Mozenz Project\\Mozenz";
 inline constexpr wchar_t kElevatedProcessDisabledKey[] =
-    L"Software\\Policies\\MoGRU Project\\MoGRU\\Preferences";
+    L"Software\\Policies\\Mozenz Project\\Mozenz\\Preferences";
 #endif  // GOOGLE_JAPANESE_INPUT_BUILD
 #elif defined(__APPLE__)
 inline constexpr char kMozcServerName[] = kProductPrefix "Converter.app";
@@ -135,13 +135,13 @@ inline constexpr char kMozcTool[] = kProductPrefix "Tool.app";
 #ifdef GOOGLE_JAPANESE_INPUT_BUILD
 inline constexpr char kEventPathPrefix[] = "GoogleJapaneseInput.event.";
 #else   // GOOGLE_JAPANESE_INPUT_BUILD
-inline constexpr char kEventPathPrefix[] = "MoGRU.event.";
+inline constexpr char kEventPathPrefix[] = "Mozenz.event.";
 #endif  // GOOGLE_JAPANESE_INPUT_BUILD
 #else   // __linux__ including __ANDROID__
-inline constexpr char kMozcServerName[] = "mogru_server";
-inline constexpr char kMozcRenderer[] = "mogru_renderer";
-inline constexpr char kEventPathPrefix[] = "mogru.event.";
-inline constexpr char kMozcTool[] = "mogru_tool";
+inline constexpr char kMozcServerName[] = "mozenz_server";
+inline constexpr char kMozcRenderer[] = "mozenz_renderer";
+inline constexpr char kEventPathPrefix[] = "mozenz.event.";
+inline constexpr char kMozcTool[] = "mozenz_tool";
 #endif  // _WIN32, __APPLE__, or else
 
 inline constexpr char kWordRegisterEnvironmentName[] =

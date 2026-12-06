@@ -135,7 +135,7 @@ QString GuiUtil::ProductName() {
 #ifdef GOOGLE_JAPANESE_INPUT_BUILD
   const QString name = QObject::tr("Google Japanese Input");
 #else   // GOOGLE_JAPANESE_INPUT_BUILD
-  const QString name = QObject::tr("MoGRU");
+  const QString name = QObject::tr("Mozenz");
 #endif  // GOOGLE_JAPANESE_INPUT_BUILD
   return name;
 }

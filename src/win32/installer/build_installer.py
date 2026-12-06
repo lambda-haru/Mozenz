@@ -131,10 +131,26 @@ def run_wix4(args) -> None:
     omaha_clientstate_key = (
         f'Software\\Google\\Update\\ClientState\\{{{omaha_guid}}}'
     )
+  elif branding == 'Mozenz':
+    upgrade_code = '7A4C2F91-9B18-4D6E-8F34-2C6E5A1B9D04'
   elif branding == 'MoGRU':
     upgrade_code = 'E138E115-68DC-481B-9BFC-F40165118028'
   elif branding == 'Mozc':
     upgrade_code = 'DD94B570-B5E2-4100-9D42-61930C611D8A'
+
+  gru_model_dir = pathlib.Path(args.gru_model_file).parent
+
+  def has_model(filename: str) -> str:
+    if (
+        models_dir.joinpath(filename).is_file()
+        or gru_model_dir.joinpath(filename).is_file()
+    ):
+      return 'Yes'
+    return ''
+
+  has_zenzai_small = has_model('zenz-v3.2-small-Q5_K_M.gguf')
+  has_zenzai_xsmall = has_model('zenz-v3.2-xsmall-Q5_K_M.gguf')
+  has_zenzai_license = has_model('ZENZAI_LICENSE.txt')
 
   omaha_channel_type = 'dev' if version.IsDevChannel() else 'stable'
   vs_configuration_name = 'Debug' if args.debug_build else 'Release'
@@ -163,6 +179,9 @@ def run_wix4(args) -> None:
       '-define', f'CustomActions64Path={custom_action}',
       '-define', f'DocumentsDir={document_dir}',
       '-define', f'ModelsDir={models_dir}',
+      '-define', f'HasZenzaiSmall={has_zenzai_small}',
+      '-define', f'HasZenzaiXsmall={has_zenzai_xsmall}',
+      '-define', f'HasZenzaiLicense={has_zenzai_license}',
       '-define', f'QtDir={qt_dir}',
       '-define', 'QtVer=6',
       '-out', args.output,

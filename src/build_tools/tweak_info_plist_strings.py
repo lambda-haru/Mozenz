@@ -83,10 +83,10 @@ def main():
         }
   else:
     variables = {
-        'CF_BUNDLE_NAME_EN': 'MoGRU',
-        'CF_BUNDLE_NAME_JA': 'MoGRU',
+        'CF_BUNDLE_NAME_EN': 'Mozenz',
+        'CF_BUNDLE_NAME_JA': 'Mozenz',
         'NS_HUMAN_READABLE_COPYRIGHT': copyright_message,
-        'INPUT_MODE_ANNOTATION': 'MoGRU',
+        'INPUT_MODE_ANNOTATION': 'Mozenz',
         }
 
   codecs.open(options.output, 'w', encoding='utf-8').write(

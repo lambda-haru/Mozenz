@@ -31,22 +31,22 @@
 -->
 
 <installer-gui-script minSpecVersion="1">
-    <title>MoGRU</title>
+    <title>Mozenz</title>
     <allowed-os-versions>
         <os-version min="14.0"/>
     </allowed-os-versions>
-    <pkg-ref id="org.mogru.pkg.JapaneseInput"/>
+    <pkg-ref id="org.mozenz.pkg.JapaneseInput"/>
     <domains enable_localSystem="true"/>
     <options rootVolumeOnly="true"/>
     <options customize="never" require-scripts="false" hostArchitectures="x86_64,arm64"/>
     <choices-outline>
         <line choice="default">
-            <line choice="org.mogru.pkg.JapaneseInput"/>
+            <line choice="org.mozenz.pkg.JapaneseInput"/>
         </line>
     </choices-outline>
     <choice id="default"/>
-    <choice id="org.mogru.pkg.JapaneseInput" visible="false">
-        <pkg-ref id="org.mogru.pkg.JapaneseInput"/>
+    <choice id="org.mozenz.pkg.JapaneseInput" visible="false">
+        <pkg-ref id="org.mozenz.pkg.JapaneseInput"/>
     </choice>
-    <pkg-ref id="org.mogru.pkg.JapaneseInput" version="0" onConclusion="RequireLogout">MoGRU.pkg</pkg-ref>
+    <pkg-ref id="org.mozenz.pkg.JapaneseInput" version="0" onConclusion="RequireLogout">Mozenz.pkg</pkg-ref>
 </installer-gui-script>

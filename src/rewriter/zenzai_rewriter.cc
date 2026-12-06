@@ -339,9 +339,9 @@ bool MaybeInjectEngineSwitchCommands(const ConversionRequest& request,
     return false;
   }
 
-  constexpr absl::string_view kAutoCmd = "MoGRU: エンジン切替 [auto]";
-  constexpr absl::string_view kZenzaiCmd = "MoGRU: エンジン切替 [zenzai]";
-  constexpr absl::string_view kGruCmd = "MoGRU: エンジン切替 [gru]";
+  constexpr absl::string_view kAutoCmd = "Mozenz: エンジン切替 [auto]";
+  constexpr absl::string_view kZenzaiCmd = "Mozenz: エンジン切替 [zenzai]";
+  constexpr absl::string_view kGruCmd = "Mozenz: エンジン切替 [gru]";
 
   for (size_t i = 0; i < seg->candidates_size(); ++i) {
     if (seg->candidate(i).value == kAutoCmd) {
@@ -1045,7 +1045,8 @@ void ZenzaiRewriter::Finish(const ConversionRequest& request,
         continue;
       }
       const std::string& val = seg.candidate(0).value;
-      if (!absl::StartsWith(val, "MoGRU:")) {
+      if (!absl::StartsWith(val, "Mozenz:") &&
+          !absl::StartsWith(val, "MoGRU:")) {
         continue;
       }
       absl::MutexLock l(mutex_);

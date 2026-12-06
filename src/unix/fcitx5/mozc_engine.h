@@ -77,6 +77,16 @@ FCITX_CONFIGURATION(
     MozcEngineConfig,
     static std::string ResolveToolPath() {
       if (const char* home = std::getenv("HOME")) {
+        const std::string local_mozenz_tool =
+            mozc::FileUtil::JoinPath(home, ".local/lib/mozenz/mozenz_tool");
+        if (mozc::FileUtil::FileExists(local_mozenz_tool).ok()) {
+          return local_mozenz_tool;
+        }
+        const std::string local_mozenz_mozc_tool =
+            mozc::FileUtil::JoinPath(home, ".local/lib/mozenz/mozc_tool");
+        if (mozc::FileUtil::FileExists(local_mozenz_mozc_tool).ok()) {
+          return local_mozenz_mozc_tool;
+        }
         const std::string local_mogru_tool =
             mozc::FileUtil::JoinPath(home, ".local/lib/mogru/mogru_tool");
         if (mozc::FileUtil::FileExists(local_mogru_tool).ok()) {
@@ -88,8 +98,13 @@ FCITX_CONFIGURATION(
           return local_tool;
         }
       }
-      const std::string sys_mogru =
-          mozc::FileUtil::JoinPath(mozc::SystemUtil::GetServerDirectory(), "mogru_tool");
+      const std::string sys_mozenz = mozc::FileUtil::JoinPath(
+          mozc::SystemUtil::GetServerDirectory(), "mozenz_tool");
+      if (mozc::FileUtil::FileExists(sys_mozenz).ok()) {
+        return sys_mozenz;
+      }
+      const std::string sys_mogru = mozc::FileUtil::JoinPath(
+          mozc::SystemUtil::GetServerDirectory(), "mogru_tool");
       if (mozc::FileUtil::FileExists(sys_mogru).ok()) {
         return sys_mogru;
       }
@@ -126,7 +141,7 @@ FCITX_CONFIGURATION(
                             toolCommand("--mode=dictionary_tool")};
     ExternalOption addTool{this, "Add Word", _("Add Word"),
                            toolCommand("--mode=word_register_dialog")};
-    ExternalOption aboutTool{this, "About MoGRU", _("About MoGRU"),
+    ExternalOption aboutTool{this, "About Mozenz", _("About Mozenz"),
                              toolCommand("--mode=about_dialog")};);
 
 class MozcModeSubAction : public SimpleAction {

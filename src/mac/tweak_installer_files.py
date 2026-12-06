@@ -122,7 +122,7 @@ def SymlinkQtFrameworks(app_dir: str) -> None:
 
 def TweakQtApps(top_dir: str, oss: bool) -> None:
   """Tweak the resource files for the Qt applications."""
-  name = 'MoGRU' if oss else 'GoogleJapaneseInput'
+  name = 'Mozenz' if oss else 'GoogleJapaneseInput'
   sub_qt_apps = [
       'AboutDialog',
       'DictionaryTool',
@@ -152,8 +152,8 @@ def TweakForProductbuild(
 
   if oss:
     is_dev_channel = False
-    name = 'MoGRU'
-    folder = 'MoGRU'
+    name = 'Mozenz'
+    folder = 'Mozenz'
   else:
     is_dev_channel = channel == 'dev'
     name = 'GoogleJapaneseInput'
@@ -204,6 +204,9 @@ def TweakForProductbuild(
       'chardata.bin',
       'grumodel_new.bin',
       'chardata_new.bin',
+      'zenz-v3.2-small-Q5_K_M.gguf',
+      'zenz-v3.2-xsmall-Q5_K_M.gguf',
+      'ZENZAI_LICENSE.txt',
       'google-10000-english.txt',
   ]
   models_dst_dir = (
@@ -216,8 +219,8 @@ def TweakForProductbuild(
 
   if tweak_qt:
     resources_dir = f'/Library/Input Methods/{name}.app/Contents/Resources/'
-    # /Applications/MoGRU/ConfigDialog.app is a symlink to
-    # /Library/Input Methods/MoGRU.app/Contents/Resources/ConfigDialog.app
+    # /Applications/Mozenz/ConfigDialog.app is a symlink to
+    # /Library/Input Methods/Mozenz.app/Contents/Resources/ConfigDialog.app
     os.symlink(
         resources_dir + 'ConfigDialog.app',
         f'root/Applications/{folder}/ConfigDialog.app',

@@ -265,6 +265,12 @@ ConfigDialog::ConfigDialog()
                    SLOT(BrowseGruUserModelPath()));
   QObject::connect(resetGruUserModelButton, SIGNAL(clicked()), this,
                    SLOT(ResetGruUserModel()));
+  QObject::connect(browseZenzaiModelPathButton, SIGNAL(clicked()), this,
+                   SLOT(BrowseZenzaiModelPath()));
+  QObject::connect(browseZenzaiUserNgramPathButton, SIGNAL(clicked()), this,
+                   SLOT(BrowseZenzaiUserNgramPath()));
+  QObject::connect(resetZenzaiNgramButton, SIGNAL(clicked()), this,
+                   SLOT(ResetZenzaiUserNgram()));
   QObject::connect(reloadGruConfigButton, SIGNAL(clicked()), this,
                    SLOT(ReloadGruConfigFromDisk()));
 
@@ -789,6 +795,18 @@ void ConfigDialog::ClearUserHistory() {
   if (!user_model_path.empty()) {
     FileUtil::UnlinkIfExists(user_model_path).IgnoreError();
   }
+  const int prof_idx = gruProfileComboBox->currentIndex();
+  const std::string active_prof =
+      (prof_idx >= 0)
+          ? gruProfileComboBox->itemData(prof_idx).toString().toStdString()
+          : "default";
+  const std::string zenzai_ngram_path =
+      config::GruConfigManager::ResolveProfileZenzaiNgramFilePath(
+          active_prof,
+          zenzaiUserNgramPathLineEdit->text().trimmed().toStdString());
+  if (!zenzai_ngram_path.empty()) {
+    FileUtil::UnlinkIfExists(zenzai_ngram_path).IgnoreError();
+  }
 
   if (client_->CheckVersionOrRestartServer()) {
     if (!client_->ClearUserHistory() || !client_->ClearUserPrediction()) {
@@ -884,8 +902,29 @@ void ConfigDialog::ResetToDefaults() {
 
 void ConfigDialog::SetupMogruUi() {
   gruOnlineLearningModeComboBox->clear();
+  neuralEngineModeComboBox->clear();
+  zenzaiPromptVersionComboBox->clear();
   const bool is_ja = (QLocale::system().language() == QLocale::Japanese);
   if (is_ja) {
+    neuralEngineModeComboBox->addItem(
+        QString::fromUtf8("自動適応 (auto : LiveはGRU+Zenzai / 通常変換はZenzai+投機検証)"),
+        QString::fromUtf8("auto"));
+    neuralEngineModeComboBox->addItem(
+        QString::fromUtf8("常に Zenzai (zenzai : 高精度GGUFモデル)"),
+        QString::fromUtf8("zenzai"));
+    neuralEngineModeComboBox->addItem(
+        QString::fromUtf8("GRU のみ (gru : 軽量・超低遅延)"),
+        QString::fromUtf8("gru"));
+    zenzaiPromptVersionComboBox->addItem(
+        QString::fromUtf8("v3 (左右文脈・プロファイル対応 / zenz-v3.2推奨)"),
+        QString::fromUtf8("v3"));
+    zenzaiPromptVersionComboBox->addItem(
+        QString::fromUtf8("v2 (左文脈対応 / zenz-v2)"),
+        QString::fromUtf8("v2"));
+    zenzaiPromptVersionComboBox->addItem(
+        QString::fromUtf8("v1 (読み仮名のみ / zenz-v1)"),
+        QString::fromUtf8("v1"));
+
     gruOnlineLearningModeComboBox->addItem(
         QString::fromUtf8("出力層のみ更新 (output_only : 高速・推奨)"),
         QString::fromUtf8("output_only"));
@@ -896,7 +935,7 @@ void ConfigDialog::SetupMogruUi() {
     const int mogru_index = configDialogTabWidget->indexOf(mogruTab);
     if (mogru_index >= 0) {
       configDialogTabWidget->setTabText(mogru_index,
-                                        QString::fromUtf8("MoGRU設定"));
+                                        QString::fromUtf8("Mozenz設定"));
     }
     const int mogru_tuning_index =
         configDialogTabWidget->indexOf(mogruTuningTab);
@@ -910,8 +949,33 @@ void ConfigDialog::SetupMogruUi() {
       configDialogTabWidget->setTabText(mogru_model_index,
                                         QString::fromUtf8("モデル・学習"));
     }
+    zenzaiGeneralGroupBox->setTitle(
+        QString::fromUtf8("Zenzai ニューラル変換・適応ルーター設定"));
+    enableZenzaiRewriterCheckBox->setText(QString::fromUtf8(
+        "Zenzai ニューラルかな漢字変換（zenz-v3.2 / llama.cpp）を有効にする"));
+    neuralEngineModeLabel->setText(
+        QString::fromUtf8("推論エンジン切替 (neural_engine_mode):"));
+    zenzaiPromptVersionLabel->setText(
+        QString::fromUtf8("プロンプト形式 (zenzai_prompt_version):"));
+    zenzaiLiveLatencyBudgetLabel->setText(
+        QString::fromUtf8("ライブ変換 遅延予算 (ms):"));
+    zenzaiLiveEscalationMinCharsLabel->setText(
+        QString::fromUtf8("ライブ変換 Zenzai切替 最小文字数:"));
+    zenzaiThreadsLabel->setText(
+        QString::fromUtf8("CPU スレッド数 (0 = 自動):"));
+    zenzaiGpuLayersLabel->setText(
+        QString::fromUtf8("GPU オフロード層数 (-1 = 自動, 0 = CPU):"));
+    zenzaiProfileLabel->setText(
+        QString::fromUtf8("v3 文脈プロファイル (\\uEE03):"));
+    zenzaiTopicLabel->setText(
+        QString::fromUtf8("v3 文脈トピック (\\uEE04):"));
+    zenzaiStyleLabel->setText(
+        QString::fromUtf8("v3 文脈スタイル (\\uEE05):"));
+    zenzaiPreferenceLabel->setText(
+        QString::fromUtf8("v3 文脈設定・嗜好 (\\uEE06):"));
+
     gruGeneralGroupBox->setTitle(
-        QString::fromUtf8("MoGRU ニューラル変換・ライブ変換設定"));
+        QString::fromUtf8("Mozenz ハイブリッド変換・ライブ変換設定"));
     enableGruRewriterCheckBox->setText(QString::fromUtf8(
         "GRUニューラル変換（候補リランキング・生成）を有効にする"));
     enableLiveConversionCheckBox->setText(
@@ -944,14 +1008,20 @@ void ConfigDialog::SetupMogruUi() {
     gruModelPathsGroupBox->setTitle(
         QString::fromUtf8("モデルファイル設定（空欄で規定のインストール先を使用）"));
     gruModelPathLabel->setText(
-        QString::fromUtf8("ベースモデル (grumodel.bin):"));
+        QString::fromUtf8("GRU ベースモデル (grumodel.bin):"));
     gruChardataPathLabel->setText(
-        QString::fromUtf8("文字辞書データ (chardata.bin):"));
+        QString::fromUtf8("GRU 文字辞書データ (chardata.bin):"));
     gruUserModelPathLabel->setText(
-        QString::fromUtf8("個人学習モデル (grumodel_user.bin):"));
+        QString::fromUtf8("GRU 個人学習モデル (grumodel_user.bin):"));
+    zenzaiModelPathLabel->setText(
+        QString::fromUtf8("Zenzai モデル (*.gguf):"));
+    zenzaiUserNgramPathLabel->setText(
+        QString::fromUtf8("Zenzai Personal N-gram (zenzai_user_ngram.bin):"));
     browseGruModelPathButton->setText(QString::fromUtf8("参照..."));
     browseGruChardataPathButton->setText(QString::fromUtf8("参照..."));
     browseGruUserModelPathButton->setText(QString::fromUtf8("参照..."));
+    browseZenzaiModelPathButton->setText(QString::fromUtf8("参照..."));
+    browseZenzaiUserNgramPathButton->setText(QString::fromUtf8("参照..."));
 
     gruResegmentationGroupBox->setTitle(
         QString::fromUtf8("ビームサーチ・文節再分割 (Resegmentation)"));
@@ -1022,6 +1092,14 @@ void ConfigDialog::SetupMogruUi() {
         QString::fromUtf8("学習モデル保存間隔（確定回数）:"));
     resetGruUserModelButton->setText(QString::fromUtf8(
         "個人学習したGRUモデルをリセット (grumodel_user.bin を削除)"));
+    enableZenzaiPersonalizationCheckBox->setText(QString::fromUtf8(
+        "Zenzai Personal N-gram ロジットバイアス個人学習を有効にする"));
+    zenzaiPersonalizationScaleLabel->setText(QString::fromUtf8(
+        "Zenzai 個人学習バイアス強度 (zenzai_personalization_scale):"));
+    zenzaiInstantBoostLabel->setText(QString::fromUtf8(
+        "Zenzai インスタント速習ブースト (zenzai_instant_boost):"));
+    resetZenzaiNgramButton->setText(QString::fromUtf8(
+        "Zenzai Personal N-gram をリセット (zenzai_user_ngram.bin を削除)"));
 
     gruConfigFileGroupBox->setTitle(
         QString::fromUtf8("設定ファイル同期 (gru_config.ini)"));
@@ -1036,6 +1114,8 @@ void ConfigDialog::SetupMogruUi() {
         QString::fromUtf8("スペースキー変換 正確率 (Top-1):"));
     overallStatsTitleLabel->setText(
         QString::fromUtf8("総確定数 / 総文字数:"));
+    neuralRoutingStatsTitleLabel->setText(
+        QString::fromUtf8("推論エンジン稼働実績 (Zenzai / GRU):"));
     enableConversionHistoryLogCheckBox->setText(
         QString::fromUtf8("確定ごとの詳細履歴ログ (TSV) を保存する"));
     refreshConversionStatsButton->setText(
@@ -1043,6 +1123,24 @@ void ConfigDialog::SetupMogruUi() {
     resetConversionStatsButton->setText(
         QString::fromUtf8("統計をリセット"));
   } else {
+    neuralEngineModeComboBox->addItem(
+        QString::fromUtf8("Adaptive Auto (auto: GRU+Zenzai Live / Zenzai Conversion)"),
+        QString::fromUtf8("auto"));
+    neuralEngineModeComboBox->addItem(
+        QString::fromUtf8("Always Zenzai (zenzai)"),
+        QString::fromUtf8("zenzai"));
+    neuralEngineModeComboBox->addItem(
+        QString::fromUtf8("GRU Only (gru)"),
+        QString::fromUtf8("gru"));
+    zenzaiPromptVersionComboBox->addItem(
+        QString::fromUtf8("v3 (Left/Right Context + Profile, zenz-v3.2)"),
+        QString::fromUtf8("v3"));
+    zenzaiPromptVersionComboBox->addItem(
+        QString::fromUtf8("v2 (Left Context, zenz-v2)"),
+        QString::fromUtf8("v2"));
+    zenzaiPromptVersionComboBox->addItem(
+        QString::fromUtf8("v1 (Reading Only, zenz-v1)"),
+        QString::fromUtf8("v1"));
     gruOnlineLearningModeComboBox->addItem(
         QString::fromUtf8("Output layer only (output_only - fast, recommended)"),
         QString::fromUtf8("output_only"));
@@ -1057,6 +1155,37 @@ void ConfigDialog::SetupMogruUi() {
       config::GruConfigManager::GetDefaultDataFilePath("chardata.bin").c_str()));
   gruUserModelPathLineEdit->setPlaceholderText(QString::fromUtf8(
       config::GruConfigManager::ResolveUserModelFilePath("").c_str()));
+  const std::string default_zenzai =
+      config::GruConfigManager::ResolveZenzaiModelFilePath("");
+  zenzaiModelPathLineEdit->setPlaceholderText(QString::fromUtf8(
+      (!default_zenzai.empty()
+           ? default_zenzai
+           : config::GruConfigManager::GetDefaultDataFilePath(
+                 "zenz-v3.2-small-Q5_K_M.gguf"))
+          .c_str()));
+  zenzaiUserNgramPathLineEdit->setPlaceholderText(QString::fromUtf8(
+      config::GruConfigManager::ResolveProfileZenzaiNgramFilePath("default", "")
+          .c_str()));
+
+  auto update_zenzai_enabled_state = [this](bool checked) {
+    neuralEngineModeComboBox->setEnabled(checked);
+    zenzaiPromptVersionComboBox->setEnabled(checked);
+    zenzaiLiveLatencyBudgetSpinBox->setEnabled(checked);
+    zenzaiLiveEscalationMinCharsSpinBox->setEnabled(checked);
+    zenzaiThreadsSpinBox->setEnabled(checked);
+    zenzaiGpuLayersSpinBox->setEnabled(checked);
+    zenzaiProfileLineEdit->setEnabled(checked);
+    zenzaiTopicLineEdit->setEnabled(checked);
+    zenzaiStyleLineEdit->setEnabled(checked);
+    zenzaiPreferenceLineEdit->setEnabled(checked);
+  };
+  QObject::connect(enableZenzaiRewriterCheckBox, &QCheckBox::toggled,
+                   update_zenzai_enabled_state);
+  QObject::connect(enableZenzaiPersonalizationCheckBox, &QCheckBox::toggled,
+                   [this](bool checked) {
+                     zenzaiPersonalizationScaleSpinBox->setEnabled(checked);
+                     zenzaiInstantBoostSpinBox->setEnabled(checked);
+                   });
 
   QObject::connect(gruProfileComboBox,
                    QOverload<int>::of(&QComboBox::currentIndexChanged),
@@ -1293,6 +1422,16 @@ void ConfigDialog::SaveWidgetsToProfile(GruPenaltyConfig* p) const {
   p->instant_learning_rate = instantLearningRateSpinBox->value();
   p->instant_max_weight_delta = instantMaxWeightDeltaSpinBox->value();
 
+  p->zenzai_profile = zenzaiProfileLineEdit->text().trimmed().toStdString();
+  p->zenzai_topic = zenzaiTopicLineEdit->text().trimmed().toStdString();
+  p->zenzai_style = zenzaiStyleLineEdit->text().trimmed().toStdString();
+  p->zenzai_preference =
+      zenzaiPreferenceLineEdit->text().trimmed().toStdString();
+  p->enable_zenzai_personalization =
+      enableZenzaiPersonalizationCheckBox->isChecked();
+  p->zenzai_personalization_scale = zenzaiPersonalizationScaleSpinBox->value();
+  p->zenzai_instant_boost = zenzaiInstantBoostSpinBox->value();
+
   p->user_english_words.clear();
   const std::string words_str =
       userEnglishWordsPlainTextEdit->toPlainText().toStdString();
@@ -1324,6 +1463,13 @@ void ConfigDialog::PopulateWidgetsFromProfile(const GruPenaltyConfig& p) {
   enableInstantModeCheckBox->blockSignals(true);
   instantLearningRateSpinBox->blockSignals(true);
   instantMaxWeightDeltaSpinBox->blockSignals(true);
+  zenzaiProfileLineEdit->blockSignals(true);
+  zenzaiTopicLineEdit->blockSignals(true);
+  zenzaiStyleLineEdit->blockSignals(true);
+  zenzaiPreferenceLineEdit->blockSignals(true);
+  enableZenzaiPersonalizationCheckBox->blockSignals(true);
+  zenzaiPersonalizationScaleSpinBox->blockSignals(true);
+  zenzaiInstantBoostSpinBox->blockSignals(true);
 
   gruScoreWeightSpinBox->setValue(p.gru_score_weight);
   enableAutoAlphaCheckBox->setChecked(p.enable_auto_alpha);
@@ -1371,6 +1517,25 @@ void ConfigDialog::PopulateWidgetsFromProfile(const GruPenaltyConfig& p) {
                             prof_to_resolve, custom_user_model)
                             .c_str()));
 
+  zenzaiProfileLineEdit->setText(QString::fromUtf8(p.zenzai_profile.c_str()));
+  zenzaiTopicLineEdit->setText(QString::fromUtf8(p.zenzai_topic.c_str()));
+  zenzaiStyleLineEdit->setText(QString::fromUtf8(p.zenzai_style.c_str()));
+  zenzaiPreferenceLineEdit->setText(
+      QString::fromUtf8(p.zenzai_preference.c_str()));
+  enableZenzaiPersonalizationCheckBox->setChecked(
+      p.enable_zenzai_personalization);
+  zenzaiPersonalizationScaleSpinBox->setValue(p.zenzai_personalization_scale);
+  zenzaiInstantBoostSpinBox->setValue(p.zenzai_instant_boost);
+  zenzaiPersonalizationScaleSpinBox->setEnabled(p.enable_zenzai_personalization);
+  zenzaiInstantBoostSpinBox->setEnabled(p.enable_zenzai_personalization);
+
+  const std::string custom_ngram =
+      zenzaiUserNgramPathLineEdit->text().trimmed().toStdString();
+  zenzaiUserNgramPathLineEdit->setPlaceholderText(QString::fromUtf8(
+      config::GruConfigManager::ResolveProfileZenzaiNgramFilePath(
+          prof_to_resolve, custom_ngram)
+          .c_str()));
+
   gruScoreWeightSpinBox->blockSignals(false);
   enableAutoAlphaCheckBox->blockSignals(false);
   RefreshAutoAlphaStatusUi();
@@ -1391,6 +1556,13 @@ void ConfigDialog::PopulateWidgetsFromProfile(const GruPenaltyConfig& p) {
   enableInstantModeCheckBox->blockSignals(false);
   instantLearningRateSpinBox->blockSignals(false);
   instantMaxWeightDeltaSpinBox->blockSignals(false);
+  zenzaiProfileLineEdit->blockSignals(false);
+  zenzaiTopicLineEdit->blockSignals(false);
+  zenzaiStyleLineEdit->blockSignals(false);
+  zenzaiPreferenceLineEdit->blockSignals(false);
+  enableZenzaiPersonalizationCheckBox->blockSignals(false);
+  zenzaiPersonalizationScaleSpinBox->blockSignals(false);
+  zenzaiInstantBoostSpinBox->blockSignals(false);
 }
 
 void ConfigDialog::LoadGruConfigToUi(const GruPenaltyConfig& gru_config) {
@@ -1460,6 +1632,36 @@ void ConfigDialog::LoadGruConfigToUi(const GruPenaltyConfig& gru_config) {
   gruProfileComboBox->blockSignals(false);
 
   // Global settings
+  enableZenzaiRewriterCheckBox->setChecked(gru_config.enable_zenzai_rewriter);
+  {
+    const int mode_idx = neuralEngineModeComboBox->findData(
+        QString::fromUtf8(gru_config.neural_engine_mode.c_str()));
+    neuralEngineModeComboBox->setCurrentIndex(mode_idx >= 0 ? mode_idx : 0);
+  }
+  {
+    const int ver_idx = zenzaiPromptVersionComboBox->findData(
+        QString::fromUtf8(gru_config.zenzai_prompt_version.c_str()));
+    zenzaiPromptVersionComboBox->setCurrentIndex(ver_idx >= 0 ? ver_idx : 0);
+  }
+  zenzaiLiveLatencyBudgetSpinBox->setValue(
+      gru_config.zenzai_live_latency_budget_ms);
+  zenzaiLiveEscalationMinCharsSpinBox->setValue(
+      gru_config.zenzai_live_escalation_min_chars);
+  zenzaiThreadsSpinBox->setValue(gru_config.zenzai_threads);
+  zenzaiGpuLayersSpinBox->setValue(gru_config.zenzai_gpu_layers);
+
+  const bool zenz_en = gru_config.enable_zenzai_rewriter;
+  neuralEngineModeComboBox->setEnabled(zenz_en);
+  zenzaiPromptVersionComboBox->setEnabled(zenz_en);
+  zenzaiLiveLatencyBudgetSpinBox->setEnabled(zenz_en);
+  zenzaiLiveEscalationMinCharsSpinBox->setEnabled(zenz_en);
+  zenzaiThreadsSpinBox->setEnabled(zenz_en);
+  zenzaiGpuLayersSpinBox->setEnabled(zenz_en);
+  zenzaiProfileLineEdit->setEnabled(zenz_en);
+  zenzaiTopicLineEdit->setEnabled(zenz_en);
+  zenzaiStyleLineEdit->setEnabled(zenz_en);
+  zenzaiPreferenceLineEdit->setEnabled(zenz_en);
+
   enableGruRewriterCheckBox->setChecked(gru_config.enable_gru_rewriter);
   enableLiveConversionCheckBox->setChecked(gru_config.enable_live_conversion);
   showGruScoreCheckBox->setChecked(gru_config.show_gru_score);
@@ -1484,6 +1686,10 @@ void ConfigDialog::LoadGruConfigToUi(const GruPenaltyConfig& gru_config) {
       QString::fromUtf8(gru_config.gru_chardata_path.c_str()));
   gruUserModelPathLineEdit->setText(
       QString::fromUtf8(gru_config.gru_user_model_path.c_str()));
+  zenzaiModelPathLineEdit->setText(
+      QString::fromUtf8(gru_config.zenzai_model_path.c_str()));
+  zenzaiUserNgramPathLineEdit->setText(
+      QString::fromUtf8(gru_config.zenzai_user_ngram_path.c_str()));
 
   enableLiveConversionEnglishFallbackCheckBox->setChecked(
       gru_config.enable_live_conversion_english_fallback);
@@ -1512,6 +1718,23 @@ void ConfigDialog::LoadGruConfigToUi(const GruPenaltyConfig& gru_config) {
 GruPenaltyConfig ConfigDialog::CollectGruConfigFromUi() const {
   GruPenaltyConfig cfg = cached_gru_config_;
 
+  cfg.enable_zenzai_rewriter = enableZenzaiRewriterCheckBox->isChecked();
+  cfg.neural_engine_mode =
+      neuralEngineModeComboBox->currentData().toString().toStdString();
+  if (cfg.neural_engine_mode.empty()) {
+    cfg.neural_engine_mode = "auto";
+  }
+  cfg.zenzai_prompt_version =
+      zenzaiPromptVersionComboBox->currentData().toString().toStdString();
+  if (cfg.zenzai_prompt_version.empty()) {
+    cfg.zenzai_prompt_version = "v3";
+  }
+  cfg.zenzai_live_latency_budget_ms = zenzaiLiveLatencyBudgetSpinBox->value();
+  cfg.zenzai_live_escalation_min_chars =
+      zenzaiLiveEscalationMinCharsSpinBox->value();
+  cfg.zenzai_threads = zenzaiThreadsSpinBox->value();
+  cfg.zenzai_gpu_layers = zenzaiGpuLayersSpinBox->value();
+
   cfg.enable_gru_rewriter = enableGruRewriterCheckBox->isChecked();
   cfg.enable_live_conversion = enableLiveConversionCheckBox->isChecked();
   cfg.show_gru_score = showGruScoreCheckBox->isChecked();
@@ -1536,6 +1759,10 @@ GruPenaltyConfig ConfigDialog::CollectGruConfigFromUi() const {
       gruChardataPathLineEdit->text().trimmed().toStdString();
   cfg.gru_user_model_path =
       gruUserModelPathLineEdit->text().trimmed().toStdString();
+  cfg.zenzai_model_path =
+      zenzaiModelPathLineEdit->text().trimmed().toStdString();
+  cfg.zenzai_user_ngram_path =
+      zenzaiUserNgramPathLineEdit->text().trimmed().toStdString();
 
   cfg.enable_live_conversion_english_fallback =
       enableLiveConversionEnglishFallbackCheckBox->isChecked();
@@ -1591,6 +1818,13 @@ GruPenaltyConfig ConfigDialog::CollectGruConfigFromUi() const {
     cfg.enable_instant_mode = def.enable_instant_mode;
     cfg.instant_learning_rate = def.instant_learning_rate;
     cfg.instant_max_weight_delta = def.instant_max_weight_delta;
+    cfg.zenzai_profile = def.zenzai_profile;
+    cfg.zenzai_topic = def.zenzai_topic;
+    cfg.zenzai_style = def.zenzai_style;
+    cfg.zenzai_preference = def.zenzai_preference;
+    cfg.enable_zenzai_personalization = def.enable_zenzai_personalization;
+    cfg.zenzai_personalization_scale = def.zenzai_personalization_scale;
+    cfg.zenzai_instant_boost = def.zenzai_instant_boost;
   }
 
   // Update cfg.profiles with non-default profiles and record deleted profiles
@@ -1598,7 +1832,18 @@ GruPenaltyConfig ConfigDialog::CollectGruConfigFromUi() const {
   cfg.deleted_profiles = working_deleted_profiles_;
   for (const auto& kv : wp) {
     if (kv.first == "default") continue;
-    cfg.profiles[kv.first] = kv.second;
+    GruPenaltyConfig prof_copy = kv.second;
+    prof_copy.enable_zenzai_rewriter = cfg.enable_zenzai_rewriter;
+    prof_copy.neural_engine_mode = cfg.neural_engine_mode;
+    prof_copy.zenzai_model_path = cfg.zenzai_model_path;
+    prof_copy.zenzai_prompt_version = cfg.zenzai_prompt_version;
+    prof_copy.zenzai_threads = cfg.zenzai_threads;
+    prof_copy.zenzai_gpu_layers = cfg.zenzai_gpu_layers;
+    prof_copy.zenzai_live_latency_budget_ms = cfg.zenzai_live_latency_budget_ms;
+    prof_copy.zenzai_live_escalation_min_chars =
+        cfg.zenzai_live_escalation_min_chars;
+    prof_copy.zenzai_user_ngram_path = cfg.zenzai_user_ngram_path;
+    cfg.profiles[kv.first] = std::move(prof_copy);
   }
 
   return cfg;
@@ -1752,6 +1997,73 @@ void ConfigDialog::ResetGruUserModel() {
   QMessageBox::information(this, windowTitle(), done_msg);
 }
 
+void ConfigDialog::BrowseZenzaiModelPath() {
+  const QString initial =
+      zenzaiModelPathLineEdit->text().isEmpty()
+          ? zenzaiModelPathLineEdit->placeholderText()
+          : zenzaiModelPathLineEdit->text();
+  const QString selected = QFileDialog::getOpenFileName(
+      this, tr("Select Zenzai GGUF Model File (*.gguf)"), initial,
+      tr("GGUF Models (*.gguf);;All Files (*)"));
+  if (!selected.isEmpty()) {
+    zenzaiModelPathLineEdit->setText(selected);
+    EnableApplyButton();
+  }
+}
+
+void ConfigDialog::BrowseZenzaiUserNgramPath() {
+  const QString initial =
+      zenzaiUserNgramPathLineEdit->text().isEmpty()
+          ? zenzaiUserNgramPathLineEdit->placeholderText()
+          : zenzaiUserNgramPathLineEdit->text();
+  const QString selected = QFileDialog::getSaveFileName(
+      this, tr("Select Zenzai User N-gram File (zenzai_user_ngram.bin)"),
+      initial, tr("Binary Data (*.bin);;All Files (*)"), nullptr,
+      QFileDialog::DontConfirmOverwrite);
+  if (!selected.isEmpty()) {
+    zenzaiUserNgramPathLineEdit->setText(selected);
+    EnableApplyButton();
+  }
+}
+
+void ConfigDialog::ResetZenzaiUserNgram() {
+  const int prof_idx = gruProfileComboBox->currentIndex();
+  const std::string active_prof =
+      (prof_idx >= 0)
+          ? gruProfileComboBox->itemData(prof_idx).toString().toStdString()
+          : "default";
+  const bool is_ja = (QLocale::system().language() == QLocale::Japanese);
+  const QString prompt =
+      is_ja ? QString::fromUtf8(
+                  "選択中プロファイル「%1」の Zenzai Personal N-gram 学習データを"
+                  "削除しますか？")
+                  .arg(QString::fromUtf8(active_prof.c_str()))
+            : tr("Do you want to delete the Zenzai Personal N-gram data for "
+                 "profile '%1'?")
+                  .arg(QString::fromUtf8(active_prof.c_str()));
+  if (QMessageBox::Ok !=
+      QMessageBox::question(this, windowTitle(), prompt,
+                            QMessageBox::Ok | QMessageBox::Cancel,
+                            QMessageBox::Cancel)) {
+    return;
+  }
+
+  const std::string custom_path =
+      zenzaiUserNgramPathLineEdit->text().trimmed().toStdString();
+  const std::string path =
+      config::GruConfigManager::ResolveProfileZenzaiNgramFilePath(active_prof,
+                                                                  custom_path);
+  if (!path.empty()) {
+    FileUtil::UnlinkIfExists(path).IgnoreError();
+  }
+  const QString done_msg =
+      is_ja ? QString::fromUtf8("Zenzai Personal N-gram をリセットしました:\n%1")
+                  .arg(QString::fromUtf8(path.c_str()))
+            : tr("Zenzai Personal N-gram has been reset:\n%1")
+                  .arg(QString::fromUtf8(path.c_str()));
+  QMessageBox::information(this, windowTitle(), done_msg);
+}
+
 void ConfigDialog::LaunchAdministrationDialog() {
 #ifdef _WIN32
   client_->LaunchTool("administration_dialog", "");
@@ -1845,6 +2157,39 @@ void ConfigDialog::RefreshConversionStatsUi() {
     }
   }
   overallStatsValueLabel->setText(overall_str);
+
+  // Neural routing stats (Zenzai / GRU)
+  const uint64_t neural_total =
+      stats.neural.zenzai_count + stats.neural.gru_count;
+  QString neural_str;
+  if (neural_total == 0) {
+    neural_str =
+        is_ja
+            ? QString::fromUtf8("Zenzai: 0回 / GRU: 0回 (投機成功: 0回, タイムアウト: 0回)")
+            : QString::fromUtf8("Zenzai: 0 / GRU: 0 (Speculative Hits: 0, Timeouts: 0)");
+  } else {
+    const double zenzai_rate = stats.neural.ZenzaiUsageRate() * 100.0;
+    const double spec_rate = stats.neural.SpeculativeHitRate() * 100.0;
+    neural_str =
+        is_ja
+            ? QString::fromUtf8(
+                  "Zenzai: %1回 (%2 %) / GRU: %3回 (投機成功: %4回 [%5 %], タイムアウト: %6回)")
+                  .arg(stats.neural.zenzai_count)
+                  .arg(zenzai_rate, 0, 'f', 1)
+                  .arg(stats.neural.gru_count)
+                  .arg(stats.neural.speculative_hit_count)
+                  .arg(spec_rate, 0, 'f', 1)
+                  .arg(stats.neural.timeout_count)
+            : QString::fromUtf8(
+                  "Zenzai: %1 (%2 %) / GRU: %3 (Spec Hits: %4 [%5 %], Timeouts: %6)")
+                  .arg(stats.neural.zenzai_count)
+                  .arg(zenzai_rate, 0, 'f', 1)
+                  .arg(stats.neural.gru_count)
+                  .arg(stats.neural.speculative_hit_count)
+                  .arg(spec_rate, 0, 'f', 1)
+                  .arg(stats.neural.timeout_count);
+  }
+  neuralRoutingStatsValueLabel->setText(neural_str);
 }
 
 void ConfigDialog::ResetConversionStats() {

@@ -32,7 +32,7 @@
 namespace fcitx {
 class MozcEngineFactory : public AddonFactory {
  public:
-  explicit MozcEngineFactory(std::string addonName = "mogru")
+  explicit MozcEngineFactory(std::string addonName = "mozenz")
       : addonName_(std::move(addonName)) {}
 
   AddonInstance* create(AddonManager* manager) override {
@@ -75,12 +75,16 @@ class MozcEngineFactory : public AddonFactory {
   std::string addonName_;
 };
 
+static MozcEngineFactory mozenzFactory("mozenz");
 static MozcEngineFactory mogruFactory("mogru");
 static MozcEngineFactory mozcGruFactory("mozc-gru");
 
 }  // namespace fcitx
 
 extern "C" {
+FCITX_ADDON_EXPORT ::fcitx::AddonFactory* fcitx_addon_factory_instance_mozenz() {
+  return &fcitx::mozenzFactory;
+}
 FCITX_ADDON_EXPORT ::fcitx::AddonFactory* fcitx_addon_factory_instance_mogru() {
   return &fcitx::mogruFactory;
 }
@@ -88,6 +92,6 @@ FCITX_ADDON_EXPORT ::fcitx::AddonFactory* fcitx_addon_factory_instance_mozc_gru(
   return &fcitx::mozcGruFactory;
 }
 FCITX_ADDON_EXPORT ::fcitx::AddonFactory* fcitx_addon_factory_instance() {
-  return &fcitx::mogruFactory;
+  return &fcitx::mozenzFactory;
 }
 }

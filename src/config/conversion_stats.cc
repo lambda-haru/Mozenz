@@ -93,20 +93,20 @@ std::string GetPrimaryUserProfileDirectory() {
 #ifdef __linux__
   if (const char* xdg_config = std::getenv("XDG_CONFIG_HOME")) {
     if (xdg_config[0] != '\0') {
-      add_unique(FileUtil::JoinPath(xdg_config, "mogru"));
+      add_unique(FileUtil::JoinPath(xdg_config, "mozenz"));
     }
   }
   if (const char* home = std::getenv("HOME")) {
-    add_unique(FileUtil::JoinPath(home, ".config/mogru"));
+    add_unique(FileUtil::JoinPath(home, ".config/mozenz"));
   }
 #elif defined(__APPLE__)
   if (const char* home = std::getenv("HOME")) {
-    add_unique(FileUtil::JoinPath(home, "Library/Application Support/MoGRU"));
-    add_unique(FileUtil::JoinPath(home, ".config/mogru"));
+    add_unique(FileUtil::JoinPath(home, "Library/Application Support/Mozenz"));
+    add_unique(FileUtil::JoinPath(home, ".config/mozenz"));
   }
 #else
   if (const char* userprofile = std::getenv("USERPROFILE")) {
-    add_unique(FileUtil::JoinPath(userprofile, "AppData/LocalLow/MoGRU"));
+    add_unique(FileUtil::JoinPath(userprofile, "AppData/LocalLow/Mozenz"));
   }
 #endif
 
