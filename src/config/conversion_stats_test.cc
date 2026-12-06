@@ -90,6 +90,17 @@ TEST_F(ConversionStatsTest, AccuracyCalculations) {
   // overall = (live.commit_count + space.top1_commit_count) / TotalCommits
   // = (8 + 7) / 18 = 15 / 18 = 0.8333333333333334
   EXPECT_NEAR(stats.OverallAccuracyRate(), 15.0 / 18.0, 1e-6);
+
+  NeuralRoutingStats routing;
+  EXPECT_DOUBLE_EQ(routing.ZenzaiUsageRate(), 0.0);
+  EXPECT_DOUBLE_EQ(routing.SpeculativeHitRate(), 0.0);
+
+  routing.zenzai_used_count = 3;
+  routing.gru_used_count = 1;
+  routing.zenzai_speculative_hit_count = 2;
+  routing.zenzai_timeout_count = 1;
+  EXPECT_DOUBLE_EQ(routing.ZenzaiUsageRate(), 0.75);
+  EXPECT_NEAR(routing.SpeculativeHitRate(), 2.0 / 3.0, 1e-6);
 }
 
 TEST_F(ConversionStatsTest, JsonRoundTrip) {

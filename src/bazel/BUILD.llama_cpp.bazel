@@ -202,8 +202,8 @@ cc_library(
         "ggml/include/ggml.h",
         "ggml/include/ggml-alloc.h",
         "ggml/include/ggml-backend.h",
-        "ggml/include/ggml-cpu.h",
         "ggml/include/ggml-cpp.h",
+        "ggml/include/ggml-cpu.h",
         "ggml/include/ggml-opt.h",
         "ggml/include/gguf.h",
     ] + select({
@@ -352,7 +352,6 @@ genrule(
         "ggml/src/ggml-metal/kernels/fa_vec_common.metal",
     ] + ["ggml/src/ggml-metal/kernels/%s.metal" % k for k in _METAL_KINDS],
     outs = ["ggml-metal-embed-all.s"],
-    target_compatible_with = ["@platforms//os:macos"],
     cmd = """python3 - <<'PY'
 import os, re
 
@@ -421,6 +420,7 @@ with open(outs_path, "w", encoding="utf-8") as out_s:
         out_s.write(f"_ggml_metallib_{kind_sym}_end:\\n")
 PY
 """ % repr(_METAL_KINDS),
+    target_compatible_with = ["@platforms//os:macos"],
 )
 
 objc_library(
@@ -430,10 +430,8 @@ objc_library(
         "ggml/src/ggml-metal/ggml-metal-common.cpp",
         "ggml/src/ggml-metal/ggml-metal-common.h",
         "ggml/src/ggml-metal/ggml-metal-context.h",
-        "ggml/src/ggml-metal/ggml-metal-context.m",
         "ggml/src/ggml-metal/ggml-metal-device.cpp",
         "ggml/src/ggml-metal/ggml-metal-device.h",
-        "ggml/src/ggml-metal/ggml-metal-device.m",
         "ggml/src/ggml-metal/ggml-metal-fusion.cpp",
         "ggml/src/ggml-metal/ggml-metal-fusion.h",
         "ggml/src/ggml-metal/ggml-metal-impl.h",
@@ -453,6 +451,10 @@ objc_library(
         "ggml/include",
         "ggml/src",
         "ggml/src/ggml-metal",
+    ],
+    non_arc_srcs = [
+        "ggml/src/ggml-metal/ggml-metal-context.m",
+        "ggml/src/ggml-metal/ggml-metal-device.m",
     ],
     sdk_frameworks = [
         "Accelerate",
@@ -536,7 +538,10 @@ cc_library(
         "src/unicode-data.cpp",
         "src/unicode-data.h",
         ":gen_llama_version_h",
-    ] + glob(["src/models/*.cpp", "src/models/*.h"]),
+    ] + glob([
+        "src/models/*.cpp",
+        "src/models/*.h",
+    ]),
     hdrs = [
         "include/llama.h",
         "include/llama-cpp.h",

@@ -76,6 +76,19 @@ struct NeuralRoutingStats {
   uint64_t gru_used_count = 0;
   uint64_t zenzai_speculative_hit_count = 0;
   uint64_t zenzai_timeout_count = 0;
+
+  double ZenzaiUsageRate() const {
+    const uint64_t total = zenzai_used_count + gru_used_count;
+    return (total == 0) ? 0.0
+                        : static_cast<double>(zenzai_used_count) / total;
+  }
+
+  double SpeculativeHitRate() const {
+    return (zenzai_used_count == 0)
+               ? 0.0
+               : static_cast<double>(zenzai_speculative_hit_count) /
+                     zenzai_used_count;
+  }
 };
 
 struct ConversionStats {

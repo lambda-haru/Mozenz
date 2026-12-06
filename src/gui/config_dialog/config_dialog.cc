@@ -2160,7 +2160,7 @@ void ConfigDialog::RefreshConversionStatsUi() {
 
   // Neural routing stats (Zenzai / GRU)
   const uint64_t neural_total =
-      stats.neural.zenzai_count + stats.neural.gru_count;
+      stats.routing.zenzai_used_count + stats.routing.gru_used_count;
   QString neural_str;
   if (neural_total == 0) {
     neural_str =
@@ -2168,26 +2168,26 @@ void ConfigDialog::RefreshConversionStatsUi() {
             ? QString::fromUtf8("Zenzai: 0回 / GRU: 0回 (投機成功: 0回, タイムアウト: 0回)")
             : QString::fromUtf8("Zenzai: 0 / GRU: 0 (Speculative Hits: 0, Timeouts: 0)");
   } else {
-    const double zenzai_rate = stats.neural.ZenzaiUsageRate() * 100.0;
-    const double spec_rate = stats.neural.SpeculativeHitRate() * 100.0;
+    const double zenzai_rate = stats.routing.ZenzaiUsageRate() * 100.0;
+    const double spec_rate = stats.routing.SpeculativeHitRate() * 100.0;
     neural_str =
         is_ja
             ? QString::fromUtf8(
                   "Zenzai: %1回 (%2 %) / GRU: %3回 (投機成功: %4回 [%5 %], タイムアウト: %6回)")
-                  .arg(stats.neural.zenzai_count)
+                  .arg(stats.routing.zenzai_used_count)
                   .arg(zenzai_rate, 0, 'f', 1)
-                  .arg(stats.neural.gru_count)
-                  .arg(stats.neural.speculative_hit_count)
+                  .arg(stats.routing.gru_used_count)
+                  .arg(stats.routing.zenzai_speculative_hit_count)
                   .arg(spec_rate, 0, 'f', 1)
-                  .arg(stats.neural.timeout_count)
+                  .arg(stats.routing.zenzai_timeout_count)
             : QString::fromUtf8(
                   "Zenzai: %1 (%2 %) / GRU: %3 (Spec Hits: %4 [%5 %], Timeouts: %6)")
-                  .arg(stats.neural.zenzai_count)
+                  .arg(stats.routing.zenzai_used_count)
                   .arg(zenzai_rate, 0, 'f', 1)
-                  .arg(stats.neural.gru_count)
-                  .arg(stats.neural.speculative_hit_count)
+                  .arg(stats.routing.gru_used_count)
+                  .arg(stats.routing.zenzai_speculative_hit_count)
                   .arg(spec_rate, 0, 'f', 1)
-                  .arg(stats.neural.timeout_count);
+                  .arg(stats.routing.zenzai_timeout_count);
   }
   neuralRoutingStatsValueLabel->setText(neural_str);
 }
