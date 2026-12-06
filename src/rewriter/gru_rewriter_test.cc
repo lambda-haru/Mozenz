@@ -1406,8 +1406,8 @@ TEST_F(GruRewriterTest, HotReloadGuiSettingsFromConfigIni) {
 TEST_F(GruRewriterTest, ResolveDataFilePathSearchesSystemModelDirForRelativeName) {
   std::error_code ec;
   const std::string base_tmp = FileUtil::JoinPath(
-      std::filesystem::temp_directory_path().string(), "mogru_path_test");
-  const std::string models_dir = FileUtil::JoinPath(base_tmp, "mogru/models");
+      std::filesystem::temp_directory_path().string(), "mozenz_path_test");
+  const std::string models_dir = FileUtil::JoinPath(base_tmp, "mozenz/models");
   std::filesystem::create_directories(models_dir, ec);
   const std::string custom_model =
       FileUtil::JoinPath(models_dir, "custom_test_model.bin");

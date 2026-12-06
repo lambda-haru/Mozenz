@@ -21,10 +21,10 @@ if [ $# -ge 1 ]; then
   PACKAGE_ARG="$1"
 else
   # Auto-detection when run without arguments inside extracted package or alongside zip
-  if [ -f "$SCRIPT_DIR/fcitx5-mozenz.so" ] || [ -f "$SCRIPT_DIR/fcitx5-mogru.so" ]; then
+  if [ -f "$SCRIPT_DIR/fcitx5-mozenz.so" ]; then
     PACKAGE_ARG="$SCRIPT_DIR"
     echo "[+] Auto-detected extracted package at: $SCRIPT_DIR"
-  elif [ -f "./fcitx5-mozenz.so" ] || [ -f "./fcitx5-mogru.so" ]; then
+  elif [ -f "./fcitx5-mozenz.so" ]; then
     PACKAGE_ARG="."
     echo "[+] Auto-detected extracted package in current directory."
   elif [ -f "$SCRIPT_DIR/Mozenz-linux.zip" ]; then
@@ -58,10 +58,10 @@ if [ -f "$PACKAGE_ARG" ]; then
     echo "[+] Extracting package archive: $ABS_FILE"
     unzip -q "$ABS_FILE" -d "$TEMP_EXTRACT_DIR"
     # Find root of package (may be inside a subfolder like Mozenz-linux)
-    if [ -f "$TEMP_EXTRACT_DIR/fcitx5-mozenz.so" ] || [ -f "$TEMP_EXTRACT_DIR/fcitx5-mogru.so" ]; then
+    if [ -f "$TEMP_EXTRACT_DIR/fcitx5-mozenz.so" ]; then
       PACKAGE_DIR="$TEMP_EXTRACT_DIR"
     else
-      SUBDIR="$(find "$TEMP_EXTRACT_DIR" -maxdepth 2 \( -name "fcitx5-mozenz.so" -o -name "fcitx5-mogru.so" \) -printf '%h\n' | head -n 1)"
+      SUBDIR="$(find "$TEMP_EXTRACT_DIR" -maxdepth 2 -name "fcitx5-mozenz.so" -printf '%h\n' | head -n 1)"
       if [ -n "$SUBDIR" ]; then
         PACKAGE_DIR="$SUBDIR"
       else
@@ -82,9 +82,6 @@ fi
 # Locate core components
 SOURCE_SO="$(find "$PACKAGE_DIR" -name "fcitx5-mozenz.so" -type f -print -quit 2>/dev/null || true)"
 if [ -z "$SOURCE_SO" ]; then
-  SOURCE_SO="$(find "$PACKAGE_DIR" -name "fcitx5-mogru.so" -type f -print -quit 2>/dev/null || true)"
-fi
-if [ -z "$SOURCE_SO" ]; then
   SOURCE_SO="$(find "$PACKAGE_DIR" -name "*.so" -type f -print -quit 2>/dev/null || true)"
 fi
 
@@ -94,9 +91,6 @@ if [ -z "$SOURCE_SO" ] || [ ! -f "$SOURCE_SO" ]; then
 fi
 
 SOURCE_TOOL="$(find "$PACKAGE_DIR" -name "mozenz_tool" -type f -print -quit 2>/dev/null || true)"
-if [ -z "$SOURCE_TOOL" ]; then
-  SOURCE_TOOL="$(find "$PACKAGE_DIR" -name "mogru_tool" -type f -print -quit 2>/dev/null || true)"
-fi
 if [ -z "$SOURCE_TOOL" ]; then
   SOURCE_TOOL="$(find "$PACKAGE_DIR" -name "mozc_tool" -type f -print -quit 2>/dev/null || true)"
 fi
@@ -148,9 +142,9 @@ mkdir -p "$HOME/.local/share/metainfo"
 mkdir -p "$HOME/.local/share/applications"
 mkdir -p "$HOME/.config/mozenz"
 
-# 2. Install shared library
-rm -f "$HOME/.local/lib/fcitx5/fcitx5-mozenz.so" "$HOME/.local/lib/fcitx5/fcitx5-mogru.so"
-rm -f "$HOME/.local/lib64/fcitx5/fcitx5-mozenz.so" "$HOME/.local/lib64/fcitx5/fcitx5-mogru.so"
+# 2. Install shared library (leaves any existing fcitx5-mogru.so untouched for coexistence)
+rm -f "$HOME/.local/lib/fcitx5/fcitx5-mozenz.so"
+rm -f "$HOME/.local/lib64/fcitx5/fcitx5-mozenz.so"
 cp -f "$SOURCE_SO" "$HOME/.local/lib/fcitx5/fcitx5-mozenz.so"
 cp -f "$SOURCE_SO" "$HOME/.local/lib64/fcitx5/fcitx5-mozenz.so"
 chmod 755 "$HOME/.local/lib/fcitx5/fcitx5-mozenz.so" "$HOME/.local/lib64/fcitx5/fcitx5-mozenz.so"
@@ -168,8 +162,7 @@ fi
 # 4. Install Icons
 echo "=== Installing Mozenz Icons ==="
 
-# Clean up any previously overwritten Mozc icons in user directories.
-# This ensures standard Mozc uses system-installed icons and is not affected by MoGRU.
+# Remove only Mozenz's own overwritten Mozc icons in ~/.local/share/icons if present.
 cleanup_mozc_icons() {
   for mozc_icon in \
       "$HOME/.local/share/icons/hicolor/128x128/apps/fcitx_mozc.png" \
@@ -197,8 +190,6 @@ if [ -n "$ICONS_DIR" ] && [ -d "$ICONS_DIR" ]; then
   fi
   if [ -d "$ICONS_DIR/mozenz" ]; then
     cp -rf "$ICONS_DIR/mozenz/"* "$HOME/.local/share/icons/mozenz/" 2>/dev/null || true
-  elif [ -d "$ICONS_DIR/mogru" ]; then
-    cp -rf "$ICONS_DIR/mogru/"* "$HOME/.local/share/icons/mozenz/" 2>/dev/null || true
   fi
   # Re-run cleanup in case package archive contained any legacy mozc icon files
   cleanup_mozc_icons
@@ -236,8 +227,6 @@ if command -v gtk-update-icon-cache &>/dev/null; then
 fi
 
 # 5. Deploy AppStream metadata & Desktop Entries
-rm -f "$HOME/.local/share/metainfo/org.fcitx.Fcitx5.Addon.MoGRU.metainfo.xml"
-rm -f "$HOME/.local/share/applications/mogru-tool.desktop" "$HOME/.local/share/applications/mogru-dict.desktop"
 cat << 'EOF' > "$HOME/.local/share/metainfo/org.fcitx.Fcitx5.Addon.Mozenz.metainfo.xml"
 <?xml version="1.0" encoding="utf-8"?>
 <component type="addon">
@@ -252,7 +241,8 @@ cat << 'EOF' > "$HOME/.local/share/metainfo/org.fcitx.Fcitx5.Addon.Mozenz.metain
 </component>
 EOF
 
-cat << EOF > "$HOME/.local/share/applications/mozenz-tool.desktop"
+if [ -x "$HOME/.local/lib/mozenz/mozenz_tool" ]; then
+  cat << EOF > "$HOME/.local/share/applications/mozenz-tool.desktop"
 [Desktop Entry]
 Name=Mozenz Settings
 Name[ja]=Mozenz 設定
@@ -265,7 +255,7 @@ Type=Application
 Categories=Settings;Utility;
 EOF
 
-cat << EOF > "$HOME/.local/share/applications/mozenz-dict.desktop"
+  cat << EOF > "$HOME/.local/share/applications/mozenz-dict.desktop"
 [Desktop Entry]
 Name=Mozenz Dictionary Tool
 Name[ja]=Mozenz 辞書ツール
@@ -277,8 +267,12 @@ Terminal=false
 Type=Application
 Categories=Settings;Utility;
 EOF
+else
+  echo "[*] Note: mozenz_tool was not bundled/built; skipping GUI desktop entries."
+  echo "    Configure Mozenz via ~/.config/mozenz/mozenz_config.ini or inline commands."
+fi
 
-# 6. Deploy Addon and Input Method definitions
+# 6. Deploy Addon and Input Method definitions (independent from MoGRU / Mozc)
 cat << 'EOF' > "$HOME/.local/share/fcitx5/addon/mozenz.conf"
 [Addon]
 Name=Mozenz
@@ -297,26 +291,16 @@ cat << 'EOF' > "$HOME/.local/share/fcitx5/inputmethod/mozenz.conf"
 [InputMethod]
 Name=Mozenz
 Icon=fcitx_mozenz
-Label=あ(M)
+Label=あ(Z)
 LangCode=ja
 Addon=mozenz
 Configurable=True
 EOF
 
-# Clean up older addon/im confs to prevent duplicates in Fcitx5 (user data in ~/.config/mogru is preserved)
-rm -f "$HOME/.local/lib/fcitx5/fcitx5-mozc-gru.so"
-rm -f "$HOME/.local/lib64/fcitx5/fcitx5-mozc-gru.so"
-rm -f "$HOME/.local/share/fcitx5/addon/mozc-gru.conf" "$HOME/.local/share/fcitx5/addon/mogru.conf"
-rm -f "$HOME/.local/share/fcitx5/inputmethod/mozc-gru.conf" "$HOME/.local/share/fcitx5/inputmethod/mogru.conf"
-
-# 6.5. Deploy GNOME Shell Extension (Wayland active app tracker)
+# 6.5. Deploy GNOME Shell Extension (Wayland active app tracker; independent UUID)
 GNOME_EXT_UUID="mozenz-app-tracker@lambda-haru.github.io"
-LEGACY_GNOME_EXT_UUID="mogru-app-tracker@lambda-haru.github.io"
 if command -v gnome-shell &>/dev/null && [ -n "$GNOME_EXT_DIR" ]; then
   echo "=== Installing GNOME Shell Extension ==="
-  if command -v gnome-extensions &>/dev/null; then
-    gnome-extensions disable "$LEGACY_GNOME_EXT_UUID" >/dev/null 2>&1 || true
-  fi
   GNOME_EXT_TARGET="${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions/$GNOME_EXT_UUID"
   mkdir -p "$GNOME_EXT_TARGET"
   cp -f "$GNOME_EXT_DIR/metadata.json" "$GNOME_EXT_TARGET/"
@@ -343,61 +327,15 @@ if command -v gnome-shell &>/dev/null && [ -n "$GNOME_EXT_DIR" ]; then
   fi
 fi
 
-# 7. Non-destructive copy of legacy MoGRU / Mozc user data if ~/.config/mozenz does not yet exist
-# Note: Legacy ~/.config/mogru files are NEVER deleted; runtime MigrateLegacyFilesOnce() also preserves them.
+# 7. Prepare Mozenz model & configuration directories (completely independent from MoGRU / Mozc)
 TARGET_MODELS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/mozenz/models"
 TARGET_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/mozenz"
 mkdir -p "$TARGET_MODELS_DIR"
 mkdir -p "$TARGET_CONFIG_DIR"
 
-LEGACY_MOGRU_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/mogru"
-if [ -d "$LEGACY_MOGRU_DIR" ]; then
-  for fname in gru_config.ini conversion_stats.json conversion_history.tsv; do
-    if [ -f "$LEGACY_MOGRU_DIR/$fname" ] && [ ! -f "$TARGET_CONFIG_DIR/$fname" ]; then
-      echo "[+] Copying $fname from $LEGACY_MOGRU_DIR to $TARGET_CONFIG_DIR/ (legacy preserved) ..."
-      cp -p "$LEGACY_MOGRU_DIR/$fname" "$TARGET_CONFIG_DIR/$fname"
-    fi
-  done
-  for f in "$LEGACY_MOGRU_DIR"/grumodel_user*.bin "$LEGACY_MOGRU_DIR"/zenzai_user_ngram*.bin; do
-    if [ -f "$f" ]; then
-      bname="$(basename "$f")"
-      if [ ! -f "$TARGET_CONFIG_DIR/$bname" ]; then
-        echo "[+] Copying $bname from $LEGACY_MOGRU_DIR to $TARGET_CONFIG_DIR/ (legacy preserved) ..."
-        cp -p "$f" "$TARGET_CONFIG_DIR/$bname"
-      fi
-    fi
-  done
-fi
-
-if [ -d "$HOME/.config/mozc" ] || [ -d "$HOME/.mozc" ] || [ -d "$HOME/.mogru" ]; then
-  for legacy_dir in "$HOME/.config/mozc" "$HOME/.mozc" "$HOME/.mogru"; do
-    if [ -d "$legacy_dir" ]; then
-      if [ -f "$legacy_dir/gru_config.ini" ] && [ ! -f "$TARGET_CONFIG_DIR/gru_config.ini" ]; then
-        echo "[+] Copying existing gru_config.ini from $legacy_dir to $TARGET_CONFIG_DIR/ ..."
-        cp -p "$legacy_dir/gru_config.ini" "$TARGET_CONFIG_DIR/gru_config.ini"
-      fi
-      for f in "$legacy_dir"/grumodel_user*.bin "$legacy_dir"/zenzai_user_ngram*.bin; do
-        if [ -f "$f" ]; then
-          bname="$(basename "$f")"
-          if [ ! -f "$TARGET_CONFIG_DIR/$bname" ]; then
-            echo "[+] Copying existing $bname from $legacy_dir to $TARGET_CONFIG_DIR/ ..."
-            cp -p "$f" "$TARGET_CONFIG_DIR/$bname"
-          fi
-        fi
-      done
-      for fname in conversion_stats.json conversion_history.tsv; do
-        if [ -f "$legacy_dir/$fname" ] && [ ! -f "$TARGET_CONFIG_DIR/$fname" ]; then
-          echo "[+] Copying existing $fname from $legacy_dir to $TARGET_CONFIG_DIR/ ..."
-          cp -p "$legacy_dir/$fname" "$TARGET_CONFIG_DIR/$fname"
-        fi
-      done
-    fi
-  done
-fi
-
 # 8. Install models from models/ directory
 # Base model files are installed to ~/.local/share/mozenz/models (read-only data dir),
-# while user configuration (gru_config.ini), GRU learned model (grumodel_user*.bin),
+# while user configuration (mozenz_config.ini), GRU learned model (grumodel_user*.bin),
 # and Zenzai personal N-gram (zenzai_user_ngram*.bin) reside in ~/.config/mozenz.
 
 # Collect unique candidate models directories (package models takes top priority, then repo models)
@@ -430,7 +368,7 @@ for d in "${UNIQUE_MODEL_DIRS[@]}"; do
   for file in "$d"/*; do
     if [ -f "$file" ]; then
       filename="$(basename "$file")"
-      if [ "$filename" != "gru_config.ini" ]; then
+      if [ "$filename" != "mozenz_config.ini" ] && [ "$filename" != "gru_config.ini" ]; then
         echo "[+] Copying model file: $filename (from $d) -> $TARGET_MODELS_DIR/"
         cp -f "$file" "$TARGET_MODELS_DIR/"
         COPIED_MODELS=$((COPIED_MODELS + 1))
@@ -455,12 +393,12 @@ if ! ls "$TARGET_MODELS_DIR"/zenz-*.gguf >/dev/null 2>&1; then
   fi
 fi
 
-# Deploy or upgrade gru_config.ini
-TARGET_INI="$TARGET_CONFIG_DIR/gru_config.ini"
+# Deploy or upgrade mozenz_config.ini
+TARGET_INI="$TARGET_CONFIG_DIR/mozenz_config.ini"
 CONFIG_SRC=""
 for d in "${UNIQUE_MODEL_DIRS[@]}"; do
-  if [ -f "$d/gru_config.ini" ]; then
-    CONFIG_SRC="$d/gru_config.ini"
+  if [ -f "$d/mozenz_config.ini" ]; then
+    CONFIG_SRC="$d/mozenz_config.ini"
     break
   fi
 done
@@ -490,5 +428,5 @@ else
 fi
 
 echo "=== Installation Complete! ==="
-echo "You can now add 'Mozenz' in Fcitx5 Configuration (fcitx5-config-qt)."
-echo "Mozenz settings can be customized via 'Configuration Tool' (mozenz_tool) or ~/.config/mozenz/gru_config.ini."
+echo "You can now add 'Mozenz' in Fcitx5 Configuration (fcitx5-configtool)."
+echo "Mozenz settings can be customized via 'Configuration Tool' (mozenz_tool) or ~/.config/mozenz/mozenz_config.ini."

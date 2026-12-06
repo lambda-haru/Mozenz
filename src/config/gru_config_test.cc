@@ -310,13 +310,12 @@ TEST_F(GruConfigModeIndicatorTest, ExecuteInlineCommandCandidatePerWindow) {
   EXPECT_EQ(global_res.active_profile, "casual");
   EXPECT_EQ(GruConfigManager::LoadConfig(config_file_).current_profile, "casual");
 
-  // Legacy MoGRU prefix continues to be accepted for smooth upgrades.
+  // Legacy MoGRU prefix must NOT be accepted when Mozenz is an independent IME.
   const InlineCommandResult legacy_res =
       GruConfigManager::ExecuteInlineCommandCandidate(
           "MoGRU: プロファイル切替 [coding]", nullptr, config_file_, &out_cfg);
-  EXPECT_TRUE(legacy_res.handled);
-  EXPECT_TRUE(legacy_res.config_saved);
-  EXPECT_EQ(legacy_res.active_profile, "coding");
+  EXPECT_FALSE(legacy_res.handled);
+  EXPECT_EQ(GruConfigManager::LoadConfig(config_file_).current_profile, "casual");
 }
 
 TEST_F(GruConfigModeIndicatorTest, WindowProfileOverrideLruEviction) {
@@ -373,8 +372,8 @@ TEST_F(GruConfigModeIndicatorTest, ZenzaiConfigRoundTripProfilesAndInlineSwitch)
   const InlineCommandResult legacy_eng_res =
       GruConfigManager::ExecuteInlineCommandCandidate(
           "MoGRU: エンジン切替 [auto]", nullptr, config_file_, &out_cfg);
-  EXPECT_TRUE(legacy_eng_res.handled);
-  EXPECT_EQ(GruConfigManager::LoadConfig(config_file_).neural_engine_mode, "auto");
+  EXPECT_FALSE(legacy_eng_res.handled);
+  EXPECT_EQ(GruConfigManager::LoadConfig(config_file_).neural_engine_mode, "gru");
 
   // ResolveZenzaiModelFilePath stays empty in tests when unspecified,
   // and resolves when an explicit file path is provided.

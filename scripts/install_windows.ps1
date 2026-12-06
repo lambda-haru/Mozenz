@@ -32,9 +32,6 @@ if (-not $PackageArg) {
     # Auto-detection when run without arguments inside extracted package or alongside zip
     $LocalMsi = Get-ChildItem -Path $ScriptDir -Filter "*.msi" -ErrorAction SilentlyContinue | Select-Object -First 1
     $LocalZip = Get-ChildItem -Path $ScriptDir -Filter "Mozenz-windows-*.zip" -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $LocalZip) {
-        $LocalZip = Get-ChildItem -Path $ScriptDir -Filter "MoGRU-windows-*.zip" -ErrorAction SilentlyContinue | Select-Object -First 1
-    }
     if ($LocalMsi) {
         $PackageArg = $LocalMsi.FullName
         Write-Host "[+] Auto-detected MSI installer at: $($LocalMsi.FullName)" -ForegroundColor Green
@@ -115,8 +112,8 @@ try {
 
     # 1. Run MSI Installation
     # Note: The MSI installer already bundles base models in C:\Program Files\Mozenz\models\,
-    # and GruConfigManager automatically initializes %USERPROFILE%\AppData\LocalLow\Mozenz\gru_config.ini
-    # on first launch (while preserving legacy %USERPROFILE%\AppData\LocalLow\MoGRU user files for migration).
+    # and GruConfigManager automatically initializes %USERPROFILE%\AppData\LocalLow\Mozenz\mozenz_config.ini
+    # on first launch (completely independent from MoGRU and Mozc).
     Write-Host "=== Installing Mozenz ===" -ForegroundColor Cyan
     $Process = Start-Process -FilePath "msiexec.exe" -ArgumentList "/i `"$MsiPath`" /qb" -Wait -PassThru
     if ($Process.ExitCode -ne 0 -and $Process.ExitCode -ne 3010) {
@@ -129,7 +126,7 @@ try {
     }
 }
 
-# 2. Clean up stale duplicate base models in user profile (preserve legacy MoGRU user files for migration)
+# 2. Clean up stale duplicate base models in Mozenz user profile (independent from MoGRU and Mozc)
 $UserMozenzDir = Join-Path $env:USERPROFILE "AppData\LocalLow\Mozenz"
 if (Test-Path $UserMozenzDir) {
     foreach ($ModelName in @("grumodel.bin", "chardata.bin", "grumodel_new.bin", "chardata_new.bin")) {

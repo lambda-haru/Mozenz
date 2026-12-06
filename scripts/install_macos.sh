@@ -32,7 +32,7 @@ else
   FOUND_LOCAL_APP="$(find "$SCRIPT_DIR" -maxdepth 2 -name "*.app" -type d -print -quit 2>/dev/null || true)"
   FOUND_LOCAL_ZIP="$(find "$SCRIPT_DIR" -maxdepth 2 -name "Mozenz-macOS-*.zip" -print -quit 2>/dev/null || true)"
   if [ -z "$FOUND_LOCAL_ZIP" ]; then
-    FOUND_LOCAL_ZIP="$(find "$SCRIPT_DIR" -maxdepth 2 -name "MoGRU-macOS-*.zip" -print -quit 2>/dev/null || true)"
+    FOUND_LOCAL_ZIP="$(find "$SCRIPT_DIR" -maxdepth 2 -name "Mozenz-macOS-*.zip" -print -quit 2>/dev/null || true)"
   fi
 
   if [ -n "$FOUND_LOCAL_PKG" ]; then
@@ -112,7 +112,7 @@ fi
 echo "=== Installing Mozenz ==="
 
 # 1. Clean up stale duplicate base models inside Mozenz user directories
-# Note: Legacy MoGRU user data in ~/Library/Application Support/MoGRU is preserved for non-destructive runtime migration.
+# Note: Mozenz.app / Mozenz.pkg are independent from MoGRU and Mozc.
 for user_dir in \
   "$HOME/Library/Application Support/Mozenz" \
   "$HOME/.config/mozenz"; do
@@ -124,17 +124,11 @@ done
 # 2. Install binary package or application bundle
 # Note: Mozenz.pkg already bundles the base models inside
 # /Library/Input Methods/Mozenz.app/Contents/Resources/models/, and
-# GruConfigManager initializes ~/Library/Application Support/Mozenz/gru_config.ini
+# GruConfigManager initializes ~/Library/Application Support/Mozenz/mozenz_config.ini
 # automatically on first launch.
 killall MozenzConverter 2>/dev/null || true
 killall MozenzRenderer 2>/dev/null || true
 killall Mozenz 2>/dev/null || true
-killall MoGRUConverter 2>/dev/null || true
-killall MoGRURenderer 2>/dev/null || true
-killall MoGRU 2>/dev/null || true
-killall MozcConverter 2>/dev/null || true
-killall MozcRenderer 2>/dev/null || true
-killall Mozc 2>/dev/null || true
 
 if [ -n "$SOURCE_PKG" ] && [ -e "$SOURCE_PKG" ]; then
   echo "[+] Installing package: $SOURCE_PKG"
@@ -153,13 +147,7 @@ elif [ -n "$SOURCE_APP" ] && [ -d "$SOURCE_APP" ]; then
   killall MozenzConverter 2>/dev/null || true
   killall MozenzRenderer 2>/dev/null || true
   killall Mozenz 2>/dev/null || true
-  killall MoGRUConverter 2>/dev/null || true
-  killall MoGRURenderer 2>/dev/null || true
-  killall MoGRU 2>/dev/null || true
-  killall MozcConverter 2>/dev/null || true
-  killall MozcRenderer 2>/dev/null || true
-  killall Mozc 2>/dev/null || true
-  rm -rf "$TARGET_APP_DIR/Mozenz.app" "$TARGET_APP_DIR/MoGRU.app" "$TARGET_APP_DIR/Mozc.app"
+  rm -rf "$TARGET_APP_DIR/Mozenz.app"
   cp -R "$SOURCE_APP" "$TARGET_APP_DIR/Mozenz.app"
   MODELS_TARGET="$TARGET_APP_DIR/Mozenz.app/Contents/Resources/models"
   if [ -n "$PACKAGE_MODELS_DIR" ] && [ -d "$PACKAGE_MODELS_DIR" ]; then

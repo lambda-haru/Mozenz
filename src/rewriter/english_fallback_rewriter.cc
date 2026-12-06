@@ -86,7 +86,7 @@ std::string ResolveDictionaryPath() {
   }
 
   // Check system/user data directories (including macOS Application Support,
-  // application bundles, Linux /usr/share/mogru, etc.).
+  // application bundles, Linux /usr/share/mozenz, etc.).
   const std::string default_path =
       GruConfigManager::GetDefaultDataFilePath("google-10000-english.txt");
   if (!default_path.empty() && std::filesystem::exists(default_path)) {
@@ -97,8 +97,8 @@ std::string ResolveDictionaryPath() {
       "data/english/google-10000-english.txt",
       "src/data/english/google-10000-english.txt",
       "models/google-10000-english.txt",
-      "/usr/share/mogru/google-10000-english.txt",
-      "/usr/share/mogru/models/google-10000-english.txt",
+      "/usr/share/mozenz/google-10000-english.txt",
+      "/usr/share/mozenz/models/google-10000-english.txt",
   };
   for (const auto& c : candidates) {
     if (std::filesystem::exists(c)) {

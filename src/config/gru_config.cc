@@ -81,7 +81,7 @@ std::string ExpandTilde(const std::string& path) {
   return path;
 }
 
-// Writable user-specific directories for gru_config.ini, grumodel_user.bin,
+// Writable user-specific directories for mozenz_config.ini, grumodel_user.bin,
 // and zenzai_user_ngram.bin.
 std::vector<std::string> GetUserProfileCandidateDirs() {
   std::vector<std::string> dirs;
@@ -127,20 +127,14 @@ std::vector<std::string> GetSystemModelCandidateDirs() {
     if (xdg_data[0] != '\0') {
       add_unique(FileUtil::JoinPath(xdg_data, "mozenz/models"));
       add_unique(FileUtil::JoinPath(xdg_data, "mozenz"));
-      add_unique(FileUtil::JoinPath(xdg_data, "mogru/models"));
-      add_unique(FileUtil::JoinPath(xdg_data, "mogru"));
     }
   }
   if (const char* home = std::getenv("HOME")) {
     add_unique(FileUtil::JoinPath(home, ".local/share/mozenz/models"));
     add_unique(FileUtil::JoinPath(home, ".local/share/mozenz"));
-    add_unique(FileUtil::JoinPath(home, ".local/share/mogru/models"));
-    add_unique(FileUtil::JoinPath(home, ".local/share/mogru"));
   }
   add_unique("/usr/local/share/mozenz/models");
   add_unique("/usr/share/mozenz/models");
-  add_unique("/usr/local/share/mogru/models");
-  add_unique("/usr/share/mogru/models");
 #endif
   const std::string server_dir = SystemUtil::GetServerDirectory();
   if (!server_dir.empty()) {
@@ -174,153 +168,12 @@ void MigrateLegacyFilesOnce() {
     if (user_dirs.empty()) {
       return;
     }
-    const std::string primary_user_dir = user_dirs.front();
-
-    std::vector<std::string> legacy_mozc_dirs;
-    auto add_legacy = [&legacy_mozc_dirs](const std::string& d) {
-      if (!d.empty() &&
-          std::find(legacy_mozc_dirs.begin(), legacy_mozc_dirs.end(), d) ==
-              legacy_mozc_dirs.end()) {
-        legacy_mozc_dirs.push_back(d);
-      }
-    };
-#ifdef __linux__
-    if (const char* home = std::getenv("HOME")) {
-      add_legacy(FileUtil::JoinPath(home, ".config/mozc"));
-      add_legacy(FileUtil::JoinPath(home, ".mozc"));
-      add_legacy(FileUtil::JoinPath(home, ".mogru"));
-    }
-#else
-    if (const char* home = std::getenv("HOME")) {
-      add_legacy(FileUtil::JoinPath(home, "Library/Application Support/Mozc"));
-      add_legacy(FileUtil::JoinPath(
-          home, "Library/Application Support/Google/JapaneseInput"));
-      add_legacy(FileUtil::JoinPath(home, ".config/mozc"));
-      add_legacy(FileUtil::JoinPath(home, ".mozc"));
-      add_legacy(FileUtil::JoinPath(home, ".mogru"));
-    }
-    if (const char* userprofile = std::getenv("USERPROFILE")) {
-      add_legacy(FileUtil::JoinPath(userprofile, "AppData/LocalLow/Mozc"));
-      add_legacy(FileUtil::JoinPath(userprofile,
-                                    "AppData/LocalLow/Google/JapaneseInput"));
-    }
-#endif
 
     std::error_code ec;
-    for (const auto& legacy_dir : legacy_mozc_dirs) {
-      if (!std::filesystem::exists(legacy_dir, ec)) {
-        continue;
-      }
-      for (const auto& entry :
-           std::filesystem::directory_iterator(legacy_dir, ec)) {
-        if (ec) {
-          break;
-        }
-        if (!entry.is_regular_file(ec)) {
-          continue;
-        }
-        const std::string fname = entry.path().filename().string();
-        const bool is_user_model =
-            (absl::StartsWith(fname, "grumodel_user") &&
-             absl::EndsWith(fname, ".bin"));
-        const bool is_config_or_stats =
-            (fname == "gru_config.ini" || fname == "conversion_stats.json" ||
-             fname == "conversion_history.tsv");
-        const bool is_stale_base =
-            (fname == "grumodel.bin" || fname == "chardata.bin" ||
-             fname == "grumodel_new.bin" || fname == "chardata_new.bin" ||
-             fname == "gru_config.ini.bak");
-
-        if (is_user_model || is_config_or_stats) {
-          const std::string target_file =
-              FileUtil::JoinPath(primary_user_dir, fname);
-          if (!std::filesystem::exists(target_file, ec)) {
-            std::filesystem::create_directories(primary_user_dir, ec);
-            std::filesystem::copy_file(
-                entry.path(), target_file,
-                std::filesystem::copy_options::overwrite_existing, ec);
-          }
-          std::filesystem::remove(entry.path(), ec);
-        } else if (is_stale_base) {
-          std::filesystem::remove(entry.path(), ec);
-        }
-      }
-
-      // If legacy directory is ~/.mogru, delete the directory itself if empty
-      if (legacy_dir.find(".mogru") != std::string::npos) {
-        std::filesystem::remove(legacy_dir, ec);
-      }
-    }
-
-    // Non-destructive one-time copy of user config/learning/stats from legacy
-    // MoGRU user directories into primary Mozenz directory (never deletes legacy
-    // MoGRU files so rollback/coexistence remains intact).
-    std::vector<std::string> legacy_mogru_dirs;
-    auto add_mogru_dir = [&legacy_mogru_dirs](const std::string& d) {
-      if (!d.empty() &&
-          std::find(legacy_mogru_dirs.begin(), legacy_mogru_dirs.end(), d) ==
-              legacy_mogru_dirs.end()) {
-        legacy_mogru_dirs.push_back(d);
-      }
-    };
-#ifdef __linux__
-    if (const char* xdg_config = std::getenv("XDG_CONFIG_HOME")) {
-      if (xdg_config[0] != '\0') {
-        add_mogru_dir(FileUtil::JoinPath(xdg_config, "mogru"));
-      }
-    }
-    if (const char* home = std::getenv("HOME")) {
-      add_mogru_dir(FileUtil::JoinPath(home, ".config/mogru"));
-    }
-#else
-    if (const char* home = std::getenv("HOME")) {
-      add_mogru_dir(FileUtil::JoinPath(home, "Library/Application Support/MoGRU"));
-      add_mogru_dir(FileUtil::JoinPath(home, ".config/mogru"));
-    }
-    if (const char* userprofile = std::getenv("USERPROFILE")) {
-      add_mogru_dir(FileUtil::JoinPath(userprofile, "AppData/LocalLow/MoGRU"));
-    }
-#endif
-    for (const auto& mogru_dir : legacy_mogru_dirs) {
-      if (mogru_dir == primary_user_dir ||
-          !std::filesystem::exists(mogru_dir, ec)) {
-        continue;
-      }
-      for (const auto& entry :
-           std::filesystem::directory_iterator(mogru_dir, ec)) {
-        if (ec) {
-          break;
-        }
-        if (!entry.is_regular_file(ec)) {
-          continue;
-        }
-        const std::string fname = entry.path().filename().string();
-        const bool should_copy =
-            fname == "gru_config.ini" ||
-            fname == "conversion_stats.json" ||
-            fname == "conversion_history.tsv" ||
-            (absl::StartsWith(fname, "grumodel_user") &&
-             absl::EndsWith(fname, ".bin")) ||
-            (absl::StartsWith(fname, "zenzai_user_ngram") &&
-             absl::EndsWith(fname, ".bin")) ||
-            (absl::StartsWith(fname, "gru_alpha") &&
-             absl::EndsWith(fname, ".json"));
-        if (!should_copy) {
-          continue;
-        }
-        const std::string target_file =
-            FileUtil::JoinPath(primary_user_dir, fname);
-        if (!std::filesystem::exists(target_file, ec)) {
-          std::filesystem::create_directories(primary_user_dir, ec);
-          std::filesystem::copy_file(entry.path(), target_file,
-                                     std::filesystem::copy_options::skip_existing,
-                                     ec);
-        }
-      }
-    }
-
-    // If system model directory already provides grumodel.bin, clean up
-    // duplicate base model copies placed in user profile dirs by older scripts.
+    // Mozenz is an independent IME; do not read, copy, or delete any files
+    // in legacy Mozc or MoGRU user directories. If Mozenz's own system model
+    // directory already provides grumodel.bin, clean up duplicate base model
+    // copies inside Mozenz's user profile dirs.
     const auto sys_dirs = GetSystemModelCandidateDirs();
     bool has_system_model = false;
     for (const auto& sdir : sys_dirs) {
@@ -488,7 +341,7 @@ std::string GruConfigManager::ResolveConfigFilePath(
       }
       if (dir_usable) {
         const std::string test_cfg =
-            FileUtil::JoinPath(test_profile_dir, "gru_config.ini");
+            FileUtil::JoinPath(test_profile_dir, "mozenz_config.ini");
         if (allow_in_test || std::filesystem::exists(test_cfg)) {
           return test_cfg;
         }
@@ -497,7 +350,7 @@ std::string GruConfigManager::ResolveConfigFilePath(
     if (const char* test_tmpdir = std::getenv("TEST_TMPDIR")) {
       if (test_tmpdir[0] != '\0') {
         const std::string test_cfg =
-            FileUtil::JoinPath(test_tmpdir, "gru_config.ini");
+            FileUtil::JoinPath(test_tmpdir, "mozenz_config.ini");
         if (allow_in_test || std::filesystem::exists(test_cfg)) {
           return test_cfg;
         }
@@ -511,14 +364,14 @@ std::string GruConfigManager::ResolveConfigFilePath(
 
   const auto dirs = GetUserProfileCandidateDirs();
   for (const auto& dir : dirs) {
-    const std::string p = FileUtil::JoinPath(dir, "gru_config.ini");
+    const std::string p = FileUtil::JoinPath(dir, "mozenz_config.ini");
     if (std::filesystem::exists(p)) {
       return p;
     }
   }
 
   if (!dirs.empty()) {
-    return FileUtil::JoinPath(dirs.front(), "gru_config.ini");
+    return FileUtil::JoinPath(dirs.front(), "mozenz_config.ini");
   }
   return "";
 }
@@ -1271,9 +1124,6 @@ std::string GruConfigManager::GetCurrentApplicationName(
   }
   if (app_name.empty()) {
     const char* env_app = getenv("MOZENZ_APP_NAME");
-    if (!env_app || !*env_app) {
-      env_app = getenv("MOGRU_APP_NAME");
-    }
     if (env_app && *env_app) {
       app_name = env_app;
     }
@@ -1413,16 +1263,15 @@ namespace {
 bool StripCommandPrefix(absl::string_view candidate_value,
                         absl::string_view command_prefix,
                         absl::string_view* remainder) {
-  for (absl::string_view brand_prefix : {"Mozenz: ", "MoGRU: "}) {
-    if (absl::StartsWith(candidate_value, brand_prefix)) {
-      const absl::string_view after_brand =
-          candidate_value.substr(brand_prefix.size());
-      if (absl::StartsWith(after_brand, command_prefix)) {
-        if (remainder != nullptr) {
-          *remainder = after_brand.substr(command_prefix.size());
-        }
-        return true;
+  constexpr absl::string_view kBrandPrefix = "Mozenz: ";
+  if (absl::StartsWith(candidate_value, kBrandPrefix)) {
+    const absl::string_view after_brand =
+        candidate_value.substr(kBrandPrefix.size());
+    if (absl::StartsWith(after_brand, command_prefix)) {
+      if (remainder != nullptr) {
+        *remainder = after_brand.substr(command_prefix.size());
       }
+      return true;
     }
   }
   return false;
@@ -1467,8 +1316,7 @@ InlineCommandResult GruConfigManager::ExecuteInlineCommandCandidate(
     return result;
   }
 
-  if (candidate_value == kWindowProfileResetCommand ||
-      candidate_value == "MoGRU: このウィンドウのプロファイル記憶を解除") {
+  if (candidate_value == kWindowProfileResetCommand) {
     GruPenaltyConfig root_config = LoadConfig(config_path);
     const std::string window_id = GetCurrentWindowId(context);
     if (!window_id.empty()) {
@@ -2948,7 +2796,7 @@ bool GruConfigManager::SaveConfig(const GruPenaltyConfig& config,
     }
     if (!IsInTestEnvironment()) {
       for (const auto& dir : GetUserProfileCandidateDirs()) {
-        const std::string candidate = FileUtil::JoinPath(dir, "gru_config.ini");
+        const std::string candidate = FileUtil::JoinPath(dir, "mozenz_config.ini");
         if (std::filesystem::exists(candidate) &&
             std::find(targets.begin(), targets.end(), candidate) ==
                 targets.end()) {

@@ -323,26 +323,7 @@ std::string MozcEngine::GetConfigPath() const {
     name = "mozenz";
   }
 
-  const std::string preferred_path = "conf/" + name + ".conf";
-  const char* home = std::getenv("HOME");
-  if (home != nullptr) {
-    const std::string full_path =
-        mozc::FileUtil::JoinPath(home, ".config/fcitx5/" + preferred_path);
-    if (mozc::FileUtil::FileExists(full_path).ok()) {
-      return preferred_path;
-    }
-    // Fallback: check legacy mogru.conf / mozc-gru.conf when running as mozenz
-    if (name == "mozenz" || name == "mogru") {
-      for (const char* legacy_name : {"mogru.conf", "mozc-gru.conf"}) {
-        const std::string old_path = mozc::FileUtil::JoinPath(
-            home, std::string(".config/fcitx5/conf/") + legacy_name);
-        if (mozc::FileUtil::FileExists(old_path).ok()) {
-          return std::string("conf/") + legacy_name;
-        }
-      }
-    }
-  }
-  return preferred_path;
+  return "conf/" + name + ".conf";
 }
 
 const Configuration* MozcEngine::getConfig() const {

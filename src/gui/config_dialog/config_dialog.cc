@@ -478,8 +478,8 @@ bool ConfigDialog::Update() {
 
   if (!SaveGruConfigFromUi()) {
     QMessageBox::warning(this, windowTitle(),
-                         tr("Failed to save MoGRU configuration to "
-                            "gru_config.ini."));
+                         tr("Failed to save Mozenz configuration to "
+                            "mozenz_config.ini."));
   }
 
 #ifndef __linux__
@@ -1044,7 +1044,7 @@ void ConfigDialog::SetupMogruUi() {
         QString::fromUtf8("ユーザー追加英単語リスト (1行に1単語、またはカンマ区切り):"));
 
     gruPenaltyGroupBox->setTitle(
-        QString::fromUtf8("文字種ペナルティ設定 (gru_config.ini)"));
+        QString::fromUtf8("文字種ペナルティ設定 (mozenz_config.ini)"));
     gruKatakanaMultiplierLabel->setText(
         QString::fromUtf8("カタカナ ペナルティ倍率 (katakana_multiplier):"));
     gruHiraganaMultiplierLabel->setText(
@@ -1102,9 +1102,9 @@ void ConfigDialog::SetupMogruUi() {
         "Zenzai Personal N-gram をリセット (zenzai_user_ngram.bin を削除)"));
 
     gruConfigFileGroupBox->setTitle(
-        QString::fromUtf8("設定ファイル同期 (gru_config.ini)"));
+        QString::fromUtf8("設定ファイル同期 (mozenz_config.ini)"));
     reloadGruConfigButton->setText(
-        QString::fromUtf8("gru_config.ini から再読み込み"));
+        QString::fromUtf8("mozenz_config.ini から再読み込み"));
 
     gruStatsGroupBox->setTitle(
         QString::fromUtf8("変換正確率の統計"));

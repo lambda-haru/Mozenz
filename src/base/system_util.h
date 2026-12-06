@@ -49,12 +49,12 @@ class SystemUtil {
   SystemUtil() = delete;
   SystemUtil(const SystemUtil&) = delete;
   SystemUtil& operator=(const SystemUtil&) = delete;
-  // return "$XDG_CONFIG_HOME/mogru" (default "~/.config/mogru") for Linux,
-  // return "~/Library/Application Support/MoGRU" for Mac,
-  // return "%USERPROFILE%\\AppData\\LocalLow\\MoGRU" for Windows.
+  // return "$XDG_CONFIG_HOME/mozenz" (default "~/.config/mozenz") for Linux,
+  // return "~/Library/Application Support/Mozenz" for Mac,
+  // return "%USERPROFILE%\\AppData\\LocalLow\\Mozenz" for Windows.
   static std::string GetUserProfileDirectory();
 
-  // return ~/Library/Logs/MoGRU for Mac
+  // return ~/Library/Logs/Mozenz for Mac
   // Otherwise same as GetUserProfileDirectory().
   static std::string GetLoggingDirectory();
 

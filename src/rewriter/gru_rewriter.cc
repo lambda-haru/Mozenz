@@ -84,11 +84,11 @@ ABSL_FLAG(double, gru_hiragana_length_power, 1.0,
 ABSL_FLAG(std::string, gru_model_path, "",
           "Path to GRU model file. If empty, uses default path.");
 ABSL_FLAG(std::string, gru_user_model_path, "",
-          "Path to user-adapted GRU model file. If empty, uses ~/.config/mogru/grumodel_user.bin");
+          "Path to user-adapted GRU model file. If empty, uses ~/.config/mozenz/grumodel_user.bin");
 ABSL_FLAG(std::string, gru_chardata_path, "",
           "Path to CharIndex data file. If empty, uses default path.");
 ABSL_FLAG(std::string, gru_config_path, "",
-          "Path to gru_config.ini. If empty, uses ~/.config/mogru/gru_config.ini");
+          "Path to mozenz_config.ini. If empty, uses ~/.config/mozenz/mozenz_config.ini");
 
 namespace mozc {
 namespace {
@@ -1077,14 +1077,13 @@ void GruRewriter::Finish(const ConversionRequest& request,
       (request.options().composer_key_selection ==
        ConversionRequest::PREDICTION_KEY);
 
-  // Check for MoGRU inline command candidate selection (only for normal explicit conversions)
+  // Check for Mozenz inline command candidate selection (only for normal explicit conversions)
   if (!is_live_conversion) {
     for (size_t i = 0; i < segments.segments_size(); ++i) {
       const Segment& seg = segments.segment(i);
       if (seg.candidates_size() > 0 && seg.segment_type() == Segment::FIXED_VALUE) {
         const std::string& val = seg.candidate(0).value;
-        if (!absl::StartsWith(val, "Mozenz:") &&
-            !absl::StartsWith(val, "MoGRU:")) {
+        if (!absl::StartsWith(val, "Mozenz:")) {
           continue;
         }
         absl::MutexLock l(mutex_);

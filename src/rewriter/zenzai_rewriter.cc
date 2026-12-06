@@ -1045,8 +1045,7 @@ void ZenzaiRewriter::Finish(const ConversionRequest& request,
         continue;
       }
       const std::string& val = seg.candidate(0).value;
-      if (!absl::StartsWith(val, "Mozenz:") &&
-          !absl::StartsWith(val, "MoGRU:")) {
+      if (!absl::StartsWith(val, "Mozenz:")) {
         continue;
       }
       absl::MutexLock l(mutex_);

@@ -171,7 +171,7 @@ class GruConfigManager {
   // Returns the preferred default path for a data file in the user profile.
   static std::string GetDefaultDataFilePath(const std::string& filename);
 
-  // Resolves the path to gru_config.ini.
+  // Resolves the path to mozenz_config.ini.
   // When `allow_in_test` is false (default) and `user_specified` is empty,
   // returns empty string if running inside a Bazel/gtest environment (TEST_TMPDIR).
   static std::string ResolveConfigFilePath(
@@ -224,7 +224,7 @@ class GruConfigManager {
       absl::string_view base_uri,
       absl::string_view profile_name);
 
-  // Resolves the currently active profile name by checking gru_config.ini
+  // Resolves the currently active profile name by checking mozenz_config.ini
   // (with 1-second throttled mtime hot-reload) and applying app-based automatic
   // profile switching when `context` provides an application name.
   static std::string ResolveEffectiveActiveProfile(
@@ -252,7 +252,7 @@ class GruConfigManager {
   static std::string ExtractAppNameFromExecutablePath(
       absl::string_view exe_path);
 
-  // Forces the next call to ResolveEffectiveActiveProfile to re-read gru_config.ini.
+  // Forces the next call to ResolveEffectiveActiveProfile to re-read mozenz_config.ini.
   static void InvalidateConfigCache();
 
   // Returns built-in default profile configs for presets (business, coding, casual, creative, instant).
@@ -347,10 +347,10 @@ class GruConfigManager {
   // Returns the modification timestamp of `path` (or 0 if missing).
   static int64_t GetFileMtime(const std::string& path);
 
-  // Ensures gru_config.ini exists at `path` and upgrades/appends missing keys.
+  // Ensures mozenz_config.ini exists at `path` and upgrades/appends missing keys.
   static void EnsureConfigFileExists(const std::string& path);
 
-  // Parses gru_config.ini at `path`, using `base_config` for unspecified keys.
+  // Parses mozenz_config.ini at `path`, using `base_config` for unspecified keys.
   static GruPenaltyConfig ParseConfigFile(
       const std::string& path,
       const GruPenaltyConfig& base_config = GruPenaltyConfig());
@@ -358,74 +358,74 @@ class GruConfigManager {
   // Applies MOZC_GRU_* environment variable overrides.
   static void ApplyEnvOverrides(GruPenaltyConfig* config);
 
-  // Formats `config` into a complete gru_config.ini string with comments.
+  // Formats `config` into a complete mozenz_config.ini string with comments.
   static std::string FormatConfigIni(const GruPenaltyConfig& config);
 
-  // Loads GruPenaltyConfig from disk (creating gru_config.ini if needed).
+  // Loads GruPenaltyConfig from disk (creating mozenz_config.ini if needed).
   static GruPenaltyConfig LoadConfig(
       const std::string& explicit_path = "",
       const GruPenaltyConfig& base_config = GruPenaltyConfig());
 
-  // Saves `config` to gru_config.ini and synchronizes any secondary profile
+  // Saves `config` to mozenz_config.ini and synchronizes any secondary profile
   // copies as well as ~/.config/fcitx5/conf/mozenz.conf on Linux if present.
   static bool SaveConfig(const GruPenaltyConfig& config,
                          const std::string& explicit_path = "");
 
   // Fast (1-second throttled mtime check) query for whether live conversion is
-  // enabled in gru_config.ini.
+  // enabled in mozenz_config.ini.
   static bool IsLiveConversionEnabled(
       bool flag_default,
       const std::string& explicit_config_path = "");
 
   // Fast (1-second throttled mtime check) query for whether segment separator
-  // in conversion is enabled in gru_config.ini.
+  // in conversion is enabled in mozenz_config.ini.
   static bool IsShowSegmentSeparatorInConversionEnabled(
       bool flag_default = false,
       const std::string& explicit_config_path = "");
 
   // Fast (1-second throttled mtime check) query for whether segment separator
-  // in live conversion is enabled in gru_config.ini.
+  // in live conversion is enabled in mozenz_config.ini.
   static bool IsShowSegmentSeparatorInLiveConversionEnabled(
       bool flag_default = false,
       const std::string& explicit_config_path = "");
 
   // Fast (1-second throttled mtime check) query for whether live conversion prefix
-  // freezing is enabled in gru_config.ini.
+  // freezing is enabled in mozenz_config.ini.
   static bool IsLiveConversionPrefixFreezingEnabled(
       bool flag_default = true,
       const std::string& explicit_config_path = "");
 
   // Fast (1-second throttled mtime check) query for whether live conversion auto
-  // commit is enabled in gru_config.ini.
+  // commit is enabled in mozenz_config.ini.
   static bool IsLiveConversionAutoCommitEnabled(
       bool flag_default = false,
       const std::string& explicit_config_path = "");
 
   // Fast (1-second throttled mtime check) query for live conversion length threshold
-  // in gru_config.ini.
+  // in mozenz_config.ini.
   static int32_t GetLiveConversionLengthThreshold(
       int32_t flag_default = 24,
       const std::string& explicit_config_path = "");
 
   // Fast (1-second throttled mtime check) query for excluded trailing hiragana
-  // character count in live conversion in gru_config.ini.
+  // character count in live conversion in mozenz_config.ini.
   static int32_t GetLiveConversionExcludedHiraganaCharacters(
       int32_t flag_default = 0,
       const std::string& explicit_config_path = "");
 
   // Fast (1-second throttled mtime check) query for whether conversion stats
-  // recording is enabled in gru_config.ini.
+  // recording is enabled in mozenz_config.ini.
   static bool IsConversionStatsEnabled(
       bool flag_default = true,
       const std::string& explicit_config_path = "");
 
   // Fast (1-second throttled mtime check) query for custom conversion stats path
-  // in gru_config.ini.
+  // in mozenz_config.ini.
   static std::string GetConversionStatsPath(
       const std::string& explicit_config_path = "");
 
   // Fast (1-second throttled mtime check) query for whether conversion history
-  // TSV logging is enabled in gru_config.ini.
+  // TSV logging is enabled in mozenz_config.ini.
   static bool IsConversionHistoryLogEnabled(
       bool flag_default = false,
       const std::string& explicit_config_path = "");

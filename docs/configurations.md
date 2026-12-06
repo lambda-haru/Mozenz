@@ -65,8 +65,7 @@ Full customization is also available.
 ## Configuration path
 
 Mozenz creates configuration files under `$XDG_CONFIG_HOME/mozenz` (default:
-`~/.config/mozenz`). On first launch, existing files in legacy `mogru` / `MoGRU`
-directories are non-destructively copied if missing in the Mozenz directory.
+`~/.config/mozenz`), completely independent from Mozc and MoGRU.
 
 ## Configuration files
 
@@ -333,14 +332,14 @@ highlighted keys are different points from the Japanese layout.
 If the `engine.layout` is set to `default` or other values, the above mapping
 for the Japanese layout is used.
 
-## Zenzai & Hybrid Engine Configuration (`gru_config.ini`)
+## Zenzai & Hybrid Engine Configuration (`mozenz_config.ini`)
 
-Mozenz stores neural engine and profile settings in `gru_config.ini` under the
+Mozenz stores neural engine and profile settings in `mozenz_config.ini` under the
 user configuration directory:
 
-- Linux: `~/.config/mozenz/gru_config.ini` (`$XDG_CONFIG_HOME/mozenz/gru_config.ini`)
-- macOS: `~/Library/Application Support/Mozenz/gru_config.ini`
-- Windows: `%USERPROFILE%\AppData\LocalLow\Mozenz\gru_config.ini`
+- Linux: `~/.config/mozenz/mozenz_config.ini` (`$XDG_CONFIG_HOME/mozenz/mozenz_config.ini`)
+- macOS: `~/Library/Application Support/Mozenz/mozenz_config.ini`
+- Windows: `%USERPROFILE%\AppData\LocalLow\Mozenz\mozenz_config.ini`
 
 | Key | Default | Description |
 | --- | --- | --- |
@@ -368,4 +367,4 @@ user configuration directory:
 
 Environment overrides: `MOZC_NEURAL_ENGINE_MODE`, `MOZC_ZENZAI_ENABLE`,
 `MOZC_ZENZAI_MODEL_PATH`, `MOZC_ZENZAI_PROMPT_VERSION`,
-`MOZC_ZENZAI_USER_NGRAM_PATH`, `MOZENZ_APP_NAME` (fallback `MOGRU_APP_NAME`).
+`MOZC_ZENZAI_USER_NGRAM_PATH`, `MOZENZ_APP_NAME`.

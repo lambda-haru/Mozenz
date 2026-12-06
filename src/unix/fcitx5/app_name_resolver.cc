@@ -68,8 +68,7 @@ std::string FormatInputContextWindowId(const unsigned char* uuid_bytes,
 }
 
 bool IsMozenzActiveInputMethod(absl::string_view im_name) {
-  return im_name == "mozenz" || im_name == "mozc" || im_name == "mogru" ||
-         im_name == "mozc-gru";
+  return im_name == "mozenz";
 }
 
 }  // namespace fcitx

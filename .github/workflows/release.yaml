@@ -52,7 +52,7 @@ jobs:
         working-directory: ./src
         run: |
           bazelisk build package --config release_build
-          bazelisk build -c opt //unix/fcitx5:fcitx5-mozenz.so //unix/fcitx5:fcitx5-mogru.so //unix/fcitx5:fcitx5-mozc-gru.so //gui/tool:mozc_tool --//unix/fcitx5:use_server=False
+          bazelisk build -c opt //unix/fcitx5:fcitx5-mozenz.so //gui/tool:mozc_tool --//unix/fcitx5:use_server=False
 
       - name: Prepare Mozenz Linux Package
         run: |
