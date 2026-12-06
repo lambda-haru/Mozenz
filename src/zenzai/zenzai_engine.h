@@ -31,6 +31,7 @@
 #define MOZC_ZENZAI_ZENZAI_ENGINE_H_
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -67,8 +68,25 @@ struct ZenzaiResult {
   bool ok = false;
   std::string output_text;
   float avg_log_prob = 0.0f;
+  float sum_log_prob = 0.0f;
   bool speculative_hit = false;
   bool timed_out = false;
+  double elapsed_ms = 0.0;
+};
+
+struct ZenzaiScoreRequest {
+  PromptInput prompt;
+  std::vector<std::string> candidates;
+  const PersonalNgramModel* personal_ngram = nullptr;
+  float personalization_scale = 1.5f;
+  int32_t timeout_ms = 120;
+};
+
+struct ZenzaiScoreResult {
+  bool ok = false;
+  bool timed_out = false;
+  size_t scored_count = 0;
+  std::vector<std::optional<float>> log_probs;
   double elapsed_ms = 0.0;
 };
 
@@ -80,6 +98,7 @@ class ZenzaiEngineInterface {
   virtual bool LoadModel(absl::string_view model_path,
                          const ZenzaiModelOptions& options) = 0;
   virtual ZenzaiResult Convert(const ZenzaiRequest& req) = 0;
+  virtual ZenzaiScoreResult ScoreCandidates(const ZenzaiScoreRequest& req) = 0;
   virtual std::vector<int32_t> Tokenize(absl::string_view text,
                                         bool add_special,
                                         bool parse_special) const = 0;
@@ -90,7 +109,7 @@ class ZenzaiEngineInterface {
 
 // Thread-safe llama.cpp-backed Zenzai neural conversion engine supporting
 // KV-cache prefix reuse, Speculative Verification over draft candidates,
-// and token-level Personal N-gram logit biasing.
+// batch candidate log-prob scoring, and token-level Personal N-gram biasing.
 class LlamaZenzaiEngine final : public ZenzaiEngineInterface {
  public:
   LlamaZenzaiEngine() = default;
@@ -103,6 +122,7 @@ class LlamaZenzaiEngine final : public ZenzaiEngineInterface {
   bool LoadModel(absl::string_view model_path,
                  const ZenzaiModelOptions& options) override;
   ZenzaiResult Convert(const ZenzaiRequest& req) override;
+  ZenzaiScoreResult ScoreCandidates(const ZenzaiScoreRequest& req) override;
   std::vector<int32_t> Tokenize(absl::string_view text, bool add_special,
                                 bool parse_special) const override;
   uint64_t VocabFingerprint() const override;
@@ -118,11 +138,25 @@ class LlamaZenzaiEngine final : public ZenzaiEngineInterface {
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   bool IsStopTokenLocked(int32_t token) const
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  const float* PrepareEvaluatedLogitsLocked(
+      const float* raw_logits, int32_t prev2, int32_t prev1,
+      uint64_t reading_hash, const PersonalNgramModel* personal_ngram,
+      float personalization_scale) ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   int32_t SelectBestTokenLocked(const float* raw_logits, int32_t prev2,
                                 int32_t prev1, uint64_t reading_hash,
                                 const PersonalNgramModel* personal_ngram,
                                 float personalization_scale,
                                 float* out_log_prob)
+      ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  float ComputeTokenLogProbLocked(const float* raw_logits, int32_t target_token,
+                                  int32_t prev2, int32_t prev1,
+                                  uint64_t reading_hash,
+                                  const PersonalNgramModel* personal_ngram,
+                                  float personalization_scale,
+                                  bool apply_personal_bias)
+      ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  float ComputeTokensLogSumProbLocked(const float* raw_logits,
+                                      const std::vector<int32_t>& target_tokens)
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
 
   mutable absl::Mutex mutex_;
@@ -134,6 +168,7 @@ class LlamaZenzaiEngine final : public ZenzaiEngineInterface {
   int32_t n_batch_ ABSL_GUARDED_BY(mutex_) = 512;
   int32_t n_vocab_ ABSL_GUARDED_BY(mutex_) = 0;
   uint64_t vocab_fingerprint_ ABSL_GUARDED_BY(mutex_) = 0;
+  std::vector<int32_t> eog_tokens_ ABSL_GUARDED_BY(mutex_);
   std::string loaded_path_ ABSL_GUARDED_BY(mutex_);
   std::vector<int32_t> cached_tokens_ ABSL_GUARDED_BY(mutex_);
   std::vector<float> logits_scratch_ ABSL_GUARDED_BY(mutex_);

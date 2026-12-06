@@ -907,7 +907,7 @@ void ConfigDialog::SetupMogruUi() {
   const bool is_ja = (QLocale::system().language() == QLocale::Japanese);
   if (is_ja) {
     neuralEngineModeComboBox->addItem(
-        QString::fromUtf8("自動適応 (auto : LiveはGRU+Zenzai / 通常変換はZenzai+投機検証)"),
+        QString::fromUtf8("自動適応 (auto : LiveはGRU+Zenzai適応 / 通常変換はZenzai再ランキング)"),
         QString::fromUtf8("auto"));
     neuralEngineModeComboBox->addItem(
         QString::fromUtf8("常に Zenzai (zenzai : 高精度GGUFモデル)"),
@@ -918,6 +918,9 @@ void ConfigDialog::SetupMogruUi() {
     zenzaiPromptVersionComboBox->addItem(
         QString::fromUtf8("v3 (左右文脈・プロファイル対応 / zenz-v3.2推奨)"),
         QString::fromUtf8("v3"));
+    zenzaiPromptVersionComboBox->addItem(
+        QString::fromUtf8("v2.5 (左文脈対応 / zenz-v2.5)"),
+        QString::fromUtf8("v2.5"));
     zenzaiPromptVersionComboBox->addItem(
         QString::fromUtf8("v2 (左文脈対応 / zenz-v2)"),
         QString::fromUtf8("v2"));
@@ -958,9 +961,19 @@ void ConfigDialog::SetupMogruUi() {
     zenzaiPromptVersionLabel->setText(
         QString::fromUtf8("プロンプト形式 (zenzai_prompt_version):"));
     zenzaiLiveLatencyBudgetLabel->setText(
-        QString::fromUtf8("ライブ変換 遅延予算 (ms):"));
+        QString::fromUtf8("ライブ変換 遅延予算 / クールダウン判定 (ms):"));
+    zenzaiLiveTimeoutLabel->setText(
+        QString::fromUtf8("ライブ変換 タイムアウト (ms):"));
+    zenzaiConversionTimeoutLabel->setText(
+        QString::fromUtf8("通常変換 タイムアウト (ms):"));
     zenzaiLiveEscalationMinCharsLabel->setText(
         QString::fromUtf8("ライブ変換 Zenzai切替 最小文字数:"));
+    zenzaiLiveLowConfidenceMarginLabel->setText(
+        QString::fromUtf8("ライブ変換 GRU自信不足閾値 (Auto昇格マージン):"));
+    zenzaiMaxLeftContextCharsLabel->setText(
+        QString::fromUtf8("左文脈 最大文字数 (chars):"));
+    zenzaiMaxRightContextCharsLabel->setText(
+        QString::fromUtf8("右文脈 最大文字数 (chars):"));
     zenzaiThreadsLabel->setText(
         QString::fromUtf8("CPU スレッド数 (0 = 自動):"));
     zenzaiGpuLayersLabel->setText(
@@ -977,11 +990,11 @@ void ConfigDialog::SetupMogruUi() {
     gruGeneralGroupBox->setTitle(
         QString::fromUtf8("Mozenz ハイブリッド変換・ライブ変換設定"));
     enableGruRewriterCheckBox->setText(QString::fromUtf8(
-        "GRUニューラル変換（候補リランキング・生成）を有効にする"));
+        "GRU ニューラルスコアラーを有効にする（前段リランク・Live再分割・個人学習差分 Δ_GRU）"));
     enableLiveConversionCheckBox->setText(
         QString::fromUtf8("ライブ変換（入力中の自動かな漢字変換）を有効にする"));
     showGruScoreCheckBox->setText(
-        QString::fromUtf8("候補ウィンドウにGRUスコアとコスト内訳を表示する"));
+        QString::fromUtf8("候補ウィンドウにニューラルスコアとコスト内訳を表示する (GRU / ZENZ)"));
     showSegmentSeparatorInConversionCheckBox->setText(
         QString::fromUtf8("通常変換時（スペースキー等）に文節区切り「/」を表示する"));
     showSegmentSeparatorInLiveConversionCheckBox->setText(
@@ -1023,12 +1036,38 @@ void ConfigDialog::SetupMogruUi() {
     browseZenzaiModelPathButton->setText(QString::fromUtf8("参照..."));
     browseZenzaiUserNgramPathButton->setText(QString::fromUtf8("参照..."));
 
+    zenzaiRerankGroupBox->setTitle(
+        QString::fromUtf8("Zenzai バッチ再ランキング・GRU 個人学習差分 (Δ_GRU)"));
+    zenzaiScoreWeightLabel->setText(
+        QString::fromUtf8("Zenzai スコア重み (γ / zenzai_score_weight):"));
+    enableZenzaiGruDeltaCheckBox->setText(QString::fromUtf8(
+        "Zenzai 再ランキング時に GRU 個人学習差分 (Δ_GRU) を適用する"));
+    zenzaiGruDeltaWeightLabel->setText(
+        QString::fromUtf8("GRU 学習差分重み (α_delta / zenzai_gru_delta_weight):"));
+    zenzaiMaxRerankCandidatesLabel->setText(
+        QString::fromUtf8("単文節の採点上限候補数 (zenzai_max_rerank_candidates):"));
+    zenzaiMaxBeamCandidatesLabel->setText(
+        QString::fromUtf8("複数文節のビームパス上限数 (zenzai_max_beam_candidates):"));
+
+    zenzaiGenFallbackGroupBox->setTitle(
+        QString::fromUtf8("Zenzai 未知語・条件付き生成フォールバック (Phase 2 / 案B)"));
+    enableZenzaiGenFallbackCheckBox->setText(QString::fromUtf8(
+        "辞書候補が不十分な場合に Zenzai 条件付き生成フォールバックを有効にする"));
+    enableZenzaiLiveGenFallbackCheckBox->setText(QString::fromUtf8(
+        "ライブ変換中にも未知語生成フォールバックを許可する"));
+    zenzaiGenTriggerLogProbLabel->setText(QString::fromUtf8(
+        "発動トリガー 平均対数尤度/文字 (zenzai_gen_trigger_log_prob_per_char):"));
+    zenzaiGenTriggerViterbiCostLabel->setText(QString::fromUtf8(
+        "発動トリガー Mozc Viterbiコスト閾値 (zenzai_gen_trigger_viterbi_cost):"));
+    zenzaiGenPromotionCostPenaltyLabel->setText(QString::fromUtf8(
+        "未知語昇格コストオフセット (zenzai_gen_promotion_cost_penalty):"));
+
     gruResegmentationGroupBox->setTitle(
         QString::fromUtf8("ビームサーチ・文節再分割 (Resegmentation)"));
     enableGruResegmentationCheckBox->setText(QString::fromUtf8(
-        "不自然な文節区切りを検出した際にGRUビームサーチで再分割する"));
+        "自動文節再分割を有効にする（Live: GRU / 通常変換: Zenzai または GRU）"));
     gruResegmentThresholdLabel->setText(
-        QString::fromUtf8("再分割トリガー閾値 (平均NLL × α):"));
+        QString::fromUtf8("再分割トリガー閾値（コスト改善量）:"));
 
     gruEnglishFallbackGroupBox->setTitle(
         QString::fromUtf8("英語自動フォールバック (高コスト未知語の英単語置換)"));
@@ -1124,7 +1163,7 @@ void ConfigDialog::SetupMogruUi() {
         QString::fromUtf8("統計をリセット"));
   } else {
     neuralEngineModeComboBox->addItem(
-        QString::fromUtf8("Adaptive Auto (auto: GRU+Zenzai Live / Zenzai Conversion)"),
+        QString::fromUtf8("Adaptive Auto (auto: GRU+Zenzai Live / Zenzai Batch Rerank)"),
         QString::fromUtf8("auto"));
     neuralEngineModeComboBox->addItem(
         QString::fromUtf8("Always Zenzai (zenzai)"),
@@ -1135,6 +1174,9 @@ void ConfigDialog::SetupMogruUi() {
     zenzaiPromptVersionComboBox->addItem(
         QString::fromUtf8("v3 (Left/Right Context + Profile, zenz-v3.2)"),
         QString::fromUtf8("v3"));
+    zenzaiPromptVersionComboBox->addItem(
+        QString::fromUtf8("v2.5 (Left Context, zenz-v2.5)"),
+        QString::fromUtf8("v2.5"));
     zenzaiPromptVersionComboBox->addItem(
         QString::fromUtf8("v2 (Left Context, zenz-v2)"),
         QString::fromUtf8("v2"));
@@ -1171,16 +1213,48 @@ void ConfigDialog::SetupMogruUi() {
     neuralEngineModeComboBox->setEnabled(checked);
     zenzaiPromptVersionComboBox->setEnabled(checked);
     zenzaiLiveLatencyBudgetSpinBox->setEnabled(checked);
+    zenzaiLiveTimeoutSpinBox->setEnabled(checked);
+    zenzaiConversionTimeoutSpinBox->setEnabled(checked);
     zenzaiLiveEscalationMinCharsSpinBox->setEnabled(checked);
+    zenzaiLiveLowConfidenceMarginSpinBox->setEnabled(checked);
+    zenzaiMaxLeftContextCharsSpinBox->setEnabled(checked);
+    zenzaiMaxRightContextCharsSpinBox->setEnabled(checked);
     zenzaiThreadsSpinBox->setEnabled(checked);
     zenzaiGpuLayersSpinBox->setEnabled(checked);
     zenzaiProfileLineEdit->setEnabled(checked);
     zenzaiTopicLineEdit->setEnabled(checked);
     zenzaiStyleLineEdit->setEnabled(checked);
     zenzaiPreferenceLineEdit->setEnabled(checked);
+    zenzaiScoreWeightSpinBox->setEnabled(checked);
+    enableZenzaiGruDeltaCheckBox->setEnabled(checked);
+    zenzaiGruDeltaWeightSpinBox->setEnabled(
+        checked && enableZenzaiGruDeltaCheckBox->isChecked());
+    zenzaiMaxRerankCandidatesSpinBox->setEnabled(checked);
+    zenzaiMaxBeamCandidatesSpinBox->setEnabled(checked);
+    enableZenzaiGenFallbackCheckBox->setEnabled(checked);
+    const bool gen_en =
+        checked && enableZenzaiGenFallbackCheckBox->isChecked();
+    enableZenzaiLiveGenFallbackCheckBox->setEnabled(gen_en);
+    zenzaiGenTriggerLogProbSpinBox->setEnabled(gen_en);
+    zenzaiGenTriggerViterbiCostSpinBox->setEnabled(gen_en);
+    zenzaiGenPromotionCostPenaltySpinBox->setEnabled(gen_en);
   };
   QObject::connect(enableZenzaiRewriterCheckBox, &QCheckBox::toggled,
                    update_zenzai_enabled_state);
+  QObject::connect(enableZenzaiGruDeltaCheckBox, &QCheckBox::toggled,
+                   [this](bool checked) {
+                     zenzaiGruDeltaWeightSpinBox->setEnabled(
+                         enableZenzaiRewriterCheckBox->isChecked() && checked);
+                   });
+  QObject::connect(
+      enableZenzaiGenFallbackCheckBox, &QCheckBox::toggled,
+      [this](bool checked) {
+        const bool en = enableZenzaiRewriterCheckBox->isChecked() && checked;
+        enableZenzaiLiveGenFallbackCheckBox->setEnabled(en);
+        zenzaiGenTriggerLogProbSpinBox->setEnabled(en);
+        zenzaiGenTriggerViterbiCostSpinBox->setEnabled(en);
+        zenzaiGenPromotionCostPenaltySpinBox->setEnabled(en);
+      });
   QObject::connect(enableZenzaiPersonalizationCheckBox, &QCheckBox::toggled,
                    [this](bool checked) {
                      zenzaiPersonalizationScaleSpinBox->setEnabled(checked);
@@ -1372,6 +1446,8 @@ void ConfigDialog::DeleteGruProfile() {
   GruPenaltyConfig temp_cfg = cached_gru_config_;
   temp_cfg.gru_user_model_path =
       gruUserModelPathLineEdit->text().trimmed().toStdString();
+  temp_cfg.zenzai_user_ngram_path =
+      zenzaiUserNgramPathLineEdit->text().trimmed().toStdString();
   temp_cfg.app_profile_map =
       appProfileMapLineEdit->text().trimmed().toStdString();
   config::GruConfigManager::DeleteProfile(&temp_cfg, target_prof,
@@ -1422,11 +1498,31 @@ void ConfigDialog::SaveWidgetsToProfile(GruPenaltyConfig* p) const {
   p->instant_learning_rate = instantLearningRateSpinBox->value();
   p->instant_max_weight_delta = instantMaxWeightDeltaSpinBox->value();
 
+  p->neural_engine_mode =
+      neuralEngineModeComboBox->currentData().toString().toStdString();
+  if (p->neural_engine_mode.empty()) {
+    p->neural_engine_mode = "auto";
+  }
   p->zenzai_profile = zenzaiProfileLineEdit->text().trimmed().toStdString();
   p->zenzai_topic = zenzaiTopicLineEdit->text().trimmed().toStdString();
   p->zenzai_style = zenzaiStyleLineEdit->text().trimmed().toStdString();
   p->zenzai_preference =
       zenzaiPreferenceLineEdit->text().trimmed().toStdString();
+  p->zenzai_score_weight = zenzaiScoreWeightSpinBox->value();
+  p->enable_zenzai_gru_delta = enableZenzaiGruDeltaCheckBox->isChecked();
+  p->zenzai_gru_delta_weight = zenzaiGruDeltaWeightSpinBox->value();
+  p->zenzai_max_rerank_candidates = zenzaiMaxRerankCandidatesSpinBox->value();
+  p->zenzai_max_beam_candidates = zenzaiMaxBeamCandidatesSpinBox->value();
+  p->enable_zenzai_generation_fallback =
+      enableZenzaiGenFallbackCheckBox->isChecked();
+  p->enable_zenzai_live_generation_fallback =
+      enableZenzaiLiveGenFallbackCheckBox->isChecked();
+  p->zenzai_gen_trigger_log_prob_per_char =
+      zenzaiGenTriggerLogProbSpinBox->value();
+  p->zenzai_gen_trigger_viterbi_cost =
+      zenzaiGenTriggerViterbiCostSpinBox->value();
+  p->zenzai_gen_promotion_cost_penalty =
+      zenzaiGenPromotionCostPenaltySpinBox->value();
   p->enable_zenzai_personalization =
       enableZenzaiPersonalizationCheckBox->isChecked();
   p->zenzai_personalization_scale = zenzaiPersonalizationScaleSpinBox->value();
@@ -1463,10 +1559,21 @@ void ConfigDialog::PopulateWidgetsFromProfile(const GruPenaltyConfig& p) {
   enableInstantModeCheckBox->blockSignals(true);
   instantLearningRateSpinBox->blockSignals(true);
   instantMaxWeightDeltaSpinBox->blockSignals(true);
+  neuralEngineModeComboBox->blockSignals(true);
   zenzaiProfileLineEdit->blockSignals(true);
   zenzaiTopicLineEdit->blockSignals(true);
   zenzaiStyleLineEdit->blockSignals(true);
   zenzaiPreferenceLineEdit->blockSignals(true);
+  zenzaiScoreWeightSpinBox->blockSignals(true);
+  enableZenzaiGruDeltaCheckBox->blockSignals(true);
+  zenzaiGruDeltaWeightSpinBox->blockSignals(true);
+  zenzaiMaxRerankCandidatesSpinBox->blockSignals(true);
+  zenzaiMaxBeamCandidatesSpinBox->blockSignals(true);
+  enableZenzaiGenFallbackCheckBox->blockSignals(true);
+  enableZenzaiLiveGenFallbackCheckBox->blockSignals(true);
+  zenzaiGenTriggerLogProbSpinBox->blockSignals(true);
+  zenzaiGenTriggerViterbiCostSpinBox->blockSignals(true);
+  zenzaiGenPromotionCostPenaltySpinBox->blockSignals(true);
   enableZenzaiPersonalizationCheckBox->blockSignals(true);
   zenzaiPersonalizationScaleSpinBox->blockSignals(true);
   zenzaiInstantBoostSpinBox->blockSignals(true);
@@ -1517,11 +1624,43 @@ void ConfigDialog::PopulateWidgetsFromProfile(const GruPenaltyConfig& p) {
                             prof_to_resolve, custom_user_model)
                             .c_str()));
 
+  {
+    const std::string mode_str =
+        p.neural_engine_mode.empty() ? "auto" : p.neural_engine_mode;
+    const int mode_idx = neuralEngineModeComboBox->findData(
+        QString::fromUtf8(mode_str.c_str()));
+    neuralEngineModeComboBox->setCurrentIndex(mode_idx >= 0 ? mode_idx : 0);
+  }
   zenzaiProfileLineEdit->setText(QString::fromUtf8(p.zenzai_profile.c_str()));
   zenzaiTopicLineEdit->setText(QString::fromUtf8(p.zenzai_topic.c_str()));
   zenzaiStyleLineEdit->setText(QString::fromUtf8(p.zenzai_style.c_str()));
   zenzaiPreferenceLineEdit->setText(
       QString::fromUtf8(p.zenzai_preference.c_str()));
+  zenzaiScoreWeightSpinBox->setValue(p.zenzai_score_weight);
+  enableZenzaiGruDeltaCheckBox->setChecked(p.enable_zenzai_gru_delta);
+  zenzaiGruDeltaWeightSpinBox->setValue(p.zenzai_gru_delta_weight);
+  zenzaiGruDeltaWeightSpinBox->setEnabled(
+      enableZenzaiRewriterCheckBox->isChecked() && p.enable_zenzai_gru_delta);
+  zenzaiMaxRerankCandidatesSpinBox->setValue(p.zenzai_max_rerank_candidates);
+  zenzaiMaxBeamCandidatesSpinBox->setValue(p.zenzai_max_beam_candidates);
+  enableZenzaiGenFallbackCheckBox->setChecked(
+      p.enable_zenzai_generation_fallback);
+  enableZenzaiLiveGenFallbackCheckBox->setChecked(
+      p.enable_zenzai_live_generation_fallback);
+  zenzaiGenTriggerLogProbSpinBox->setValue(
+      p.zenzai_gen_trigger_log_prob_per_char);
+  zenzaiGenTriggerViterbiCostSpinBox->setValue(
+      p.zenzai_gen_trigger_viterbi_cost);
+  zenzaiGenPromotionCostPenaltySpinBox->setValue(
+      p.zenzai_gen_promotion_cost_penalty);
+  {
+    const bool gen_en = enableZenzaiRewriterCheckBox->isChecked() &&
+                        p.enable_zenzai_generation_fallback;
+    enableZenzaiLiveGenFallbackCheckBox->setEnabled(gen_en);
+    zenzaiGenTriggerLogProbSpinBox->setEnabled(gen_en);
+    zenzaiGenTriggerViterbiCostSpinBox->setEnabled(gen_en);
+    zenzaiGenPromotionCostPenaltySpinBox->setEnabled(gen_en);
+  }
   enableZenzaiPersonalizationCheckBox->setChecked(
       p.enable_zenzai_personalization);
   zenzaiPersonalizationScaleSpinBox->setValue(p.zenzai_personalization_scale);
@@ -1556,10 +1695,21 @@ void ConfigDialog::PopulateWidgetsFromProfile(const GruPenaltyConfig& p) {
   enableInstantModeCheckBox->blockSignals(false);
   instantLearningRateSpinBox->blockSignals(false);
   instantMaxWeightDeltaSpinBox->blockSignals(false);
+  neuralEngineModeComboBox->blockSignals(false);
   zenzaiProfileLineEdit->blockSignals(false);
   zenzaiTopicLineEdit->blockSignals(false);
   zenzaiStyleLineEdit->blockSignals(false);
   zenzaiPreferenceLineEdit->blockSignals(false);
+  zenzaiScoreWeightSpinBox->blockSignals(false);
+  enableZenzaiGruDeltaCheckBox->blockSignals(false);
+  zenzaiGruDeltaWeightSpinBox->blockSignals(false);
+  zenzaiMaxRerankCandidatesSpinBox->blockSignals(false);
+  zenzaiMaxBeamCandidatesSpinBox->blockSignals(false);
+  enableZenzaiGenFallbackCheckBox->blockSignals(false);
+  enableZenzaiLiveGenFallbackCheckBox->blockSignals(false);
+  zenzaiGenTriggerLogProbSpinBox->blockSignals(false);
+  zenzaiGenTriggerViterbiCostSpinBox->blockSignals(false);
+  zenzaiGenPromotionCostPenaltySpinBox->blockSignals(false);
   enableZenzaiPersonalizationCheckBox->blockSignals(false);
   zenzaiPersonalizationScaleSpinBox->blockSignals(false);
   zenzaiInstantBoostSpinBox->blockSignals(false);
@@ -1634,19 +1784,23 @@ void ConfigDialog::LoadGruConfigToUi(const GruPenaltyConfig& gru_config) {
   // Global settings
   enableZenzaiRewriterCheckBox->setChecked(gru_config.enable_zenzai_rewriter);
   {
-    const int mode_idx = neuralEngineModeComboBox->findData(
-        QString::fromUtf8(gru_config.neural_engine_mode.c_str()));
-    neuralEngineModeComboBox->setCurrentIndex(mode_idx >= 0 ? mode_idx : 0);
-  }
-  {
     const int ver_idx = zenzaiPromptVersionComboBox->findData(
         QString::fromUtf8(gru_config.zenzai_prompt_version.c_str()));
     zenzaiPromptVersionComboBox->setCurrentIndex(ver_idx >= 0 ? ver_idx : 0);
   }
   zenzaiLiveLatencyBudgetSpinBox->setValue(
       gru_config.zenzai_live_latency_budget_ms);
+  zenzaiLiveTimeoutSpinBox->setValue(gru_config.zenzai_live_timeout_ms);
+  zenzaiConversionTimeoutSpinBox->setValue(
+      gru_config.zenzai_conversion_timeout_ms);
   zenzaiLiveEscalationMinCharsSpinBox->setValue(
       gru_config.zenzai_live_escalation_min_chars);
+  zenzaiLiveLowConfidenceMarginSpinBox->setValue(
+      gru_config.zenzai_live_low_confidence_margin);
+  zenzaiMaxLeftContextCharsSpinBox->setValue(
+      gru_config.zenzai_max_left_context_chars);
+  zenzaiMaxRightContextCharsSpinBox->setValue(
+      gru_config.zenzai_max_right_context_chars);
   zenzaiThreadsSpinBox->setValue(gru_config.zenzai_threads);
   zenzaiGpuLayersSpinBox->setValue(gru_config.zenzai_gpu_layers);
 
@@ -1654,13 +1808,23 @@ void ConfigDialog::LoadGruConfigToUi(const GruPenaltyConfig& gru_config) {
   neuralEngineModeComboBox->setEnabled(zenz_en);
   zenzaiPromptVersionComboBox->setEnabled(zenz_en);
   zenzaiLiveLatencyBudgetSpinBox->setEnabled(zenz_en);
+  zenzaiLiveTimeoutSpinBox->setEnabled(zenz_en);
+  zenzaiConversionTimeoutSpinBox->setEnabled(zenz_en);
   zenzaiLiveEscalationMinCharsSpinBox->setEnabled(zenz_en);
+  zenzaiLiveLowConfidenceMarginSpinBox->setEnabled(zenz_en);
+  zenzaiMaxLeftContextCharsSpinBox->setEnabled(zenz_en);
+  zenzaiMaxRightContextCharsSpinBox->setEnabled(zenz_en);
   zenzaiThreadsSpinBox->setEnabled(zenz_en);
   zenzaiGpuLayersSpinBox->setEnabled(zenz_en);
   zenzaiProfileLineEdit->setEnabled(zenz_en);
   zenzaiTopicLineEdit->setEnabled(zenz_en);
   zenzaiStyleLineEdit->setEnabled(zenz_en);
   zenzaiPreferenceLineEdit->setEnabled(zenz_en);
+  zenzaiScoreWeightSpinBox->setEnabled(zenz_en);
+  enableZenzaiGruDeltaCheckBox->setEnabled(zenz_en);
+  zenzaiMaxRerankCandidatesSpinBox->setEnabled(zenz_en);
+  zenzaiMaxBeamCandidatesSpinBox->setEnabled(zenz_en);
+  enableZenzaiGenFallbackCheckBox->setEnabled(zenz_en);
 
   enableGruRewriterCheckBox->setChecked(gru_config.enable_gru_rewriter);
   enableLiveConversionCheckBox->setChecked(gru_config.enable_live_conversion);
@@ -1719,19 +1883,22 @@ GruPenaltyConfig ConfigDialog::CollectGruConfigFromUi() const {
   GruPenaltyConfig cfg = cached_gru_config_;
 
   cfg.enable_zenzai_rewriter = enableZenzaiRewriterCheckBox->isChecked();
-  cfg.neural_engine_mode =
-      neuralEngineModeComboBox->currentData().toString().toStdString();
-  if (cfg.neural_engine_mode.empty()) {
-    cfg.neural_engine_mode = "auto";
-  }
   cfg.zenzai_prompt_version =
       zenzaiPromptVersionComboBox->currentData().toString().toStdString();
   if (cfg.zenzai_prompt_version.empty()) {
     cfg.zenzai_prompt_version = "v3";
   }
   cfg.zenzai_live_latency_budget_ms = zenzaiLiveLatencyBudgetSpinBox->value();
+  cfg.zenzai_live_timeout_ms = zenzaiLiveTimeoutSpinBox->value();
+  cfg.zenzai_conversion_timeout_ms = zenzaiConversionTimeoutSpinBox->value();
   cfg.zenzai_live_escalation_min_chars =
       zenzaiLiveEscalationMinCharsSpinBox->value();
+  cfg.zenzai_live_low_confidence_margin =
+      zenzaiLiveLowConfidenceMarginSpinBox->value();
+  cfg.zenzai_max_left_context_chars =
+      zenzaiMaxLeftContextCharsSpinBox->value();
+  cfg.zenzai_max_right_context_chars =
+      zenzaiMaxRightContextCharsSpinBox->value();
   cfg.zenzai_threads = zenzaiThreadsSpinBox->value();
   cfg.zenzai_gpu_layers = zenzaiGpuLayersSpinBox->value();
 
@@ -1818,10 +1985,25 @@ GruPenaltyConfig ConfigDialog::CollectGruConfigFromUi() const {
     cfg.enable_instant_mode = def.enable_instant_mode;
     cfg.instant_learning_rate = def.instant_learning_rate;
     cfg.instant_max_weight_delta = def.instant_max_weight_delta;
+    cfg.neural_engine_mode = def.neural_engine_mode;
     cfg.zenzai_profile = def.zenzai_profile;
     cfg.zenzai_topic = def.zenzai_topic;
     cfg.zenzai_style = def.zenzai_style;
     cfg.zenzai_preference = def.zenzai_preference;
+    cfg.zenzai_score_weight = def.zenzai_score_weight;
+    cfg.enable_zenzai_gru_delta = def.enable_zenzai_gru_delta;
+    cfg.zenzai_gru_delta_weight = def.zenzai_gru_delta_weight;
+    cfg.zenzai_max_rerank_candidates = def.zenzai_max_rerank_candidates;
+    cfg.zenzai_max_beam_candidates = def.zenzai_max_beam_candidates;
+    cfg.enable_zenzai_generation_fallback =
+        def.enable_zenzai_generation_fallback;
+    cfg.enable_zenzai_live_generation_fallback =
+        def.enable_zenzai_live_generation_fallback;
+    cfg.zenzai_gen_trigger_log_prob_per_char =
+        def.zenzai_gen_trigger_log_prob_per_char;
+    cfg.zenzai_gen_trigger_viterbi_cost = def.zenzai_gen_trigger_viterbi_cost;
+    cfg.zenzai_gen_promotion_cost_penalty =
+        def.zenzai_gen_promotion_cost_penalty;
     cfg.enable_zenzai_personalization = def.enable_zenzai_personalization;
     cfg.zenzai_personalization_scale = def.zenzai_personalization_scale;
     cfg.zenzai_instant_boost = def.zenzai_instant_boost;
@@ -1834,14 +2016,21 @@ GruPenaltyConfig ConfigDialog::CollectGruConfigFromUi() const {
     if (kv.first == "default") continue;
     GruPenaltyConfig prof_copy = kv.second;
     prof_copy.enable_zenzai_rewriter = cfg.enable_zenzai_rewriter;
-    prof_copy.neural_engine_mode = cfg.neural_engine_mode;
     prof_copy.zenzai_model_path = cfg.zenzai_model_path;
     prof_copy.zenzai_prompt_version = cfg.zenzai_prompt_version;
+    prof_copy.zenzai_max_left_context_chars =
+        cfg.zenzai_max_left_context_chars;
+    prof_copy.zenzai_max_right_context_chars =
+        cfg.zenzai_max_right_context_chars;
     prof_copy.zenzai_threads = cfg.zenzai_threads;
     prof_copy.zenzai_gpu_layers = cfg.zenzai_gpu_layers;
     prof_copy.zenzai_live_latency_budget_ms = cfg.zenzai_live_latency_budget_ms;
+    prof_copy.zenzai_live_timeout_ms = cfg.zenzai_live_timeout_ms;
+    prof_copy.zenzai_conversion_timeout_ms = cfg.zenzai_conversion_timeout_ms;
     prof_copy.zenzai_live_escalation_min_chars =
         cfg.zenzai_live_escalation_min_chars;
+    prof_copy.zenzai_live_low_confidence_margin =
+        cfg.zenzai_live_low_confidence_margin;
     prof_copy.zenzai_user_ngram_path = cfg.zenzai_user_ngram_path;
     cfg.profiles[kv.first] = std::move(prof_copy);
   }
@@ -2165,15 +2354,15 @@ void ConfigDialog::RefreshConversionStatsUi() {
   if (neural_total == 0) {
     neural_str =
         is_ja
-            ? QString::fromUtf8("Zenzai: 0回 / GRU: 0回 (投機成功: 0回, タイムアウト: 0回)")
-            : QString::fromUtf8("Zenzai: 0 / GRU: 0 (Speculative Hits: 0, Timeouts: 0)");
+            ? QString::fromUtf8("Zenzai: 0回 / GRU: 0回 (GRU一致: 0回, タイムアウト: 0回)")
+            : QString::fromUtf8("Zenzai: 0 / GRU: 0 (GRU Top-1 Match: 0, Timeouts: 0)");
   } else {
     const double zenzai_rate = stats.routing.ZenzaiUsageRate() * 100.0;
     const double spec_rate = stats.routing.SpeculativeHitRate() * 100.0;
     neural_str =
         is_ja
             ? QString::fromUtf8(
-                  "Zenzai: %1回 (%2 %) / GRU: %3回 (投機成功: %4回 [%5 %], タイムアウト: %6回)")
+                  "Zenzai: %1回 (%2 %) / GRU: %3回 (GRU一致: %4回 [%5 %], タイムアウト: %6回)")
                   .arg(stats.routing.zenzai_used_count)
                   .arg(zenzai_rate, 0, 'f', 1)
                   .arg(stats.routing.gru_used_count)
@@ -2181,7 +2370,7 @@ void ConfigDialog::RefreshConversionStatsUi() {
                   .arg(spec_rate, 0, 'f', 1)
                   .arg(stats.routing.zenzai_timeout_count)
             : QString::fromUtf8(
-                  "Zenzai: %1 (%2 %) / GRU: %3 (Spec Hits: %4 [%5 %], Timeouts: %6)")
+                  "Zenzai: %1 (%2 %) / GRU: %3 (GRU Top-1 Match: %4 [%5 %], Timeouts: %6)")
                   .arg(stats.routing.zenzai_used_count)
                   .arg(zenzai_rate, 0, 'f', 1)
                   .arg(stats.routing.gru_used_count)

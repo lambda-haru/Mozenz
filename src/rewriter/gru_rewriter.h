@@ -30,11 +30,13 @@
 #ifndef MOZC_REWRITER_GRU_REWRITER_H_
 #define MOZC_REWRITER_GRU_REWRITER_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "absl/base/thread_annotations.h"
 #include "absl/flags/declare.h"
@@ -73,6 +75,13 @@ class ImmutableConverterInterface;
 
 class GruRewriter : public RewriterInterface {
  public:
+  struct BeamPathSnapshot {
+    std::vector<std::string> segment_values;
+    std::string text;
+    int32_t total_viterbi_cost = 0;
+    double total_penalty = 0.0;
+  };
+
   explicit GruRewriter(const ImmutableConverterInterface* immutable_converter = nullptr);
   ~GruRewriter() override;
 
@@ -138,6 +147,22 @@ class GruRewriter : public RewriterInterface {
     absl::MutexLock l(margin_mutex_);
     return last_confidence_margin_;
   }
+
+  uint64_t weights_epoch() const {
+    absl::MutexLock l(mutex_);
+    return weights_epoch_;
+  }
+
+  bool HasUserWeightsDelta() const;
+
+  std::vector<float> ScoreCandidateDeltas(
+      absl::string_view prefix_context,
+      const std::vector<std::string>& candidates) const;
+
+  double ComputeCandidatePenalty(const Segment::Candidate& cand) const;
+
+  std::vector<BeamPathSnapshot> GetLastBeamPathsForSpan(
+      const Segments& segments, size_t span_start, size_t span_end) const;
 
  private:
   struct ResegmentResult {
@@ -216,6 +241,17 @@ class GruRewriter : public RewriterInterface {
   mutable int32_t unsaved_updates_count_ ABSL_GUARDED_BY(mutex_) = 0;
   mutable bool loaded_has_user_model_ ABSL_GUARDED_BY(mutex_) = false;
   mutable bool is_initialized_ ABSL_GUARDED_BY(mutex_) = false;
+  mutable uint64_t weights_epoch_ ABSL_GUARDED_BY(mutex_) = 0;
+
+  mutable absl::Mutex beam_mutex_;
+  mutable std::vector<std::string> last_beam_keys_ ABSL_GUARDED_BY(beam_mutex_);
+  mutable size_t last_beam_start_seg_idx_ ABSL_GUARDED_BY(beam_mutex_) = 0;
+  struct StoredBeamPath {
+    std::vector<std::string> segment_values;
+    std::vector<double> segment_penalties;
+  };
+  mutable std::vector<StoredBeamPath> last_beam_paths_
+      ABSL_GUARDED_BY(beam_mutex_);
 
   mutable double alpha_base_ ABSL_GUARDED_BY(mutex_) = 800.0;
   mutable double alpha_anchor_ ABSL_GUARDED_BY(mutex_) = 800.0;

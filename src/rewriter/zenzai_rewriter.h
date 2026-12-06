@@ -36,6 +36,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include "absl/base/thread_annotations.h"
 #include "absl/flags/declare.h"
@@ -60,10 +61,10 @@ namespace mozc {
 class GruRewriter;
 class ImmutableConverterInterface;
 
-// Hybrid neural kana-kanji rewriter combining Zenzai (llama.cpp GGUF) with
-// GruRewriter via Policy 1 adaptive routing, Speculative Verification over
-// GRU's top-1 draft, EnglishFallbackRewriter context preservation, and
-// per-profile Personal N-gram online adaptation.
+// Hybrid neural kana-kanji rewriter combining Mozc dictionary/GRU candidates
+// with Zenzai (llama.cpp GGUF) batch log-probability scoring, GRU learning
+// delta (Δ_GRU) fusion, Policy 1 adaptive routing, and per-profile Personal
+// N-gram online adaptation.
 class ZenzaiRewriter : public RewriterInterface {
  public:
   explicit ZenzaiRewriter(
@@ -132,10 +133,26 @@ class ZenzaiRewriter : public RewriterInterface {
   }
 
  private:
-  struct CacheEntry {
+  struct ScoreCacheEntry {
+    std::string prompt;
+    std::string candidate;
+    uint64_t ngram_epoch = 0;
+    float log_prob = 0.0f;
+  };
+
+  struct GenCacheEntry {
     std::string prompt;
     uint64_t ngram_epoch = 0;
-    zenzai::ZenzaiResult result;
+    bool ok = false;
+    std::string output_text;
+    float sum_log_prob = 0.0f;
+  };
+
+  struct SpanRerankOutcome {
+    bool modified = false;
+    bool used_zenzai = false;
+    bool speculative_hit = false;
+    bool timed_out = false;
   };
 
   struct RuntimeSnapshot {
@@ -160,19 +177,34 @@ class ZenzaiRewriter : public RewriterInterface {
   RuntimeSnapshot MakeRuntimeSnapshotLocked() const
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
 
-  std::optional<zenzai::ZenzaiResult> LookupCacheLocked(
-      absl::string_view prompt, uint64_t epoch) const
+  std::optional<float> LookupScoreCacheLocked(absl::string_view prompt,
+                                              absl::string_view candidate,
+                                              uint64_t epoch) const
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
-  void StoreCacheLocked(std::string prompt, uint64_t epoch,
-                        const zenzai::ZenzaiResult& result) const
+  void StoreScoreCacheLocked(std::string prompt, std::string candidate,
+                             uint64_t epoch, float log_prob) const
+      ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  const GenCacheEntry* LookupGenCacheLocked(absl::string_view prompt,
+                                            uint64_t epoch) const
+      ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  void StoreGenCacheLocked(std::string prompt, uint64_t epoch, bool ok,
+                           std::string output_text, float sum_log_prob) const
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   void ClearCacheLocked() const ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
 
-  zenzai::ZenzaiResult ConvertSpan(const zenzai::PromptInput& prompt,
-                                   absl::string_view draft_text,
-                                   const RuntimeSnapshot& snap,
-                                   int32_t timeout_ms,
-                                   bool record_router_outcome) const;
+  zenzai::ZenzaiScoreResult ScoreSpanCandidates(
+      const zenzai::PromptInput& prompt,
+      const std::vector<std::string>& candidates, const RuntimeSnapshot& snap,
+      int32_t timeout_ms, bool record_router_outcome) const;
+
+  std::optional<std::pair<std::string, float>> GenerateSpanCandidate(
+      const zenzai::PromptInput& prompt, const RuntimeSnapshot& snap,
+      int32_t remaining_ms) const;
+
+  SpanRerankOutcome RerankSpanWithZenzai(
+      Segments* segments, size_t span_start, size_t span_end,
+      const zenzai::PromptInput& prompt, const RuntimeSnapshot& snap,
+      int32_t timeout_ms, bool is_live_conversion) const;
 
   std::optional<ResizeSegmentsRequest> CheckResizeInternal(
       const ConversionRequest& request, const Segments& segments,
@@ -201,10 +233,12 @@ class ZenzaiRewriter : public RewriterInterface {
   mutable uint64_t loaded_vocab_fp_ ABSL_GUARDED_BY(mutex_) = 0;
   mutable bool ngram_loaded_ ABSL_GUARDED_BY(mutex_) = false;
   mutable bool ngram_dirty_ ABSL_GUARDED_BY(mutex_) = false;
+  mutable bool loaded_has_ngram_file_ ABSL_GUARDED_BY(mutex_) = false;
   mutable uint64_t personal_ngram_epoch_ ABSL_GUARDED_BY(mutex_) = 1;
   mutable uint64_t last_revert_id_ ABSL_GUARDED_BY(mutex_) = 0;
 
-  mutable std::list<CacheEntry> inference_cache_ ABSL_GUARDED_BY(mutex_);
+  mutable std::list<ScoreCacheEntry> score_cache_ ABSL_GUARDED_BY(mutex_);
+  mutable std::list<GenCacheEntry> gen_cache_ ABSL_GUARDED_BY(mutex_);
   mutable std::string last_live_key_ ABSL_GUARDED_BY(mutex_);
   mutable bool last_used_zenzai_ ABSL_GUARDED_BY(mutex_) = false;
   mutable bool last_speculative_hit_ ABSL_GUARDED_BY(mutex_) = false;

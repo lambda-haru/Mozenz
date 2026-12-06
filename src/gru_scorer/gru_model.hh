@@ -211,6 +211,23 @@ public:
                               std::string_view prefix) const;
 
     /**
+     * @brief Compute prefix context using immutable base weights.
+     * Reuses active ComputeContext() when no cell-weight delta exists.
+     */
+    GruContext ComputeBaseContext(const charindex::CharIndex &indexer,
+                                  std::string_view prefix) const;
+
+    /**
+     * @brief Score learning delta (log P_user - log P_base) of a UTF-8 string
+     * given preceding active and base contexts.
+     */
+    float ScoreDeltaWithContext(const charindex::CharIndex &indexer,
+                                std::string_view utf8_str,
+                                const GruContext &user_ctx,
+                                const GruContext &base_ctx,
+                                bool normalize = false) const;
+
+    /**
      * @brief Score a UTF-8 string given a preceding GruContext.
      *
      * If context is empty, starts from <bos> and zeros hidden state (same as ScoreString).
@@ -249,6 +266,8 @@ public:
     uint32_t hidden_size() const noexcept { return hidden_size_; }
     bool is_fp16_active() const noexcept { return use_fp16_; }
     bool has_precomputed_input_gates() const noexcept { return precomputed_gi_ != nullptr; }
+    bool has_user_delta() const noexcept { return has_user_delta_; }
+    bool is_output_only_delta() const noexcept { return is_output_only_delta_; }
 
 private:
     struct AlignedDeleter
@@ -264,6 +283,24 @@ private:
                         const float *h_prev,
                         float *h_next) const;
 
+    void ForwardGruCellWithWeights(uint16_t token_id,
+                                   const float *h_prev,
+                                   float *h_next,
+                                   const float *w_emb,
+                                   const float *w_ih,
+                                   const float *w_hh,
+                                   const float *b_ih,
+                                   const float *b_hh,
+                                   const float *precomputed_gi) const;
+
+    float ComputeTargetLogProbFromHidden(const float *h_next,
+                                         uint16_t target_token,
+                                         const float *w_out,
+                                         const float *b_out,
+                                         bool allow_fp16) const;
+
+    void RefreshDeltaFlags();
+
     /**
      * @brief Precomputes W_ih * e_v + b_ih for all tokens v in [0, vocab_size - 1].
      * Eliminates ~200,000 FLOPs (Gemv for input gates) per GRU inference step.
@@ -278,6 +315,8 @@ private:
     bool is_loaded_ = false;
     bool has_revert_snapshot_ = false;
     bool use_fp16_ = false;
+    bool has_user_delta_ = false;
+    bool is_output_only_delta_ = true;
     uint32_t vocab_size_ = 0;
     uint32_t hidden_size_ = 0;
     size_t total_elements_ = 0;
@@ -301,6 +340,15 @@ private:
     float *b_hh_ = nullptr;  // [3 * hidden_size]
     float *w_out_ = nullptr; // [vocab_size, hidden_size]
     float *b_out_ = nullptr; // [vocab_size]
+
+    // Read-only pointers into base_weights_buffer_
+    const float *base_w_emb_ = nullptr;
+    const float *base_w_ih_  = nullptr;
+    const float *base_w_hh_  = nullptr;
+    const float *base_b_ih_  = nullptr;
+    const float *base_b_hh_  = nullptr;
+    const float *base_w_out_ = nullptr;
+    const float *base_b_out_ = nullptr;
 };
 
 } // namespace gruscorer

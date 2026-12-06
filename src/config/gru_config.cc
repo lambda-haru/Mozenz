@@ -1009,6 +1009,18 @@ GruPenaltyConfig GruConfigManager::GetEffectiveProfileConfig(
     eff.zenzai_conversion_timeout_ms = p.zenzai_conversion_timeout_ms;
     eff.zenzai_live_escalation_min_chars = p.zenzai_live_escalation_min_chars;
     eff.zenzai_live_low_confidence_margin = p.zenzai_live_low_confidence_margin;
+    eff.zenzai_score_weight = p.zenzai_score_weight;
+    eff.enable_zenzai_gru_delta = p.enable_zenzai_gru_delta;
+    eff.zenzai_gru_delta_weight = p.zenzai_gru_delta_weight;
+    eff.zenzai_max_rerank_candidates = p.zenzai_max_rerank_candidates;
+    eff.zenzai_max_beam_candidates = p.zenzai_max_beam_candidates;
+    eff.enable_zenzai_generation_fallback = p.enable_zenzai_generation_fallback;
+    eff.enable_zenzai_live_generation_fallback =
+        p.enable_zenzai_live_generation_fallback;
+    eff.zenzai_gen_trigger_log_prob_per_char =
+        p.zenzai_gen_trigger_log_prob_per_char;
+    eff.zenzai_gen_trigger_viterbi_cost = p.zenzai_gen_trigger_viterbi_cost;
+    eff.zenzai_gen_promotion_cost_penalty = p.zenzai_gen_promotion_cost_penalty;
     eff.enable_zenzai_personalization = p.enable_zenzai_personalization;
     eff.zenzai_personalization_scale = p.zenzai_personalization_scale;
     eff.zenzai_instant_boost = p.zenzai_instant_boost;
@@ -1728,6 +1740,20 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
       "zenzai_live_escalation_min_chars = %d\n"
       "zenzai_live_low_confidence_margin = %.1f\n"
       "\n"
+      "# 【Zenzai 候補リランキング & GRU 学習差分 (Δ_GRU) 融合設定】\n"
+      "zenzai_score_weight = %.1f\n"
+      "enable_zenzai_gru_delta = %s\n"
+      "zenzai_gru_delta_weight = %.1f\n"
+      "zenzai_max_rerank_candidates = %d\n"
+      "zenzai_max_beam_candidates = %d\n"
+      "\n"
+      "# 【Zenzai 未知語・条件付き生成フォールバック (Phase 2 / 案B)】\n"
+      "enable_zenzai_generation_fallback = %s\n"
+      "enable_zenzai_live_generation_fallback = %s\n"
+      "zenzai_gen_trigger_log_prob_per_char = %.2f\n"
+      "zenzai_gen_trigger_viterbi_cost = %d\n"
+      "zenzai_gen_promotion_cost_penalty = %.1f\n"
+      "\n"
       "# 【Zenzai 個人 N-gram パーソナライズ学習】\n"
       "enable_zenzai_personalization = %s\n"
       "zenzai_personalization_scale = %.2f\n"
@@ -1750,6 +1776,16 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
       config.zenzai_conversion_timeout_ms,
       config.zenzai_live_escalation_min_chars,
       config.zenzai_live_low_confidence_margin,
+      config.zenzai_score_weight,
+      config.enable_zenzai_gru_delta ? "true" : "false",
+      config.zenzai_gru_delta_weight,
+      config.zenzai_max_rerank_candidates,
+      config.zenzai_max_beam_candidates,
+      config.enable_zenzai_generation_fallback ? "true" : "false",
+      config.enable_zenzai_live_generation_fallback ? "true" : "false",
+      config.zenzai_gen_trigger_log_prob_per_char,
+      config.zenzai_gen_trigger_viterbi_cost,
+      config.zenzai_gen_promotion_cost_penalty,
       config.enable_zenzai_personalization ? "true" : "false",
       config.zenzai_personalization_scale,
       config.zenzai_instant_boost,
@@ -1864,6 +1900,64 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
     }
     if (p.zenzai_preference != config.zenzai_preference) {
       result += absl::StrFormat("zenzai_preference = %s\n", p.zenzai_preference);
+    }
+    if (p.zenzai_score_weight != config.zenzai_score_weight) {
+      result += absl::StrFormat("zenzai_score_weight = %.1f\n", p.zenzai_score_weight);
+    }
+    if (p.enable_zenzai_gru_delta != config.enable_zenzai_gru_delta) {
+      result += absl::StrFormat("enable_zenzai_gru_delta = %s\n",
+                                p.enable_zenzai_gru_delta ? "true" : "false");
+    }
+    if (p.zenzai_gru_delta_weight != config.zenzai_gru_delta_weight) {
+      result += absl::StrFormat("zenzai_gru_delta_weight = %.1f\n",
+                                p.zenzai_gru_delta_weight);
+    }
+    if (p.zenzai_max_rerank_candidates != config.zenzai_max_rerank_candidates) {
+      result += absl::StrFormat("zenzai_max_rerank_candidates = %d\n",
+                                p.zenzai_max_rerank_candidates);
+    }
+    if (p.zenzai_max_beam_candidates != config.zenzai_max_beam_candidates) {
+      result += absl::StrFormat("zenzai_max_beam_candidates = %d\n",
+                                p.zenzai_max_beam_candidates);
+    }
+    if (p.enable_zenzai_generation_fallback !=
+        config.enable_zenzai_generation_fallback) {
+      result += absl::StrFormat(
+          "enable_zenzai_generation_fallback = %s\n",
+          p.enable_zenzai_generation_fallback ? "true" : "false");
+    }
+    if (p.enable_zenzai_live_generation_fallback !=
+        config.enable_zenzai_live_generation_fallback) {
+      result += absl::StrFormat(
+          "enable_zenzai_live_generation_fallback = %s\n",
+          p.enable_zenzai_live_generation_fallback ? "true" : "false");
+    }
+    if (p.zenzai_gen_trigger_log_prob_per_char !=
+        config.zenzai_gen_trigger_log_prob_per_char) {
+      result += absl::StrFormat("zenzai_gen_trigger_log_prob_per_char = %.2f\n",
+                                p.zenzai_gen_trigger_log_prob_per_char);
+    }
+    if (p.zenzai_gen_trigger_viterbi_cost !=
+        config.zenzai_gen_trigger_viterbi_cost) {
+      result += absl::StrFormat("zenzai_gen_trigger_viterbi_cost = %d\n",
+                                p.zenzai_gen_trigger_viterbi_cost);
+    }
+    if (p.zenzai_gen_promotion_cost_penalty !=
+        config.zenzai_gen_promotion_cost_penalty) {
+      result += absl::StrFormat("zenzai_gen_promotion_cost_penalty = %.1f\n",
+                                p.zenzai_gen_promotion_cost_penalty);
+    }
+    if (p.enable_zenzai_personalization != config.enable_zenzai_personalization) {
+      result += absl::StrFormat("enable_zenzai_personalization = %s\n",
+                                p.enable_zenzai_personalization ? "true" : "false");
+    }
+    if (p.zenzai_personalization_scale != config.zenzai_personalization_scale) {
+      result += absl::StrFormat("zenzai_personalization_scale = %.2f\n",
+                                p.zenzai_personalization_scale);
+    }
+    if (p.zenzai_instant_boost != config.zenzai_instant_boost) {
+      result += absl::StrFormat("zenzai_instant_boost = %.2f\n",
+                                p.zenzai_instant_boost);
     }
   }
 
@@ -2148,11 +2242,47 @@ void GruConfigManager::EnsureConfigFileExists(const std::string& path) {
         "\n# 【Zenzai 個人 N-gram パーソナライズ学習の有効化】 (初期値: true)\n"
         "enable_zenzai_personalization = true\n";
   }
+  if (content.find("zenzai_score_weight") == std::string::npos) {
+    append_content +=
+        "\n# 【Zenzai 候補リランキング & GRU 学習差分 (Δ_GRU) 融合設定】\n"
+        "zenzai_score_weight = 600.0\n";
+  }
+  if (content.find("enable_zenzai_gru_delta") == std::string::npos) {
+    append_content += "enable_zenzai_gru_delta = true\n";
+  }
+  if (content.find("zenzai_gru_delta_weight") == std::string::npos) {
+    append_content += "zenzai_gru_delta_weight = 600.0\n";
+  }
+  if (content.find("zenzai_max_rerank_candidates") == std::string::npos) {
+    append_content += "zenzai_max_rerank_candidates = 6\n";
+  }
+  if (content.find("zenzai_max_beam_candidates") == std::string::npos) {
+    append_content += "zenzai_max_beam_candidates = 5\n";
+  }
+  if (content.find("enable_zenzai_generation_fallback") == std::string::npos) {
+    append_content +=
+        "\n# 【Zenzai 未知語・条件付き生成フォールバック (Phase 2 / 案B)】\n"
+        "enable_zenzai_generation_fallback = true\n";
+  }
+  if (content.find("enable_zenzai_live_generation_fallback") ==
+      std::string::npos) {
+    append_content += "enable_zenzai_live_generation_fallback = true\n";
+  }
+  if (content.find("zenzai_gen_trigger_log_prob_per_char") ==
+      std::string::npos) {
+    append_content += "zenzai_gen_trigger_log_prob_per_char = -0.55\n";
+  }
+  if (content.find("zenzai_gen_trigger_viterbi_cost") == std::string::npos) {
+    append_content += "zenzai_gen_trigger_viterbi_cost = 9000\n";
+  }
+  if (content.find("zenzai_gen_promotion_cost_penalty") == std::string::npos) {
+    append_content += "zenzai_gen_promotion_cost_penalty = 1200.0\n";
+  }
 
   if (!append_content.empty()) {
     std::ofstream ofs(path, std::ios::app);
     if (ofs.is_open()) {
-      ofs << append_content;
+      ofs << "\n[root]\n" << append_content;
       LOG(INFO) << "GruConfigManager: Appended missing config options to: " << path;
     }
   }
@@ -2411,6 +2541,45 @@ void ApplyConfigKeyValue(GruPenaltyConfig* config,
     if (absl::SimpleAtob(val, &b)) config->enable_zenzai_personalization = b;
     return;
   }
+  if (key == "enable_zenzai_gru_delta") {
+    bool b = true;
+    if (absl::SimpleAtob(val, &b)) config->enable_zenzai_gru_delta = b;
+    return;
+  }
+  if (key == "enable_zenzai_generation_fallback") {
+    bool b = true;
+    if (absl::SimpleAtob(val, &b)) config->enable_zenzai_generation_fallback = b;
+    return;
+  }
+  if (key == "enable_zenzai_live_generation_fallback") {
+    bool b = true;
+    if (absl::SimpleAtob(val, &b)) {
+      config->enable_zenzai_live_generation_fallback = b;
+    }
+    return;
+  }
+  if (key == "zenzai_gen_trigger_viterbi_cost") {
+    int32_t v = 9000;
+    if (absl::SimpleAtoi(val, &v)) {
+      config->zenzai_gen_trigger_viterbi_cost =
+          std::clamp<int32_t>(v, 0, 100000);
+    }
+    return;
+  }
+  if (key == "zenzai_max_rerank_candidates") {
+    int32_t v = 6;
+    if (absl::SimpleAtoi(val, &v)) {
+      config->zenzai_max_rerank_candidates = std::clamp<int32_t>(v, 2, 10);
+    }
+    return;
+  }
+  if (key == "zenzai_max_beam_candidates") {
+    int32_t v = 5;
+    if (absl::SimpleAtoi(val, &v)) {
+      config->zenzai_max_beam_candidates = std::clamp<int32_t>(v, 2, 8);
+    }
+    return;
+  }
   if (key == "zenzai_max_left_context_chars") {
     int32_t v = 64;
     if (absl::SimpleAtoi(val, &v) && v >= 0) config->zenzai_max_left_context_chars = v;
@@ -2437,7 +2606,7 @@ void ApplyConfigKeyValue(GruPenaltyConfig* config,
     return;
   }
   if (key == "zenzai_live_timeout_ms") {
-    int32_t v = 80;
+    int32_t v = 120;
     if (absl::SimpleAtoi(val, &v) && v >= 1) config->zenzai_live_timeout_ms = v;
     return;
   }
@@ -2460,6 +2629,14 @@ void ApplyConfigKeyValue(GruPenaltyConfig* config,
       config->instant_max_weight_delta = d;
     } else if (key == "zenzai_live_low_confidence_margin") {
       config->zenzai_live_low_confidence_margin = d;
+    } else if (key == "zenzai_score_weight") {
+      config->zenzai_score_weight = std::max(0.0, d);
+    } else if (key == "zenzai_gru_delta_weight") {
+      config->zenzai_gru_delta_weight = std::max(0.0, d);
+    } else if (key == "zenzai_gen_trigger_log_prob_per_char") {
+      config->zenzai_gen_trigger_log_prob_per_char = std::clamp(d, -10.0, 0.0);
+    } else if (key == "zenzai_gen_promotion_cost_penalty") {
+      config->zenzai_gen_promotion_cost_penalty = std::clamp(d, 0.0, 50000.0);
     } else if (key == "zenzai_personalization_scale") {
       config->zenzai_personalization_scale = d;
     } else if (key == "zenzai_instant_boost") {

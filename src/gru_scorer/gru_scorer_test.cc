@@ -567,6 +567,87 @@ void TestInstantModeAndSwapUserWeights()
     std::cout << "[Test] TestInstantModeAndSwapUserWeights passed!" << std::endl;
 }
 
+void TestLearningDeltaAndBaseComparison()
+{
+    std::cout << "[Test] Running TestLearningDeltaAndBaseComparison..." << std::endl;
+
+    gruscorer::GruModel model;
+    const std::string model_path = FindDataFile("dummy_model.bin");
+    const std::string chardata_path = FindDataFile("chardata.bin");
+    ENSURE(model.LoadModel(model_path));
+
+    charindex::CharIndex indexer;
+    ENSURE(indexer.LoadFile(chardata_path));
+
+    const std::string prefix = "わたしは";
+    const std::string target = "にほん";
+
+    ENSURE(!model.has_user_delta() && "Fresh model must have no user delta");
+    ENSURE(model.is_output_only_delta());
+
+    const auto base_ctx0 = model.ComputeContext(indexer, prefix);
+    const auto base_ctx1 = model.ComputeBaseContext(indexer, prefix);
+    AssertNear(model.ScoreDeltaWithContext(indexer, target, base_ctx0, base_ctx1, false),
+               0.0f, 1e-6f, "Fresh model delta must be 0.0f");
+
+    const float base_total = model.ScoreStringWithContext(indexer, target, base_ctx0, false);
+
+    // 1. Output-only training sets has_user_delta=true and is_output_only_delta=true.
+    gruscorer::TrainConfig out_cfg;
+    out_cfg.mode = gruscorer::TrainMode::kOutputOnly;
+    out_cfg.learning_rate = 0.3f;
+    out_cfg.weight_decay = 0.0f;
+    model.TrainOnStringWithContext(indexer, target, base_ctx0, out_cfg);
+
+    ENSURE(model.has_user_delta() && "Output-only training must set has_user_delta");
+    ENSURE(model.is_output_only_delta() && "Output-only training must keep cell weights unchanged");
+
+    const auto out_user_ctx = model.ComputeContext(indexer, prefix);
+    const auto out_base_ctx = model.ComputeBaseContext(indexer, prefix);
+    const float out_user_total = model.ScoreStringWithContext(indexer, target, out_user_ctx, false);
+    const float out_delta =
+        model.ScoreDeltaWithContext(indexer, target, out_user_ctx, out_base_ctx, false);
+    ENSURE(out_delta > 0.0f && "Output-only delta must be positive for trained target");
+    AssertNear(out_delta, out_user_total - base_total, 1e-4f,
+               "Output-only ScoreDeltaWithContext must equal user - base score");
+
+    // 2. RevertLastTrainStep back to base restores has_user_delta=false and delta=0.
+    ENSURE(model.RevertLastTrainStep());
+    ENSURE(!model.has_user_delta() && "Reverting back to base must clear has_user_delta");
+    const auto rev_ctx = model.ComputeContext(indexer, prefix);
+    const auto rev_base_ctx = model.ComputeBaseContext(indexer, prefix);
+    AssertNear(model.ScoreDeltaWithContext(indexer, target, rev_ctx, rev_base_ctx, false),
+               0.0f, 1e-6f, "Reverted model delta must return to 0.0f");
+
+    // 3. Full BPTT training flips is_output_only_delta=false and yields exact delta.
+    gruscorer::TrainConfig full_cfg;
+    full_cfg.mode = gruscorer::TrainMode::kFullBptt;
+    full_cfg.learning_rate = 0.2f;
+    full_cfg.weight_decay = 0.0f;
+    model.TrainOnStringWithContext(indexer, target, base_ctx0, full_cfg);
+
+    ENSURE(model.has_user_delta() && "Full BPTT training must set has_user_delta");
+    ENSURE(!model.is_output_only_delta() && "Full BPTT must clear is_output_only_delta");
+
+    const auto full_user_ctx = model.ComputeContext(indexer, prefix);
+    const auto full_base_ctx = model.ComputeBaseContext(indexer, prefix);
+    const float full_user_total = model.ScoreStringWithContext(indexer, target, full_user_ctx, false);
+    const float full_delta =
+        model.ScoreDeltaWithContext(indexer, target, full_user_ctx, full_base_ctx, false);
+    ENSURE(full_delta > 0.0f && "Full BPTT delta must be positive for trained target");
+    AssertNear(full_delta, full_user_total - base_total, 1e-4f,
+               "Full BPTT ScoreDeltaWithContext must match user - base score");
+
+    // 4. ResetToBaseWeights clears delta completely.
+    model.ResetToBaseWeights();
+    ENSURE(!model.has_user_delta());
+    ENSURE(model.is_output_only_delta());
+    AssertNear(model.ScoreDeltaWithContext(indexer, target, base_ctx0, base_ctx1, true),
+               0.0f, 1e-6f, "ResetToBaseWeights must reset delta to 0.0f");
+
+    std::cout << "[Test] TestLearningDeltaAndBaseComparison passed!" << std::endl;
+}
+
 void BenchmarkInference()
 {
     std::cout << "[Bench] Running BenchmarkInference..." << std::endl;
@@ -627,6 +708,7 @@ int main()
     TestGruContextCaching();
     TestOnlineTrainingAndPersistence();
     TestInstantModeAndSwapUserWeights();
+    TestLearningDeltaAndBaseComparison();
     BenchmarkInference();
 
     std::cout << "========================================" << std::endl;

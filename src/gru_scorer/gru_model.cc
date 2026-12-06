@@ -75,6 +75,32 @@ uint64_t ComputeFnv1a64(const void *data, size_t num_bytes, uint64_t seed = 1469
     return hash;
 }
 
+std::vector<uint16_t> EncodeUtf8ToTokenIds(const charindex::CharIndex &indexer,
+                                           std::string_view utf8_str,
+                                           uint32_t vocab_size)
+{
+    std::vector<uint16_t> token_ids;
+    token_ids.reserve(utf8_str.size());
+    std::string_view remaining = utf8_str;
+    while (!remaining.empty())
+    {
+        size_t bytes_consumed = 0;
+        const char32_t cp = indexer.DecodeUtf8Char(remaining, bytes_consumed);
+        if (bytes_consumed == 0)
+        {
+            break;
+        }
+        uint16_t tid = indexer.Char2Index(cp);
+        if (vocab_size > 0 && tid >= vocab_size) [[unlikely]]
+        {
+            tid = kUnkTokenId;
+        }
+        token_ids.push_back(tid);
+        remaining.remove_prefix(bytes_consumed);
+    }
+    return token_ids;
+}
+
 [[maybe_unused]] void *AllocateAlignedBytes(size_t total_bytes) noexcept
 {
     if (total_bytes == 0)
@@ -207,9 +233,20 @@ bool GruModel::LoadModel(const std::string &path)
     w_out_ = ptr; ptr += size_out;
     b_out_ = ptr; ptr += size_bout;
 
+    // Map read-only base weight pointers
+    const float *bptr = base_buf;
+    base_w_emb_ = bptr; bptr += size_emb;
+    base_w_ih_  = bptr; bptr += size_ih;
+    base_w_hh_  = bptr; bptr += size_hh;
+    base_b_ih_  = bptr; bptr += size_bih;
+    base_b_hh_  = bptr; bptr += size_bhh;
+    base_w_out_ = bptr; bptr += size_out;
+    base_b_out_ = bptr; bptr += size_bout;
+
     is_loaded_ = true;
     InitPrecomputedInputGates();
     InitFp16Weights();
+    RefreshDeltaFlags();
     return true;
 }
 
@@ -261,6 +298,7 @@ bool GruModel::LoadUserWeights(const std::string &path)
     has_revert_snapshot_ = false;
     InitPrecomputedInputGates();
     InitFp16Weights();
+    RefreshDeltaFlags();
     return true;
 }
 
@@ -340,6 +378,7 @@ bool GruModel::RevertLastTrainStep()
     has_revert_snapshot_ = false;
     InitPrecomputedInputGates();
     InitFp16Weights();
+    RefreshDeltaFlags();
     return true;
 }
 
@@ -354,6 +393,31 @@ void GruModel::ResetToBaseWeights()
     has_revert_snapshot_ = false;
     InitPrecomputedInputGates();
     InitFp16Weights();
+    RefreshDeltaFlags();
+}
+
+void GruModel::RefreshDeltaFlags()
+{
+    if (!is_loaded_ || !weights_buffer_ || !base_weights_buffer_ ||
+        total_elements_ == 0 || vocab_size_ == 0 || hidden_size_ == 0)
+    {
+        has_user_delta_ = false;
+        is_output_only_delta_ = true;
+        return;
+    }
+    const size_t H = hidden_size_;
+    const size_t V = vocab_size_;
+    const size_t out_offset = (V * H) + (3 * H * H) + (3 * H * H) + (3 * H) + (3 * H);
+    const size_t out_elements = total_elements_ - out_offset;
+    const bool cell_changed =
+        (std::memcmp(weights_buffer_.get(), base_weights_buffer_.get(),
+                     out_offset * sizeof(float)) != 0);
+    const bool out_changed =
+        (std::memcmp(weights_buffer_.get() + out_offset,
+                     base_weights_buffer_.get() + out_offset,
+                     out_elements * sizeof(float)) != 0);
+    has_user_delta_ = (cell_changed || out_changed);
+    is_output_only_delta_ = !cell_changed;
 }
 
 void GruModel::InitPrecomputedInputGates()
@@ -418,9 +482,15 @@ void GruModel::InitFp16Weights()
 #endif
 }
 
-void GruModel::ForwardGruCell(uint16_t token_id,
-                              const float *h_prev,
-                              float *h_next) const
+void GruModel::ForwardGruCellWithWeights(uint16_t token_id,
+                                         const float *h_prev,
+                                         float *h_next,
+                                         const float *w_emb,
+                                         const float *w_ih,
+                                         const float *w_hh,
+                                         const float *b_ih,
+                                         const float *b_hh,
+                                         const float *precomputed_gi) const
 {
     if (token_id >= vocab_size_) [[unlikely]]
     {
@@ -448,24 +518,24 @@ void GruModel::ForwardGruCell(uint16_t token_id,
     }
 
     // 1 & 2: gi = W_ih * e_t + b_ih
-    if (precomputed_gi_ != nullptr)
+    if (precomputed_gi != nullptr)
     {
-        gi = const_cast<float *>(&precomputed_gi_[static_cast<size_t>(token_id) * H3]);
+        gi = const_cast<float *>(&precomputed_gi[static_cast<size_t>(token_id) * H3]);
     }
     else
     {
-        const float *e_t = &w_emb_[static_cast<size_t>(token_id) * H];
-        math::Gemv(w_ih_, e_t, b_ih_, gi, H3, H);
+        const float *e_t = &w_emb[static_cast<size_t>(token_id) * H];
+        math::Gemv(w_ih, e_t, b_ih, gi, H3, H);
     }
 
     // 3. gh = W_hh * h_prev + b_hh
     if (h_prev != nullptr)
     {
-        math::Gemv(w_hh_, h_prev, b_hh_, gh, H3, H);
+        math::Gemv(w_hh, h_prev, b_hh, gh, H3, H);
     }
     else
     {
-        std::memcpy(gh, b_hh_, H3 * sizeof(float));
+        std::memcpy(gh, b_hh, H3 * sizeof(float));
     }
 
     // 4. Update GRU gates and compute h_next
@@ -485,6 +555,65 @@ void GruModel::ForwardGruCell(uint16_t token_id,
     }
 
     math::GruCellUpdate(gi, gh, prev_h_vec, h_next, H);
+}
+
+void GruModel::ForwardGruCell(uint16_t token_id,
+                              const float *h_prev,
+                              float *h_next) const
+{
+    ForwardGruCellWithWeights(token_id, h_prev, h_next, w_emb_, w_ih_, w_hh_,
+                              b_ih_, b_hh_, precomputed_gi_.get());
+}
+
+float GruModel::ComputeTargetLogProbFromHidden(const float *h_next,
+                                               uint16_t target_token,
+                                               const float *w_out,
+                                               const float *b_out,
+                                               bool allow_fp16) const
+{
+    if (target_token >= vocab_size_) [[unlikely]]
+    {
+        target_token = kUnkTokenId;
+    }
+
+    constexpr size_t kMaxStackVocab = 4096;
+    alignas(64) float logits_stack[kMaxStackVocab];
+    std::vector<float> logits_heap;
+    float *logits = logits_stack;
+
+    if (vocab_size_ > kMaxStackVocab) [[unlikely]]
+    {
+        logits_heap.resize(vocab_size_);
+        logits = logits_heap.data();
+    }
+
+#if defined(__aarch64__) || defined(_M_ARM64)
+#if defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC) || (defined(__clang__) || defined(__GNUC__))
+    if (allow_fp16 && use_fp16_ && w_out_fp16_ && w_out == w_out_)
+    {
+        constexpr size_t kMaxStackH = 256;
+        alignas(16) __fp16 h_fp16_stack[kMaxStackH];
+        __fp16 *h_fp16 = h_fp16_stack;
+        std::vector<__fp16> h_fp16_heap;
+        if (hidden_size_ > kMaxStackH) [[unlikely]]
+        {
+            h_fp16_heap.resize(hidden_size_);
+            h_fp16 = h_fp16_heap.data();
+        }
+        math::ConvertFp32ToFp16(h_next, h_fp16, hidden_size_);
+        math::GemvNeonFp16(reinterpret_cast<const __fp16 *>(w_out_fp16_.get()),
+                           h_fp16, b_out, logits, vocab_size_, hidden_size_);
+    }
+    else
+#endif
+#endif
+    {
+        (void)allow_fp16;
+        math::Gemv(w_out, h_next, b_out, logits, vocab_size_, hidden_size_);
+    }
+
+    const float log_denom = math::ComputeLogSumExp(logits, vocab_size_);
+    return logits[target_token] - log_denom;
 }
 
 void GruModel::Step(uint16_t token_id,
@@ -540,50 +669,8 @@ float GruModel::StepWithTargetLogProb(uint16_t token_id,
     }
 
     ForwardGruCell(token_id, h_prev, h_next);
-
-    if (target_token >= vocab_size_) [[unlikely]]
-    {
-        target_token = kUnkTokenId;
-    }
-
-    constexpr size_t kMaxStackVocab = 4096;
-    alignas(64) float logits_stack[kMaxStackVocab];
-    std::vector<float> logits_heap;
-    float *logits = logits_stack;
-
-    if (vocab_size_ > kMaxStackVocab) [[unlikely]]
-    {
-        logits_heap.resize(vocab_size_);
-        logits = logits_heap.data();
-    }
-
-    // Compute all logits for LogSumExp denominator
-#if defined(__aarch64__) || defined(_M_ARM64)
-#if defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC) || (defined(__clang__) || defined(__GNUC__))
-    if (use_fp16_ && w_out_fp16_)
-    {
-        constexpr size_t kMaxStackH = 256;
-        alignas(16) __fp16 h_fp16_stack[kMaxStackH];
-        __fp16 *h_fp16 = h_fp16_stack;
-        std::vector<__fp16> h_fp16_heap;
-        if (hidden_size_ > kMaxStackH) [[unlikely]]
-        {
-            h_fp16_heap.resize(hidden_size_);
-            h_fp16 = h_fp16_heap.data();
-        }
-        math::ConvertFp32ToFp16(h_next, h_fp16, hidden_size_);
-        math::GemvNeonFp16(reinterpret_cast<const __fp16 *>(w_out_fp16_.get()),
-                           h_fp16, b_out_, logits, vocab_size_, hidden_size_);
-    }
-    else
-#endif
-#endif
-    {
-        math::Gemv(w_out_, h_next, b_out_, logits, vocab_size_, hidden_size_);
-    }
-
-    const float log_denom = math::ComputeLogSumExp(logits, vocab_size_);
-    return logits[target_token] - log_denom;
+    return ComputeTargetLogProbFromHidden(h_next, target_token, w_out_, b_out_,
+                                          /*allow_fp16=*/true);
 }
 
 GruContext GruModel::ComputeContext(const charindex::CharIndex &indexer,
@@ -640,6 +727,142 @@ GruContext GruModel::ComputeContext(const charindex::CharIndex &indexer,
     ctx.last_token = prev_token;
     ctx.is_empty = false;
     return ctx;
+}
+
+GruContext GruModel::ComputeBaseContext(const charindex::CharIndex &indexer,
+                                        std::string_view prefix) const
+{
+    if (!is_loaded_ || !has_user_delta_ || is_output_only_delta_)
+    {
+        return ComputeContext(indexer, prefix);
+    }
+    GruContext ctx;
+    if (prefix.empty())
+    {
+        return ctx;
+    }
+
+    const std::vector<uint16_t> token_ids =
+        EncodeUtf8ToTokenIds(indexer, prefix, vocab_size_);
+    if (token_ids.empty())
+    {
+        return ctx;
+    }
+
+    const size_t H = hidden_size_;
+    std::vector<float> h_buf1(H, 0.0f);
+    std::vector<float> h_buf2(H, 0.0f);
+    float *h_curr = h_buf1.data();
+    float *h_next = h_buf2.data();
+
+    uint16_t prev_token = kBosTokenId;
+    for (size_t t = 0; t < token_ids.size(); ++t)
+    {
+        ForwardGruCellWithWeights(prev_token, (t == 0) ? nullptr : h_curr, h_next,
+                                  base_w_emb_, base_w_ih_, base_w_hh_,
+                                  base_b_ih_, base_b_hh_,
+                                  /*precomputed_gi=*/nullptr);
+        prev_token = token_ids[t];
+        std::swap(h_curr, h_next);
+    }
+
+    ctx.h.assign(h_curr, h_curr + H);
+    ctx.last_token = prev_token;
+    ctx.is_empty = false;
+    return ctx;
+}
+
+float GruModel::ScoreDeltaWithContext(const charindex::CharIndex &indexer,
+                                      std::string_view utf8_str,
+                                      const GruContext &user_ctx,
+                                      const GruContext &base_ctx,
+                                      bool normalize) const
+{
+    if (!is_loaded_ || !has_user_delta_ || utf8_str.empty())
+    {
+        return 0.0f;
+    }
+
+    const std::vector<uint16_t> token_ids =
+        EncodeUtf8ToTokenIds(indexer, utf8_str, vocab_size_);
+    if (token_ids.empty())
+    {
+        return 0.0f;
+    }
+
+    const size_t H = hidden_size_;
+    const bool user_has_ctx = (!user_ctx.is_empty && user_ctx.h.size() == H);
+    std::vector<float> h_user_1 = user_has_ctx ? user_ctx.h : std::vector<float>(H, 0.0f);
+    std::vector<float> h_user_2(H, 0.0f);
+    float *hu_curr = h_user_1.data();
+    float *hu_next = h_user_2.data();
+    uint16_t prev_user_tok = user_has_ctx ? user_ctx.last_token : kBosTokenId;
+
+    float total_delta = 0.0f;
+    size_t valid_count = 0;
+
+    if (is_output_only_delta_)
+    {
+        for (size_t t = 0; t < token_ids.size(); ++t)
+        {
+            const float *h_prev = (t == 0 && !user_has_ctx) ? nullptr : hu_curr;
+            ForwardGruCell(prev_user_tok, h_prev, hu_next);
+
+            const uint16_t target_tok = token_ids[t];
+            if (target_tok != kUnkTokenId)
+            {
+                const float lp_user = ComputeTargetLogProbFromHidden(
+                    hu_next, target_tok, w_out_, b_out_, /*allow_fp16=*/true);
+                const float lp_base = ComputeTargetLogProbFromHidden(
+                    hu_next, target_tok, base_w_out_, base_b_out_, /*allow_fp16=*/false);
+                total_delta += (lp_user - lp_base);
+                ++valid_count;
+            }
+            prev_user_tok = target_tok;
+            std::swap(hu_curr, hu_next);
+        }
+    }
+    else
+    {
+        const bool base_has_ctx = (!base_ctx.is_empty && base_ctx.h.size() == H);
+        std::vector<float> h_base_1 = base_has_ctx ? base_ctx.h : std::vector<float>(H, 0.0f);
+        std::vector<float> h_base_2(H, 0.0f);
+        float *hb_curr = h_base_1.data();
+        float *hb_next = h_base_2.data();
+        uint16_t prev_base_tok = base_has_ctx ? base_ctx.last_token : kBosTokenId;
+
+        for (size_t t = 0; t < token_ids.size(); ++t)
+        {
+            const float *hu_prev = (t == 0 && !user_has_ctx) ? nullptr : hu_curr;
+            const float *hb_prev = (t == 0 && !base_has_ctx) ? nullptr : hb_curr;
+            ForwardGruCell(prev_user_tok, hu_prev, hu_next);
+            ForwardGruCellWithWeights(prev_base_tok, hb_prev, hb_next,
+                                      base_w_emb_, base_w_ih_, base_w_hh_,
+                                      base_b_ih_, base_b_hh_,
+                                      /*precomputed_gi=*/nullptr);
+
+            const uint16_t target_tok = token_ids[t];
+            if (target_tok != kUnkTokenId)
+            {
+                const float lp_user = ComputeTargetLogProbFromHidden(
+                    hu_next, target_tok, w_out_, b_out_, /*allow_fp16=*/true);
+                const float lp_base = ComputeTargetLogProbFromHidden(
+                    hb_next, target_tok, base_w_out_, base_b_out_, /*allow_fp16=*/false);
+                total_delta += (lp_user - lp_base);
+                ++valid_count;
+            }
+            prev_user_tok = target_tok;
+            prev_base_tok = target_tok;
+            std::swap(hu_curr, hu_next);
+            std::swap(hb_curr, hb_next);
+        }
+    }
+
+    if (normalize)
+    {
+        return valid_count > 0 ? (total_delta / static_cast<float>(valid_count)) : 0.0f;
+    }
+    return total_delta;
 }
 
 float GruModel::ScoreStringWithContext(const charindex::CharIndex &indexer,
@@ -1152,6 +1375,7 @@ float GruModel::TrainOnStringWithContext(const charindex::CharIndex &indexer,
         InitPrecomputedInputGates();
     }
     InitFp16Weights();
+    RefreshDeltaFlags();
 
     return total_log_prob / static_cast<float>(T);
 }
