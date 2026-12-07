@@ -2511,7 +2511,7 @@
                    <double>50.000000000000000</double>
                   </property>
                   <property name="value">
-                   <double>600.000000000000000</double>
+                   <double>1200.000000000000000</double>
                   </property>
                  </widget>
                 </item>
@@ -2547,7 +2547,7 @@
                    <double>50.000000000000000</double>
                   </property>
                   <property name="value">
-                   <double>600.000000000000000</double>
+                   <double>400.000000000000000</double>
                   </property>
                  </widget>
                 </item>
@@ -2584,10 +2584,10 @@
                    <number>2</number>
                   </property>
                   <property name="maximum">
-                   <number>8</number>
+                   <number>16</number>
                   </property>
                   <property name="value">
-                   <number>5</number>
+                   <number>6</number>
                   </property>
                  </widget>
                 </item>
@@ -2691,7 +2691,7 @@
                    <double>100.000000000000000</double>
                   </property>
                   <property name="value">
-                   <double>1200.000000000000000</double>
+                   <double>1000.000000000000000</double>
                   </property>
                  </widget>
                 </item>
@@ -2733,7 +2733,7 @@
                    <double>50.000000000000000</double>
                   </property>
                   <property name="value">
-                   <double>600.000000000000000</double>
+                   <double>400.000000000000000</double>
                   </property>
                  </widget>
                 </item>
@@ -3162,7 +3162,7 @@
                    <double>0.001000000000000</double>
                   </property>
                   <property name="value">
-                   <double>0.050000000000000</double>
+                   <double>0.100000000000000</double>
                   </property>
                  </widget>
                 </item>
@@ -3301,24 +3301,50 @@
                    <double>0.000000000000000</double>
                   </property>
                   <property name="maximum">
-                   <double>5.000000000000000</double>
+                   <double>10.000000000000000</double>
                   </property>
                   <property name="singleStep">
                    <double>0.100000000000000</double>
                   </property>
                   <property name="value">
-                   <double>1.500000000000000</double>
+                   <double>2.000000000000000</double>
                   </property>
                  </widget>
                 </item>
                 <item row="11" column="0">
+                 <widget class="QLabel" name="zenzaiPersonalizationLearningRateLabel">
+                  <property name="text">
+                   <string>Zenzai Personalization Learning Rate:</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="11" column="1">
+                 <widget class="QDoubleSpinBox" name="zenzaiPersonalizationLearningRateSpinBox">
+                  <property name="decimals">
+                   <number>2</number>
+                  </property>
+                  <property name="minimum">
+                   <double>0.000000000000000</double>
+                  </property>
+                  <property name="maximum">
+                   <double>10.000000000000000</double>
+                  </property>
+                  <property name="singleStep">
+                   <double>0.100000000000000</double>
+                  </property>
+                  <property name="value">
+                   <double>1.000000000000000</double>
+                  </property>
+                 </widget>
+                </item>
+                <item row="12" column="0">
                  <widget class="QLabel" name="zenzaiInstantBoostLabel">
                   <property name="text">
                    <string>Zenzai Instant Mode Logit Boost:</string>
                   </property>
                  </widget>
                 </item>
-                <item row="11" column="1">
+                <item row="12" column="1">
                  <widget class="QDoubleSpinBox" name="zenzaiInstantBoostSpinBox">
                   <property name="decimals">
                    <number>2</number>
@@ -3337,7 +3363,7 @@
                   </property>
                  </widget>
                 </item>
-                <item row="12" column="0" colspan="2">
+                <item row="13" column="0" colspan="2">
                  <widget class="QPushButton" name="resetZenzaiNgramButton">
                   <property name="text">
                    <string>Reset Zenzai Personal N-gram (Delete zenzai_user_ngram.bin)</string>

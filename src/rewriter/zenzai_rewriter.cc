@@ -84,6 +84,37 @@ constexpr size_t kMaxScoreCacheEntries = 256;
 constexpr size_t kMaxGenCacheEntries = 64;
 constexpr int32_t kMaxCandidateCostDiff = 4000;
 constexpr double kOptionBTop2MaxCostMargin = 2400.0;
+constexpr double kOptionBUserHistoryOverridePenalty = 2000.0;
+
+double ApplyScriptMultiplierToLogProb(float log_prob, double multiplier) {
+  if (log_prob >= 0.0f) {
+    return static_cast<double>(log_prob);
+  }
+  return static_cast<double>(log_prob) * std::max(0.0, multiplier);
+}
+
+double ComputeWeightedSpanScriptMultiplier(
+    const GruRewriter* gru_rewriter,
+    const std::vector<std::string>& pieces) {
+  if (gru_rewriter == nullptr || pieces.empty()) {
+    return 1.0;
+  }
+  double weighted_sum = 0.0;
+  size_t total_chars = 0;
+  for (const std::string& piece : pieces) {
+    const size_t chars = Util::CharsLen(piece);
+    if (chars == 0) {
+      continue;
+    }
+    const double mult = gru_rewriter->ComputeTextScriptMultiplier(piece);
+    weighted_sum += static_cast<double>(chars) * mult;
+    total_chars += chars;
+  }
+  if (total_chars == 0) {
+    return 1.0;
+  }
+  return weighted_sum / static_cast<double>(total_chars);
+}
 
 struct JapaneseSpan {
   size_t start = 0;
@@ -617,6 +648,7 @@ bool ZenzaiRewriter::SavePersonalNgramIfDirtyLocked() const {
   }
   if (personal_ngram_.Save(user_ngram_path_)) {
     ngram_dirty_ = false;
+    unsaved_ngram_updates_ = 0;
     loaded_has_ngram_file_ = true;
     return true;
   }
@@ -639,6 +671,7 @@ void ZenzaiRewriter::EnsurePersonalNgramLoadedLocked() const {
       const_cast<zenzai::PersonalNgramModel&>(personal_ngram_)
           .set_vocab_fingerprint(vocab_fp);
       ngram_dirty_ = false;
+      unsaved_ngram_updates_ = 0;
       loaded_has_ngram_file_ = false;
       ++personal_ngram_epoch_;
       last_revert_id_ = 0;
@@ -667,6 +700,7 @@ void ZenzaiRewriter::EnsurePersonalNgramLoadedLocked() const {
   }
   ngram_loaded_ = true;
   ngram_dirty_ = false;
+  unsaved_ngram_updates_ = 0;
   loaded_has_ngram_file_ = file_loaded;
   ++personal_ngram_epoch_;
   last_revert_id_ = 0;
@@ -1052,6 +1086,48 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
       cand_texts.push_back(cand.value);
     }
 
+    // Ensure a USER_SEGMENT_HISTORY_REWRITER candidate pushed past top
+    // `max_cands` by upstream rewriters (e.g. GruRewriter) is still scored.
+    bool has_history_entry = false;
+    for (const auto& e : entries) {
+      if ((e.cand_ptr->attributes &
+           converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0) {
+        has_history_entry = true;
+        break;
+      }
+    }
+    if (!has_history_entry) {
+      const size_t scan_limit = std::min<size_t>(seg->candidates_size(), 32);
+      for (size_t ci = 0; ci < scan_limit; ++ci) {
+        const Segment::Candidate& cand = seg->candidate(ci);
+        if ((cand.attributes & converter::Attribute::COMMAND_CANDIDATE) != 0 ||
+            cand.value.empty() ||
+            (cand.attributes &
+             converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) == 0) {
+          continue;
+        }
+        bool dup = false;
+        for (const auto& t : cand_texts) {
+          if (t == cand.value) {
+            dup = true;
+            break;
+          }
+        }
+        if (dup) {
+          break;
+        }
+        if (entries.size() < max_cands) {
+          entries.push_back({&cand, 0.0, 0.0f, 0.0f, false, entries.size()});
+          cand_texts.push_back(cand.value);
+        } else if (entries.size() >= 2) {
+          const size_t last_idx = entries.size() - 1;
+          entries[last_idx] = {&cand, 0.0, 0.0f, 0.0f, false, last_idx};
+          cand_texts[last_idx] = cand.value;
+        }
+        break;
+      }
+    }
+
     if (entries.empty() || (entries.size() < 2 && !gen_fallback_allowed)) {
       return out;
     }
@@ -1078,11 +1154,16 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
           (gru_rewriter_ != nullptr)
               ? gru_rewriter_->ComputeCandidatePenalty(*entries[e].cand_ptr)
               : 0.0;
+      const double mult =
+          (gru_rewriter_ != nullptr)
+              ? gru_rewriter_->ComputeCandidateScriptMultiplier(
+                    *entries[e].cand_ptr)
+              : 1.0;
       entries[e].zenzai_lp = *score_res.log_probs[e];
       entries[e].gru_delta = gru_deltas[e];
       entries[e].combined_cost =
           static_cast<double>(entries[e].cand_ptr->cost) + pen -
-          gamma * static_cast<double>(entries[e].zenzai_lp) -
+          gamma * ApplyScriptMultiplierToLogProb(entries[e].zenzai_lp, mult) -
           alpha_delta * static_cast<double>(entries[e].gru_delta);
       entries[e].scored = true;
     }
@@ -1170,10 +1251,23 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
                 (gru_rewriter_ != nullptr)
                     ? gru_rewriter_->ComputeCandidatePenalty(synth_cand)
                     : 0.0;
+            const double gen_mult =
+                (gru_rewriter_ != nullptr)
+                    ? gru_rewriter_->ComputeCandidateScriptMultiplier(
+                          synth_cand)
+                    : 1.0;
+            double history_override_pen = 0.0;
+            if (seg->candidates_size() > 0 &&
+                (seg->candidate(0).attributes &
+                 converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0 &&
+                gen_text != seg->candidate(0).value) {
+              history_override_pen = kOptionBUserHistoryOverridePenalty;
+            }
             const double gen_cost =
                 static_cast<double>(entries[0].cand_ptr->cost) +
-                snap.config.zenzai_gen_promotion_cost_penalty + gen_pen -
-                gamma * static_cast<double>(gen_lp) -
+                snap.config.zenzai_gen_promotion_cost_penalty + gen_pen +
+                history_override_pen -
+                gamma * ApplyScriptMultiplierToLogProb(gen_lp, gen_mult) -
                 alpha_delta * static_cast<double>(gen_delta);
 
             const bool promote_top1 = (gen_cost < entries[0].combined_cost);
@@ -1247,27 +1341,74 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
     paths.push_back(std::move(p));
   };
 
-  if (gru_rewriter_ != nullptr) {
-    std::vector<GruRewriter::BeamPathSnapshot> gru_beams =
-        gru_rewriter_->GetLastBeamPathsForSpan(*segments, span_start, span_end);
-    for (auto& gb : gru_beams) {
-      append_unique_path(std::move(gb));
-      if (paths.size() >= max_beams) {
-        break;
+  // Guarantee user-learned segment history selections appear in the Zenzai beam
+  // pool even when demoted below candidate(0) by GruRewriter or Viterbi cost.
+  {
+    GruRewriter::BeamPathSnapshot history_path;
+    history_path.segment_values.reserve(num_segs);
+    bool has_history_choice = false;
+    for (size_t offset = 0; offset < num_segs; ++offset) {
+      const Segment& seg = segments->segment(span_start + offset);
+      const Segment::Candidate* chosen = nullptr;
+      const size_t scan_limit = std::min<size_t>(seg.candidates_size(), 32);
+      for (size_t ci = 0; ci < scan_limit; ++ci) {
+        const Segment::Candidate& cand = seg.candidate(ci);
+        if ((cand.attributes & converter::Attribute::COMMAND_CANDIDATE) != 0 ||
+            cand.value.empty()) {
+          continue;
+        }
+        if ((cand.attributes &
+             converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0) {
+          chosen = &cand;
+          break;
+        }
       }
+      if (chosen != nullptr) {
+        has_history_choice = true;
+      } else if (seg.candidates_size() > 0) {
+        chosen = &seg.candidate(0);
+      }
+      if (chosen != nullptr) {
+        history_path.segment_values.push_back(chosen->value);
+        history_path.text.append(chosen->value);
+        history_path.total_viterbi_cost += chosen->cost;
+        if (gru_rewriter_ != nullptr) {
+          history_path.total_penalty +=
+              gru_rewriter_->ComputeCandidatePenalty(*chosen);
+        }
+      } else {
+        const std::string key_str(seg.key());
+        history_path.segment_values.push_back(key_str);
+        history_path.text.append(key_str);
+      }
+    }
+    if (has_history_choice) {
+      append_unique_path(std::move(history_path));
+    }
+  }
+
+  std::vector<GruRewriter::BeamPathSnapshot> gru_beams;
+  size_t gru_cursor = 0;
+  if (gru_rewriter_ != nullptr) {
+    gru_beams =
+        gru_rewriter_->GetLastBeamPathsForSpan(*segments, span_start, span_end);
+    const size_t gru_quota =
+        (max_beams >= 4) ? (max_beams - 2) : max_beams;
+    while (gru_cursor < gru_beams.size() && paths.size() < gru_quota) {
+      append_unique_path(std::move(gru_beams[gru_cursor++]));
     }
   }
 
   if (paths.size() < max_beams) {
     // Fallback Mozc cost+penalty beam search across segments so correlated
-    // multi-segment combinations are explored even without GruRewriter beams.
+    // multi-segment combinations are explored alongside GRU beams.
     struct MozcBeamNode {
       std::vector<std::string> segment_values;
       double total_cost = 0.0;
       int32_t total_viterbi_cost = 0;
       double total_penalty = 0.0;
     };
-    const size_t beam_cap = max_beams + 2;
+    const size_t beam_cap = max_beams * 2;
     std::vector<MozcBeamNode> mbeam(1);
     mbeam[0].segment_values.reserve(num_segs);
 
@@ -1279,7 +1420,7 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
           cand_indices.push_back(0);
         } else {
           const int32_t min_cost = ComputeSegmentMinCost(seg);
-          const size_t max_ci = std::min<size_t>(seg.candidates_size(), 5);
+          const size_t max_ci = std::min<size_t>(seg.candidates_size(), 6);
           for (size_t ci = 0; ci < max_ci; ++ci) {
             const Segment::Candidate& cand = seg.candidate(ci);
             if ((cand.attributes & converter::Attribute::COMMAND_CANDIDATE) !=
@@ -1299,7 +1440,7 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
             }
             if (!dup_val) {
               cand_indices.push_back(ci);
-              if (cand_indices.size() >= 4) {
+              if (cand_indices.size() >= 5) {
                 break;
               }
             }
@@ -1357,6 +1498,10 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
     }
   }
 
+  while (gru_cursor < gru_beams.size() && paths.size() < max_beams) {
+    append_unique_path(std::move(gru_beams[gru_cursor++]));
+  }
+
   if (paths.empty() || (paths.size() < 2 && !gen_fallback_allowed)) {
     return out;
   }
@@ -1381,46 +1526,78 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
                                                      path_texts);
   }
 
-  size_t best_idx = 0;
-  double best_combined_cost = std::numeric_limits<double>::infinity();
-  bool has_best = false;
+  struct RankedPath {
+    size_t path_idx = 0;
+    double cost = 0.0;
+  };
+  std::vector<RankedPath> ranked;
+  ranked.reserve(paths.size());
   for (size_t p = 0; p < paths.size(); ++p) {
     if (p >= score_res.log_probs.size() || !score_res.log_probs[p].has_value()) {
       continue;
     }
+    const double m_span = ComputeWeightedSpanScriptMultiplier(
+        gru_rewriter_, paths[p].segment_values);
     const double cost =
         static_cast<double>(paths[p].total_viterbi_cost) +
         paths[p].total_penalty -
-        gamma * static_cast<double>(*score_res.log_probs[p]) -
+        gamma * ApplyScriptMultiplierToLogProb(*score_res.log_probs[p], m_span) -
         alpha_delta * static_cast<double>(gru_deltas[p]);
-    if (!has_best || cost < best_combined_cost) {
-      best_combined_cost = cost;
-      best_idx = p;
-      has_best = true;
-    }
+    ranked.push_back({p, cost});
   }
-  if (!has_best) {
+  if (ranked.empty()) {
     return out;
   }
+  std::stable_sort(ranked.begin(), ranked.end(),
+                   [](const RankedPath& a, const RankedPath& b) {
+                     return a.cost < b.cost;
+                   });
+  const size_t best_idx = ranked[0].path_idx;
+  const double best_combined_cost = ranked[0].cost;
 
   out.speculative_hit = (best_idx == 0);
   for (size_t offset = 0; offset < num_segs; ++offset) {
     Segment* seg = segments->mutable_segment(span_start + offset);
-    const std::string& target = paths[best_idx].segment_values[offset];
-    if (seg->candidates_size() == 0 || seg->candidate(0).value == target) {
+    if (seg->candidates_size() == 0) {
       continue;
     }
-    for (int ci = 1; ci < static_cast<int>(seg->candidates_size()); ++ci) {
-      const auto& cand = seg->candidate(ci);
-      if ((cand.attributes & converter::Attribute::COMMAND_CANDIDATE) != 0) {
+    int next_pos = 0;
+    for (size_t r = 0; r < ranked.size(); ++r) {
+      const std::string& target =
+          paths[ranked[r].path_idx].segment_values[offset];
+      if (target.empty()) {
         continue;
       }
-      if (cand.value == target) {
-        seg->move_candidate(ci, 0);
-        seg->mutable_candidate(0)->attributes |=
-            converter::Attribute::CONTEXT_SENSITIVE;
-        out.modified = true;
-        break;
+      bool already_placed = false;
+      for (int p_idx = 0;
+           p_idx < next_pos && p_idx < static_cast<int>(seg->candidates_size());
+           ++p_idx) {
+        if (seg->candidate(p_idx).value == target) {
+          already_placed = true;
+          break;
+        }
+      }
+      if (already_placed) {
+        continue;
+      }
+      for (int ci = next_pos; ci < static_cast<int>(seg->candidates_size());
+           ++ci) {
+        const auto& cand = seg->candidate(ci);
+        if ((cand.attributes & converter::Attribute::COMMAND_CANDIDATE) != 0) {
+          continue;
+        }
+        if (cand.value == target) {
+          if (ci != next_pos) {
+            seg->move_candidate(ci, next_pos);
+            out.modified = true;
+            if (next_pos == 0) {
+              seg->mutable_candidate(0)->attributes |=
+                  converter::Attribute::CONTEXT_SENSITIVE;
+            }
+          }
+          ++next_pos;
+          break;
+        }
       }
     }
   }
@@ -1482,10 +1659,23 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
                 gen_delta = deltas[0];
               }
             }
+            const double gen_mult =
+                ComputeWeightedSpanScriptMultiplier(gru_rewriter_, *aligned);
+            double history_override_pen = 0.0;
+            for (size_t offset = 0; offset < num_segs; ++offset) {
+              const Segment& seg = segments->segment(span_start + offset);
+              if (seg.candidates_size() > 0 &&
+                  (seg.candidate(0).attributes &
+                   converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0 &&
+                  (*aligned)[offset] != seg.candidate(0).value) {
+                history_override_pen += kOptionBUserHistoryOverridePenalty;
+              }
+            }
             const double gen_cost =
                 static_cast<double>(paths[best_idx].total_viterbi_cost) +
-                snap.config.zenzai_gen_promotion_cost_penalty + gen_pen -
-                gamma * static_cast<double>(gen_lp) -
+                snap.config.zenzai_gen_promotion_cost_penalty + gen_pen +
+                history_override_pen -
+                gamma * ApplyScriptMultiplierToLogProb(gen_lp, gen_mult) -
                 alpha_delta * static_cast<double>(gen_delta);
 
             const bool promote_top1 = (gen_cost < best_combined_cost);
@@ -1539,6 +1729,9 @@ ZenzaiRewriter::CheckResizeInternal(const ConversionRequest& request,
   if (!allow_when_resized && segments.resized()) {
     return std::nullopt;
   }
+  if (!allow_when_resized && HasUserBoundaryHistory(request, segments)) {
+    return std::nullopt;
+  }
   if (segments.conversion_segments_size() == 0 ||
       request.request_type() != ConversionRequest::CONVERSION) {
     return std::nullopt;
@@ -1569,6 +1762,8 @@ ZenzaiRewriter::CheckResizeInternal(const ConversionRequest& request,
     default_sizes.reserve(span.end - span.start);
     size_t total_char_len = 0;
     std::string default_top_text;
+    std::vector<std::string> default_pieces;
+    default_pieces.reserve(span.end - span.start);
     int32_t default_viterbi_cost = 0;
     double default_penalty = 0.0;
     bool valid_span = true;
@@ -1586,12 +1781,14 @@ ZenzaiRewriter::CheckResizeInternal(const ConversionRequest& request,
       if (seg.candidates_size() > 0) {
         const Segment::Candidate& top = seg.candidate(0);
         default_top_text.append(top.value);
+        default_pieces.push_back(top.value);
         default_viterbi_cost += top.cost;
         if (gru_rewriter_ != nullptr) {
           default_penalty += gru_rewriter_->ComputeCandidatePenalty(top);
         }
       } else {
         default_top_text.append(seg.key());
+        default_pieces.emplace_back(seg.key());
       }
     }
     if (!valid_span || total_char_len < 3 || total_char_len > 60) {
@@ -1658,10 +1855,14 @@ ZenzaiRewriter::CheckResizeInternal(const ConversionRequest& request,
       std::vector<uint8_t> sizes;
       int32_t viterbi_cost = 0;
       double penalty = 0.0;
+      double script_mult = 1.0;
     };
+    const double default_script_mult =
+        ComputeWeightedSpanScriptMultiplier(gru_rewriter_, default_pieces);
     std::vector<SegOption> options_list;
     options_list.push_back({default_top_text, default_sizes,
-                            default_viterbi_cost, default_penalty});
+                            default_viterbi_cost, default_penalty,
+                            default_script_mult});
 
     const size_t max_cands = static_cast<size_t>(
         std::max<int32_t>(2, snap.config.zenzai_max_rerank_candidates));
@@ -1672,6 +1873,7 @@ ZenzaiRewriter::CheckResizeInternal(const ConversionRequest& request,
         continue;
       }
       std::vector<uint8_t> cand_sizes;
+      std::vector<std::string> inner_pieces;
       size_t sum = 0;
       for (const auto& inner : cand.inner_segments()) {
         const size_t len = Util::CharsLen(inner.GetKey());
@@ -1680,6 +1882,7 @@ ZenzaiRewriter::CheckResizeInternal(const ConversionRequest& request,
           break;
         }
         cand_sizes.push_back(static_cast<uint8_t>(len));
+        inner_pieces.emplace_back(inner.GetValue());
         sum += len;
       }
       if (cand_sizes.empty() || sum != total_char_len ||
@@ -1692,6 +1895,8 @@ ZenzaiRewriter::CheckResizeInternal(const ConversionRequest& request,
           (gru_rewriter_ != nullptr)
               ? gru_rewriter_->ComputeCandidatePenalty(cand)
               : 0.0;
+      const double cand_script_mult =
+          ComputeWeightedSpanScriptMultiplier(gru_rewriter_, inner_pieces);
 
       bool duplicate = false;
       for (size_t oi = 0; oi < options_list.size(); ++oi) {
@@ -1703,14 +1908,15 @@ ZenzaiRewriter::CheckResizeInternal(const ConversionRequest& request,
                       options_list[oi].penalty) {
             options_list[oi].viterbi_cost = cand.cost;
             options_list[oi].penalty = cand_pen;
+            options_list[oi].script_mult = cand_script_mult;
             options_list[oi].sizes = std::move(cand_sizes);
           }
           break;
         }
       }
       if (!duplicate && options_list.size() < max_cands) {
-        options_list.push_back(
-            {cand.value, std::move(cand_sizes), cand.cost, cand_pen});
+        options_list.push_back({cand.value, std::move(cand_sizes), cand.cost,
+                                cand_pen, cand_script_mult});
       }
     }
 
@@ -1753,7 +1959,9 @@ ZenzaiRewriter::CheckResizeInternal(const ConversionRequest& request,
     auto eval_option = [&](size_t oi) {
       return static_cast<double>(options_list[oi].viterbi_cost) +
              options_list[oi].penalty -
-             gamma * static_cast<double>(*score_res.log_probs[oi]) -
+             gamma * ApplyScriptMultiplierToLogProb(
+                         *score_res.log_probs[oi],
+                         options_list[oi].script_mult) -
              alpha_delta * static_cast<double>(gru_deltas[oi]);
     };
 
@@ -1799,6 +2007,16 @@ std::optional<RewriterInterface::ResizeSegmentsRequest>
 ZenzaiRewriter::CheckAdditionalResizeSegmentsRequest(
     const ConversionRequest& request, const Segments& segments) const {
   return CheckResizeInternal(request, segments, /*allow_when_resized=*/true);
+}
+
+bool ZenzaiRewriter::HasUserBoundaryHistory(const ConversionRequest& request,
+                                            const Segments& segments) const {
+  UserBoundaryHistoryCallback cb;
+  {
+    absl::MutexLock l(callback_mutex_);
+    cb = user_boundary_history_callback_;
+  }
+  return cb ? cb(request, segments) : false;
 }
 
 bool ZenzaiRewriter::Rewrite(const ConversionRequest& request,
@@ -2047,6 +2265,8 @@ void ZenzaiRewriter::Finish(const ConversionRequest& request,
   }
 
   zenzai::PersonalNgramModel::TrainConfig train_cfg;
+  train_cfg.learning_rate = static_cast<float>(
+      std::max(0.0, snap.config.zenzai_personalization_learning_rate));
   train_cfg.instant_mode = snap.config.enable_instant_mode;
   train_cfg.instant_boost = static_cast<float>(snap.config.zenzai_instant_boost);
 
@@ -2095,8 +2315,11 @@ void ZenzaiRewriter::Finish(const ConversionRequest& request,
   if (trained_any) {
     absl::MutexLock l(mutex_);
     last_revert_id_ = segments.revert_id();
+    ++unsaved_ngram_updates_;
     ClearCacheLocked();
-    if (snap.config.enable_instant_mode) {
+    if (snap.config.enable_instant_mode ||
+        (snap.config.online_learning_save_interval > 0 &&
+         unsaved_ngram_updates_ >= snap.config.online_learning_save_interval)) {
       SavePersonalNgramIfDirtyLocked();
     }
   }
@@ -2112,6 +2335,9 @@ void ZenzaiRewriter::Revert(const Segments& segments) {
   }
   if (personal_ngram_.RevertLastTrainStep()) {
     ngram_dirty_ = true;
+    if (unsaved_ngram_updates_ > 0) {
+      --unsaved_ngram_updates_;
+    }
     ++personal_ngram_epoch_;
     last_revert_id_ = 0;
     ClearCacheLocked();
@@ -2139,6 +2365,7 @@ void ZenzaiRewriter::Clear() {
   absl::MutexLock l(mutex_);
   personal_ngram_.Reset();
   ngram_dirty_ = false;
+  unsaved_ngram_updates_ = 0;
   loaded_has_ngram_file_ = false;
   ++personal_ngram_epoch_;
   last_revert_id_ = 0;

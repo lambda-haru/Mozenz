@@ -128,21 +128,25 @@ bool IsSymbolSegment(const Segment& seg) {
   return !Util::ContainsScriptType(seg.key(), Util::HIRAGANA);
 }
 
+bool IsAlphabetText(absl::string_view text) {
+  return Util::ContainsScriptType(text, Util::ALPHABET);
+}
+
 bool IsAlphabetCandidate(const Segment::Candidate& cand) {
-  return Util::ContainsScriptType(cand.value, Util::ALPHABET);
+  return IsAlphabetText(cand.value);
 }
 
 bool IsNumericSeparator(char32_t cp) {
   return cp == U',' || cp == U'.' || cp == U'，' || cp == U'．';
 }
 
-bool IsPureNumberCandidate(const Segment::Candidate& cand) {
-  if (cand.value.empty()) {
+bool IsPureNumberText(absl::string_view text) {
+  if (text.empty()) {
     return false;
   }
   bool has_digit = false;
   bool prev_was_separator = false;
-  for (ConstChar32Iterator iter(cand.value); !iter.Done(); iter.Next()) {
+  for (ConstChar32Iterator iter(text); !iter.Done(); iter.Next()) {
     const char32_t cp = iter.Get();
     if (Util::GetScriptType(cp) == Util::NUMBER) {
       has_digit = true;
@@ -160,8 +164,8 @@ bool IsPureNumberCandidate(const Segment::Candidate& cand) {
   return has_digit && !prev_was_separator;
 }
 
-bool IsAlphanumericPenaltyTarget(const Segment::Candidate& cand) {
-  return IsAlphabetCandidate(cand) || IsPureNumberCandidate(cand);
+bool IsAlphanumericPenaltyTargetText(absl::string_view text) {
+  return IsAlphabetText(text) || IsPureNumberText(text);
 }
 
 bool IsEnglishFallbackSegment(const Segment& seg) {
@@ -176,12 +180,12 @@ bool ShouldBypassSegment(const Segment& seg) {
          IsSymbolSegment(seg) || IsEnglishFallbackSegment(seg);
 }
 
-bool IsKatakanaCandidate(const Segment::Candidate& cand) {
-  return !cand.value.empty() && Util::IsScriptType(cand.value, Util::KATAKANA);
+bool IsKatakanaText(absl::string_view text) {
+  return !text.empty() && Util::IsScriptType(text, Util::KATAKANA);
 }
 
-bool IsHiraganaCandidate(const Segment::Candidate& cand) {
-  return !cand.value.empty() && Util::IsScriptType(cand.value, Util::HIRAGANA);
+bool IsHiraganaText(absl::string_view text) {
+  return !text.empty() && Util::IsScriptType(text, Util::HIRAGANA);
 }
 
 PenaltyResult CalculatePenalty(const Segment::Candidate& cand,
@@ -193,32 +197,42 @@ PenaltyResult CalculatePenalty(const Segment::Candidate& cand,
   return {0.0, PenaltyType::NONE};
 }
 
+double ComputeScriptMultiplierImpl(absl::string_view text,
+                                   const GruPenaltyConfig& config) {
+  if (text.empty()) {
+    return 1.0;
+  }
+  if (IsAlphanumericPenaltyTargetText(text)) {
+    return config.alphabet_multiplier;
+  }
+  if (IsKatakanaText(text)) {
+    return config.katakana_multiplier;
+  }
+  if (IsHiraganaText(text)) {
+    const size_t char_len = Util::CharsLen(text);
+    if (char_len > 1) {
+      const double excess = static_cast<double>(char_len - 1);
+      const double scale =
+          (config.hiragana_length_power == 1.0)
+              ? excess
+              : (config.hiragana_length_power == 0.0)
+                    ? 1.0
+                    : std::pow(excess, config.hiragana_length_power);
+      return 1.0 + (config.hiragana_multiplier - 1.0) * scale;
+    }
+  }
+  return 1.0;
+}
+
 float ScoreCandidateWithContext(const gruscorer::GruModel& model,
                                 const charindex::CharIndex& indexer,
                                 const Segment::Candidate& cand,
                                 const gruscorer::GruContext& context,
                                 const GruPenaltyConfig& config) {
-  float score =
+  const float score =
       model.ScoreStringWithContext(indexer, cand.value, context, true);
-  if (IsAlphanumericPenaltyTarget(cand)) {
-    score *= static_cast<float>(config.alphabet_multiplier);
-  } else if (IsKatakanaCandidate(cand)) {
-    score *= static_cast<float>(config.katakana_multiplier);
-  } else if (IsHiraganaCandidate(cand)) {
-    const size_t char_len = Util::CharsLen(cand.value);
-    double mult = 1.0;
-    if (char_len > 1) {
-      const double excess = static_cast<double>(char_len - 1);
-      const double scale = (config.hiragana_length_power == 1.0)
-                               ? excess
-                               : (config.hiragana_length_power == 0.0)
-                                     ? 1.0
-                                     : std::pow(excess, config.hiragana_length_power);
-      mult = 1.0 + (config.hiragana_multiplier - 1.0) * scale;
-    }
-    score *= static_cast<float>(mult);
-  }
-  return score;
+  return score * static_cast<float>(
+                     ComputeScriptMultiplierImpl(cand.value, config));
 }
 
 std::string GetHistoryPrefix(const ConversionRequest* request,
@@ -1941,6 +1955,9 @@ bool GruRewriter::CanCheckConversionResegmentation(
   if (!allow_when_resized && segments.resized()) {
     return false;
   }
+  if (!allow_when_resized && HasUserBoundaryHistory(request, segments)) {
+    return false;
+  }
   if (segments.conversion_segments_size() == 0) {
     return false;
   }
@@ -1972,6 +1989,16 @@ bool GruRewriter::ShouldYieldToZenzai(const ConversionRequest& request,
   {
     absl::MutexLock l(callback_mutex_);
     cb = zenzai_active_callback_;
+  }
+  return cb ? cb(request, segments) : false;
+}
+
+bool GruRewriter::HasUserBoundaryHistory(const ConversionRequest& request,
+                                         const Segments& segments) const {
+  UserBoundaryHistoryCallback cb;
+  {
+    absl::MutexLock l(callback_mutex_);
+    cb = user_boundary_history_callback_;
   }
   return cb ? cb(request, segments) : false;
 }
@@ -2008,8 +2035,9 @@ std::vector<float> GruRewriter::ScoreCandidateDeltas(
           : model_->ComputeBaseContext(*indexer_, truncated_prefix);
 
   for (size_t i = 0; i < candidates.size(); ++i) {
-    deltas[i] = model_->ScoreDeltaWithContext(
-        *indexer_, candidates[i], user_ctx, base_ctx, /*normalize=*/false);
+    const float delta = model_->ScoreDeltaWithContext(
+        *indexer_, candidates[i], user_ctx, base_ctx, /*normalize=*/true);
+    deltas[i] = std::clamp(delta, -2.5f, 2.5f);
   }
   return deltas;
 }
@@ -2024,6 +2052,16 @@ double GruRewriter::ComputeCandidatePenalty(
           : (cand.category == converter::Candidate::SYMBOL ||
              absl::StrContains(cand.description, "絵文字"));
   return CalculatePenalty(cand, is_emoji, cfg).penalty;
+}
+
+double GruRewriter::ComputeCandidateScriptMultiplier(
+    const Segment::Candidate& cand) const {
+  return ComputeTextScriptMultiplier(cand.value);
+}
+
+double GruRewriter::ComputeTextScriptMultiplier(absl::string_view text) const {
+  const GruPenaltyConfig cfg = GetPenaltyConfig();
+  return ComputeScriptMultiplierImpl(text, cfg);
 }
 
 std::vector<GruRewriter::BeamPathSnapshot> GruRewriter::GetLastBeamPathsForSpan(

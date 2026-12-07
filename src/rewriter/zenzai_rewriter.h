@@ -32,6 +32,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <list>
 #include <memory>
 #include <optional>
@@ -111,6 +112,14 @@ class ZenzaiRewriter : public RewriterInterface {
   // Zenzai is active for the current request and segments.
   bool ShouldHandle(const ConversionRequest& request,
                     const Segments& segments) const;
+
+  using UserBoundaryHistoryCallback =
+      std::function<bool(const ConversionRequest&, const Segments&)>;
+
+  void set_user_boundary_history_callback(UserBoundaryHistoryCallback callback) {
+    absl::MutexLock l(callback_mutex_);
+    user_boundary_history_callback_ = std::move(callback);
+  }
 
   std::string active_profile() const {
     absl::MutexLock l(mutex_);
@@ -209,6 +218,8 @@ class ZenzaiRewriter : public RewriterInterface {
   std::optional<ResizeSegmentsRequest> CheckResizeInternal(
       const ConversionRequest& request, const Segments& segments,
       bool allow_when_resized) const;
+  bool HasUserBoundaryHistory(const ConversionRequest& request,
+                              const Segments& segments) const;
 
   const ImmutableConverterInterface* immutable_converter_ = nullptr;
   const GruRewriter* gru_rewriter_ = nullptr;
@@ -234,8 +245,13 @@ class ZenzaiRewriter : public RewriterInterface {
   mutable bool ngram_loaded_ ABSL_GUARDED_BY(mutex_) = false;
   mutable bool ngram_dirty_ ABSL_GUARDED_BY(mutex_) = false;
   mutable bool loaded_has_ngram_file_ ABSL_GUARDED_BY(mutex_) = false;
+  mutable int32_t unsaved_ngram_updates_ ABSL_GUARDED_BY(mutex_) = 0;
   mutable uint64_t personal_ngram_epoch_ ABSL_GUARDED_BY(mutex_) = 1;
   mutable uint64_t last_revert_id_ ABSL_GUARDED_BY(mutex_) = 0;
+
+  mutable absl::Mutex callback_mutex_;
+  UserBoundaryHistoryCallback user_boundary_history_callback_
+      ABSL_GUARDED_BY(callback_mutex_);
 
   mutable std::list<ScoreCacheEntry> score_cache_ ABSL_GUARDED_BY(mutex_);
   mutable std::list<GenCacheEntry> gen_cache_ ABSL_GUARDED_BY(mutex_);

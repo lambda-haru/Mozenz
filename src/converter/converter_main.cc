@@ -288,9 +288,10 @@ class ConverterMain {
  private:
   bool ExecCommand(absl::string_view line, Segments* segments);
 
-  std::unique_ptr<Engine> engine_;
-  commands::Request request_;
-  config::Config config_;
+  std::unique_ptr<mozc::Engine> engine_;
+  mozc::commands::Request request_;
+  mozc::config::Config config_;
+  mozc::commands::Context context_;
   std::shared_ptr<const ConverterInterface> converter_;
   Segments segments_;
   std::shared_ptr<composer::Table> table_;
@@ -354,6 +355,7 @@ bool ConverterMain::ExecCommand(absl::string_view line, Segments* segments) {
         ConversionRequestBuilder()
             .SetComposer(composer_)
             .SetRequestView(request_)
+            .SetContextView(context_)
             .SetConfigView(config_)
             .SetOptions(std::move(options))
             .Build();
@@ -368,6 +370,7 @@ bool ConverterMain::ExecCommand(absl::string_view line, Segments* segments) {
         ConversionRequestBuilder()
             .SetComposer(composer_)
             .SetRequestView(request_)
+            .SetContextView(context_)
             .SetConfigView(config_)
             .SetOptions(std::move(options))
             .Build();
@@ -385,6 +388,7 @@ bool ConverterMain::ExecCommand(absl::string_view line, Segments* segments) {
         ConversionRequestBuilder()
             .SetComposer(composer_)
             .SetRequestView(request_)
+            .SetContextView(context_)
             .SetConfigView(config_)
             .SetOptions(std::move(options))
             .Build();
@@ -399,10 +403,27 @@ bool ConverterMain::ExecCommand(absl::string_view line, Segments* segments) {
         ConversionRequestBuilder()
             .SetComposer(composer_)
             .SetRequestView(request_)
+            .SetContextView(context_)
             .SetConfigView(config_)
             .SetOptions(std::move(options))
             .Build();
     return converter_->StartPrediction(conversion_request, segments);
+  } else if (func == "setcontext") {
+    const size_t first_ws = line.find_first_of("\t ");
+    if (first_ws != absl::string_view::npos) {
+      size_t start_pos = line.find_first_not_of("\t ", first_ws);
+      if (start_pos != absl::string_view::npos) {
+        context_.set_preceding_text(std::string(line.substr(start_pos)));
+      } else {
+        context_.Clear();
+      }
+    } else {
+      context_.Clear();
+    }
+    return true;
+  } else if (func == "clearcontext") {
+    context_.Clear();
+    return true;
   } else if (func == "finishconversion" || func == "finish") {
     options.request_type = ConversionRequest::CONVERSION;
     const ConversionRequest conversion_request =

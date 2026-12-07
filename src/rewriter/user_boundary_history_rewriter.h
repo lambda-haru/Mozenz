@@ -47,6 +47,10 @@ class UserBoundaryHistoryRewriter : public RewriterInterface {
   std::optional<ResizeSegmentsRequest> CheckResizeSegmentsRequest(
       const ConversionRequest& request,
       const Segments& segments) const override;
+  // Returns true if |segments| already matches a learned user boundary history
+  // entry (so downstream neural rewriters should not override it).
+  bool HasMatchingBoundaryHistory(const ConversionRequest& request,
+                                  const Segments& segments) const;
   bool Rewrite(const ConversionRequest& request,
                Segments* segments) const override {
     return false;
@@ -59,6 +63,8 @@ class UserBoundaryHistoryRewriter : public RewriterInterface {
   void Clear() override;
 
  private:
+  static bool CanCheckBoundaryHistory(const ConversionRequest& request,
+                                      const Segments& segments);
   bool Insert(const ConversionRequest& request, const Segments& segments);
   void EnsureActiveProfileLoaded(
       const ConversionRequest* request = nullptr) const;

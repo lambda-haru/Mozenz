@@ -50,8 +50,8 @@ namespace zenzai {
 class PersonalNgramModel {
  public:
   struct TrainConfig {
-    float learning_rate = 0.25f;
-    float max_weight = 4.0f;
+    float learning_rate = 1.0f;
+    float max_weight = 6.0f;
     float decay = 0.99f;
     bool instant_mode = false;
     float instant_boost = 4.0f;

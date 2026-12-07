@@ -1135,6 +1135,8 @@ void ConfigDialog::SetupMogruUi() {
         "Zenzai Personal N-gram ロジットバイアス個人学習を有効にする"));
     zenzaiPersonalizationScaleLabel->setText(QString::fromUtf8(
         "Zenzai 個人学習バイアス強度 (zenzai_personalization_scale):"));
+    zenzaiPersonalizationLearningRateLabel->setText(QString::fromUtf8(
+        "Zenzai 個人学習の学習率 (zenzai_personalization_learning_rate):"));
     zenzaiInstantBoostLabel->setText(QString::fromUtf8(
         "Zenzai インスタント速習ブースト (zenzai_instant_boost):"));
     resetZenzaiNgramButton->setText(QString::fromUtf8(
@@ -1258,6 +1260,8 @@ void ConfigDialog::SetupMogruUi() {
   QObject::connect(enableZenzaiPersonalizationCheckBox, &QCheckBox::toggled,
                    [this](bool checked) {
                      zenzaiPersonalizationScaleSpinBox->setEnabled(checked);
+                     zenzaiPersonalizationLearningRateSpinBox->setEnabled(
+                         checked);
                      zenzaiInstantBoostSpinBox->setEnabled(checked);
                    });
 
@@ -1526,6 +1530,8 @@ void ConfigDialog::SaveWidgetsToProfile(GruPenaltyConfig* p) const {
   p->enable_zenzai_personalization =
       enableZenzaiPersonalizationCheckBox->isChecked();
   p->zenzai_personalization_scale = zenzaiPersonalizationScaleSpinBox->value();
+  p->zenzai_personalization_learning_rate =
+      zenzaiPersonalizationLearningRateSpinBox->value();
   p->zenzai_instant_boost = zenzaiInstantBoostSpinBox->value();
 
   p->user_english_words.clear();
@@ -1576,6 +1582,7 @@ void ConfigDialog::PopulateWidgetsFromProfile(const GruPenaltyConfig& p) {
   zenzaiGenPromotionCostPenaltySpinBox->blockSignals(true);
   enableZenzaiPersonalizationCheckBox->blockSignals(true);
   zenzaiPersonalizationScaleSpinBox->blockSignals(true);
+  zenzaiPersonalizationLearningRateSpinBox->blockSignals(true);
   zenzaiInstantBoostSpinBox->blockSignals(true);
 
   gruScoreWeightSpinBox->setValue(p.gru_score_weight);
@@ -1664,8 +1671,12 @@ void ConfigDialog::PopulateWidgetsFromProfile(const GruPenaltyConfig& p) {
   enableZenzaiPersonalizationCheckBox->setChecked(
       p.enable_zenzai_personalization);
   zenzaiPersonalizationScaleSpinBox->setValue(p.zenzai_personalization_scale);
+  zenzaiPersonalizationLearningRateSpinBox->setValue(
+      p.zenzai_personalization_learning_rate);
   zenzaiInstantBoostSpinBox->setValue(p.zenzai_instant_boost);
   zenzaiPersonalizationScaleSpinBox->setEnabled(p.enable_zenzai_personalization);
+  zenzaiPersonalizationLearningRateSpinBox->setEnabled(
+      p.enable_zenzai_personalization);
   zenzaiInstantBoostSpinBox->setEnabled(p.enable_zenzai_personalization);
 
   const std::string custom_ngram =
@@ -1712,6 +1723,7 @@ void ConfigDialog::PopulateWidgetsFromProfile(const GruPenaltyConfig& p) {
   zenzaiGenPromotionCostPenaltySpinBox->blockSignals(false);
   enableZenzaiPersonalizationCheckBox->blockSignals(false);
   zenzaiPersonalizationScaleSpinBox->blockSignals(false);
+  zenzaiPersonalizationLearningRateSpinBox->blockSignals(false);
   zenzaiInstantBoostSpinBox->blockSignals(false);
 }
 
@@ -2006,6 +2018,8 @@ GruPenaltyConfig ConfigDialog::CollectGruConfigFromUi() const {
         def.zenzai_gen_promotion_cost_penalty;
     cfg.enable_zenzai_personalization = def.enable_zenzai_personalization;
     cfg.zenzai_personalization_scale = def.zenzai_personalization_scale;
+    cfg.zenzai_personalization_learning_rate =
+        def.zenzai_personalization_learning_rate;
     cfg.zenzai_instant_boost = def.zenzai_instant_boost;
   }
 

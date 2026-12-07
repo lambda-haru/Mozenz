@@ -1023,6 +1023,8 @@ GruPenaltyConfig GruConfigManager::GetEffectiveProfileConfig(
     eff.zenzai_gen_promotion_cost_penalty = p.zenzai_gen_promotion_cost_penalty;
     eff.enable_zenzai_personalization = p.enable_zenzai_personalization;
     eff.zenzai_personalization_scale = p.zenzai_personalization_scale;
+    eff.zenzai_personalization_learning_rate =
+        p.zenzai_personalization_learning_rate;
     eff.zenzai_instant_boost = p.zenzai_instant_boost;
   }
 
@@ -1574,7 +1576,7 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
       "# - true: 有効, false: 無効（従来の Viterbi による固定区切りを使用）\n"
       "enable_resegmentation = %s\n"
       "\n"
-      "# 【文節区切りを変更するための最小コスト改善閾値】 (初期値: 600.0)\n"
+      "# 【文節区切りを変更するための最小コスト改善閾値】 (初期値: 400.0)\n"
       "# - 別の文節区切りパターンのスコアが、デフォルトの区切りよりこの値以上改善した場合のみ区切りを変更します。\n"
       "# - 値を小さくする（例: 300）と積極的に区切りを変更し、大きくする（例: 1000）と慎重になります。\n"
       "resegment_threshold = %.1f\n"
@@ -1588,7 +1590,7 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
       "# - full: Embedding・GRUセル・出力層の全パラメータをBPTTで更新（高い文脈適応力）\n"
       "online_learning_mode = %s\n"
       "\n"
-      "# 【オンライン学習の学習率】 (初期値: 0.05)\n"
+      "# 【オンライン学習の学習率】 (初期値: 0.10)\n"
       "# - output_only モードでは 0.02〜0.10、full モードでは 0.01〜0.05 程度を推奨します。\n"
       "online_learning_rate = %.5f\n"
       "\n"
@@ -1757,6 +1759,7 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
       "# 【Zenzai 個人 N-gram パーソナライズ学習】\n"
       "enable_zenzai_personalization = %s\n"
       "zenzai_personalization_scale = %.2f\n"
+      "zenzai_personalization_learning_rate = %.2f\n"
       "zenzai_instant_boost = %.2f\n"
       "zenzai_user_ngram_path = %s\n",
       config.neural_engine_mode.empty() ? "auto" : config.neural_engine_mode.c_str(),
@@ -1788,6 +1791,7 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
       config.zenzai_gen_promotion_cost_penalty,
       config.enable_zenzai_personalization ? "true" : "false",
       config.zenzai_personalization_scale,
+      config.zenzai_personalization_learning_rate,
       config.zenzai_instant_boost,
       config.zenzai_user_ngram_path);
 
@@ -1955,6 +1959,11 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
       result += absl::StrFormat("zenzai_personalization_scale = %.2f\n",
                                 p.zenzai_personalization_scale);
     }
+    if (p.zenzai_personalization_learning_rate !=
+        config.zenzai_personalization_learning_rate) {
+      result += absl::StrFormat("zenzai_personalization_learning_rate = %.2f\n",
+                                p.zenzai_personalization_learning_rate);
+    }
     if (p.zenzai_instant_boost != config.zenzai_instant_boost) {
       result += absl::StrFormat("zenzai_instant_boost = %.2f\n",
                                 p.zenzai_instant_boost);
@@ -2101,8 +2110,8 @@ void GruConfigManager::EnsureConfigFileExists(const std::string& path) {
   }
   if (content.find("resegment_threshold") == std::string::npos) {
     append_content +=
-        "\n# 【文節区切りを変更するための最小コスト改善閾値】 (初期値: 600.0)\n"
-        "resegment_threshold = 600.0\n";
+        "\n# 【文節区切りを変更するための最小コスト改善閾値】 (初期値: 400.0)\n"
+        "resegment_threshold = 400.0\n";
   }
   if (content.find("enable_online_learning") == std::string::npos) {
     append_content +=
@@ -2116,8 +2125,8 @@ void GruConfigManager::EnsureConfigFileExists(const std::string& path) {
   }
   if (content.find("online_learning_rate") == std::string::npos) {
     append_content +=
-        "\n# 【オンライン学習の学習率】 (初期値: 0.05)\n"
-        "online_learning_rate = 0.05\n";
+        "\n# 【オンライン学習の学習率】 (初期値: 0.10)\n"
+        "online_learning_rate = 0.10\n";
   }
   if (content.find("online_learning_weight_decay") == std::string::npos) {
     append_content +=
@@ -2242,22 +2251,29 @@ void GruConfigManager::EnsureConfigFileExists(const std::string& path) {
         "\n# 【Zenzai 個人 N-gram パーソナライズ学習の有効化】 (初期値: true)\n"
         "enable_zenzai_personalization = true\n";
   }
+  if (content.find("zenzai_personalization_scale") == std::string::npos) {
+    append_content += "zenzai_personalization_scale = 2.00\n";
+  }
+  if (content.find("zenzai_personalization_learning_rate") ==
+      std::string::npos) {
+    append_content += "zenzai_personalization_learning_rate = 1.00\n";
+  }
   if (content.find("zenzai_score_weight") == std::string::npos) {
     append_content +=
         "\n# 【Zenzai 候補リランキング & GRU 学習差分 (Δ_GRU) 融合設定】\n"
-        "zenzai_score_weight = 600.0\n";
+        "zenzai_score_weight = 1200.0\n";
   }
   if (content.find("enable_zenzai_gru_delta") == std::string::npos) {
     append_content += "enable_zenzai_gru_delta = true\n";
   }
   if (content.find("zenzai_gru_delta_weight") == std::string::npos) {
-    append_content += "zenzai_gru_delta_weight = 600.0\n";
+    append_content += "zenzai_gru_delta_weight = 400.0\n";
   }
   if (content.find("zenzai_max_rerank_candidates") == std::string::npos) {
     append_content += "zenzai_max_rerank_candidates = 6\n";
   }
   if (content.find("zenzai_max_beam_candidates") == std::string::npos) {
-    append_content += "zenzai_max_beam_candidates = 5\n";
+    append_content += "zenzai_max_beam_candidates = 6\n";
   }
   if (content.find("enable_zenzai_generation_fallback") == std::string::npos) {
     append_content +=
@@ -2276,7 +2292,7 @@ void GruConfigManager::EnsureConfigFileExists(const std::string& path) {
     append_content += "zenzai_gen_trigger_viterbi_cost = 9000\n";
   }
   if (content.find("zenzai_gen_promotion_cost_penalty") == std::string::npos) {
-    append_content += "zenzai_gen_promotion_cost_penalty = 1200.0\n";
+    append_content += "zenzai_gen_promotion_cost_penalty = 1000.0\n";
   }
 
   if (!append_content.empty()) {
@@ -2574,9 +2590,9 @@ void ApplyConfigKeyValue(GruPenaltyConfig* config,
     return;
   }
   if (key == "zenzai_max_beam_candidates") {
-    int32_t v = 5;
+    int32_t v = 6;
     if (absl::SimpleAtoi(val, &v)) {
-      config->zenzai_max_beam_candidates = std::clamp<int32_t>(v, 2, 8);
+      config->zenzai_max_beam_candidates = std::clamp<int32_t>(v, 2, 16);
     }
     return;
   }
@@ -2638,7 +2654,9 @@ void ApplyConfigKeyValue(GruPenaltyConfig* config,
     } else if (key == "zenzai_gen_promotion_cost_penalty") {
       config->zenzai_gen_promotion_cost_penalty = std::clamp(d, 0.0, 50000.0);
     } else if (key == "zenzai_personalization_scale") {
-      config->zenzai_personalization_scale = d;
+      config->zenzai_personalization_scale = std::clamp(d, 0.0, 10.0);
+    } else if (key == "zenzai_personalization_learning_rate") {
+      config->zenzai_personalization_learning_rate = std::clamp(d, 0.0, 10.0);
     } else if (key == "zenzai_instant_boost") {
       config->zenzai_instant_boost = d;
     } else if (key == "english_fallback_cost_threshold") {

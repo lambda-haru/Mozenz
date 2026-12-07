@@ -40,6 +40,7 @@
 
 #include "absl/base/thread_annotations.h"
 #include "absl/flags/declare.h"
+#include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
 #include "absl/time/time.h"
 #include "config/gru_config.h"
@@ -137,10 +138,17 @@ class GruRewriter : public RewriterInterface {
 
   using ZenzaiActiveCallback =
       std::function<bool(const ConversionRequest&, const Segments&)>;
+  using UserBoundaryHistoryCallback =
+      std::function<bool(const ConversionRequest&, const Segments&)>;
 
   void set_zenzai_active_callback(ZenzaiActiveCallback callback) {
     absl::MutexLock l(callback_mutex_);
     zenzai_active_callback_ = std::move(callback);
+  }
+
+  void set_user_boundary_history_callback(UserBoundaryHistoryCallback callback) {
+    absl::MutexLock l(callback_mutex_);
+    user_boundary_history_callback_ = std::move(callback);
   }
 
   float last_confidence_margin() const {
@@ -160,6 +168,10 @@ class GruRewriter : public RewriterInterface {
       const std::vector<std::string>& candidates) const;
 
   double ComputeCandidatePenalty(const Segment::Candidate& cand) const;
+
+  double ComputeCandidateScriptMultiplier(const Segment::Candidate& cand) const;
+
+  double ComputeTextScriptMultiplier(absl::string_view text) const;
 
   std::vector<BeamPathSnapshot> GetLastBeamPathsForSpan(
       const Segments& segments, size_t span_start, size_t span_end) const;
@@ -223,6 +235,8 @@ class GruRewriter : public RewriterInterface {
 
   bool ShouldYieldToZenzai(const ConversionRequest& request,
                            const Segments& segments) const;
+  bool HasUserBoundaryHistory(const ConversionRequest& request,
+                              const Segments& segments) const;
   void SetLastConfidenceMargin(float margin) const;
 
   mutable absl::Mutex mutex_;
@@ -268,6 +282,8 @@ class GruRewriter : public RewriterInterface {
 
   mutable absl::Mutex callback_mutex_;
   ZenzaiActiveCallback zenzai_active_callback_ ABSL_GUARDED_BY(callback_mutex_);
+  UserBoundaryHistoryCallback user_boundary_history_callback_
+      ABSL_GUARDED_BY(callback_mutex_);
 
   const ImmutableConverterInterface* immutable_converter_ = nullptr;
 };

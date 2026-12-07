@@ -514,5 +514,37 @@ TEST_F(UserBoundaryHistoryRewriterTest, ProfileSeparationTest) {
   config::GruConfigManager::InvalidateConfigCache();
 }
 
+TEST_F(UserBoundaryHistoryRewriterTest, HasMatchingBoundaryHistory) {
+  SetIncognito(false);
+  SetLearningLevel(config::Config::DEFAULT_HISTORY);
+
+  UserBoundaryHistoryRewriter rewriter;
+  const ConversionRequest convreq = CreateConversionRequest();
+
+  Segments learned =
+      MakeSegments({"ら", "げーるの", "ばい", "たこうしき"}, Segment::FIXED_VALUE);
+  learned.set_resized(true);
+  rewriter.Finish(convreq, learned);
+
+  // Matching multi-segment boundary is recognized and protected.
+  Segments matching =
+      MakeSegments({"ら", "げーるの", "ばい", "たこうしき"}, Segment::FREE);
+  EXPECT_TRUE(rewriter.HasMatchingBoundaryHistory(convreq, matching));
+
+  // Different boundary returns false so CheckResizeSegmentsRequest fixes it.
+  Segments mismatched =
+      MakeSegments({"ら", "げーるの", "ばいた", "こうしき"}, Segment::FREE);
+  EXPECT_FALSE(rewriter.HasMatchingBoundaryHistory(convreq, mismatched));
+  auto resize_req = rewriter.CheckResizeSegmentsRequest(convreq, mismatched);
+  ASSERT_TRUE(resize_req.has_value());
+  EXPECT_THAT(resize_req->segment_sizes,
+              ElementsAre(1, 4, 2, 5, 0, 0, 0, 0));
+
+  // A stray 1-segment match inside an unrelated multi-segment phrase must not
+  // report a match.
+  Segments unrelated = MakeSegments({"ら", "めーる"}, Segment::FREE);
+  EXPECT_FALSE(rewriter.HasMatchingBoundaryHistory(convreq, unrelated));
+}
+
 }  // namespace
 }  // namespace mozc

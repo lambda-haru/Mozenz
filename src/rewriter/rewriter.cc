@@ -175,6 +175,12 @@ Rewriter::Rewriter(const engine::Modules& modules,
   AddRewriter(std::make_unique<SmallLetterRewriter>());
   AddRewriter(std::make_unique<EnglishFallbackRewriter>(pos_matcher,
                                                         immutable_converter));
+  const UserBoundaryHistoryRewriter* boundary_ptr = nullptr;
+  if (absl::GetFlag(FLAGS_use_history_rewriter)) {
+    auto boundary_rewriter = std::make_unique<UserBoundaryHistoryRewriter>();
+    boundary_ptr = boundary_rewriter.get();
+    AddRewriter(std::move(boundary_rewriter));
+  }
   auto gru_rewriter = std::make_unique<GruRewriter>(immutable_converter);
   GruRewriter* gru_ptr = gru_rewriter.get();
   auto zenzai_rewriter =
@@ -184,12 +190,18 @@ Rewriter::Rewriter(const engine::Modules& modules,
       [zenzai_ptr](const ConversionRequest& req, const Segments& segs) {
         return zenzai_ptr->ShouldHandle(req, segs);
       });
+  if (boundary_ptr != nullptr) {
+    gru_ptr->set_user_boundary_history_callback(
+        [boundary_ptr](const ConversionRequest& req, const Segments& segs) {
+          return boundary_ptr->HasMatchingBoundaryHistory(req, segs);
+        });
+    zenzai_ptr->set_user_boundary_history_callback(
+        [boundary_ptr](const ConversionRequest& req, const Segments& segs) {
+          return boundary_ptr->HasMatchingBoundaryHistory(req, segs);
+        });
+  }
   AddRewriter(std::move(gru_rewriter));
   AddRewriter(std::move(zenzai_rewriter));
-
-  if (absl::GetFlag(FLAGS_use_history_rewriter)) {
-    AddRewriter(std::make_unique<UserBoundaryHistoryRewriter>());
-  }
 
 #ifdef MOZC_DATE_REWRITER
   AddRewriter(std::make_unique<DateRewriter>(dictionary));

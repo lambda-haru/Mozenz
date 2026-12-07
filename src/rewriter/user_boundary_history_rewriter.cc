@@ -195,6 +195,37 @@ void UserBoundaryHistoryRewriter::Finish(const ConversionRequest& request,
   }
 }
 
+bool UserBoundaryHistoryRewriter::CanCheckBoundaryHistory(
+    const ConversionRequest& request, const Segments& segments) {
+  if (request.incognito_mode()) {
+    MOZC_VLOG(2) << "incognito mode";
+    return false;
+  }
+
+  if (request.config().history_learning_level() == config::Config::NO_HISTORY) {
+    MOZC_VLOG(2) << "history_learning_level is NO_HISTORY";
+    return false;
+  }
+
+  if (!request.options().enable_user_history_for_conversion) {
+    MOZC_VLOG(2) << "user history for conversion is disabled";
+    return false;
+  }
+
+  if (request.options().skip_slow_rewriters) {
+    return false;
+  }
+
+  if (DisableLaegacyRewriterInMixedConversion(request,
+                                              kDisableUserBoundaryHistory) ||
+      DisableLegacyRewriter(request, kDisableUserBoundaryHistory)) {
+    return false;
+  }
+
+  // No effective segments found
+  return segments.conversion_segments_size() > 0;
+}
+
 std::optional<RewriterInterface::ResizeSegmentsRequest>
 UserBoundaryHistoryRewriter::CheckResizeSegmentsRequest(
     const ConversionRequest& request, const Segments& segments) const {
@@ -202,38 +233,11 @@ UserBoundaryHistoryRewriter::CheckResizeSegmentsRequest(
     return std::nullopt;
   }
 
-  if (request.incognito_mode()) {
-    MOZC_VLOG(2) << "incognito mode";
-    return std::nullopt;
-  }
-
-  if (request.config().history_learning_level() == config::Config::NO_HISTORY) {
-    MOZC_VLOG(2) << "history_learning_level is NO_HISTORY";
-    return std::nullopt;
-  }
-
-  if (!request.options().enable_user_history_for_conversion) {
-    MOZC_VLOG(2) << "user history for conversion is disabled";
-    return std::nullopt;
-  }
-
-  if (request.options().skip_slow_rewriters) {
-    return std::nullopt;
-  }
-
-  if (DisableLaegacyRewriterInMixedConversion(request,
-                                              kDisableUserBoundaryHistory) ||
-      DisableLegacyRewriter(request, kDisableUserBoundaryHistory)) {
+  if (!CanCheckBoundaryHistory(request, segments)) {
     return std::nullopt;
   }
 
   const size_t target_segments_size = segments.conversion_segments_size();
-
-  // No effective segments found
-  if (target_segments_size == 0) {
-    return std::nullopt;
-  }
-
   EnsureActiveProfileLoaded(&request);
 
   std::optional<const SegmentsKey> segments_key = SegmentsKey::Create(segments);
@@ -279,6 +283,52 @@ UserBoundaryHistoryRewriter::CheckResizeSegmentsRequest(
   }
 
   return std::nullopt;
+}
+
+bool UserBoundaryHistoryRewriter::HasMatchingBoundaryHistory(
+    const ConversionRequest& request, const Segments& segments) const {
+  if (!CanCheckBoundaryHistory(request, segments)) {
+    return false;
+  }
+
+  const size_t target_segments_size = segments.conversion_segments_size();
+  EnsureActiveProfileLoaded(&request);
+
+  std::optional<const SegmentsKey> segments_key = SegmentsKey::Create(segments);
+  if (!segments_key) {
+    return false;
+  }
+
+  bool matched = false;
+  for (size_t seg_idx = 0; seg_idx < target_segments_size; ++seg_idx) {
+    constexpr int kMaxKeysSize = 5;
+    const int keys_size =
+        std::clamp<int>(target_segments_size - seg_idx, 0, kMaxKeysSize);
+    for (size_t seg_size = keys_size; seg_size != 0; --seg_size) {
+      absl::string_view key = segments_key->GetKey(seg_idx, seg_size);
+      const LengthArray* value =
+          reinterpret_cast<const LengthArray*>(storage_.Lookup(key));
+      if (value == nullptr) {
+        continue;
+      }
+
+      const LengthArray length_array =
+          segments_key->GetLengthArray(seg_idx, seg_size);
+      if (value->Equal(length_array)) {
+        if (seg_size >= 2 || target_segments_size == 1) {
+          matched = true;
+        }
+        seg_idx += seg_size - 1;  // -1 as the main loop will add +1.
+        break;
+      }
+
+      // Any conflicting entry means CheckResizeSegmentsRequest would resize,
+      // so the current segmentation does not match learned history.
+      return false;
+    }
+  }
+
+  return matched;
 }
 
 bool UserBoundaryHistoryRewriter::Sync() { return true; }

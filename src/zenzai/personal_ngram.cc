@@ -56,7 +56,7 @@ constexpr size_t kMaxTotalEntries = 50000;
 constexpr float kMinKeepWeight = 1e-3f;
 
 constexpr float kBigramScale = 0.35f;
-constexpr float kTrigramScale = 0.65f;
+constexpr float kTrigramScale = 1.25f;
 constexpr float kReadingBigramScale = 1.0f;
 
 template <typename T>

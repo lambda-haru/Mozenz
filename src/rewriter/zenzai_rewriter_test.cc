@@ -625,7 +625,7 @@ TEST_F(ZenzaiRewriterTest,
   cfg.gru_score_weight = 0.0;  // Keep initial GRU candidate ordering unchanged.
   cfg.zenzai_score_weight = 600.0;
   cfg.enable_zenzai_gru_delta = true;
-  cfg.zenzai_gru_delta_weight = 1200.0;
+  cfg.zenzai_gru_delta_weight = 2400.0;
   cfg.gru_model_path = model_path;
   cfg.gru_chardata_path = chardata_path;
   WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
@@ -820,6 +820,8 @@ TEST_F(ZenzaiRewriterTest, DisableResegmentationSuppressesZenzaiResize) {
 TEST_F(ZenzaiRewriterTest, AlwaysZenzaiModeYieldsLiveShouldHandleOnly) {
   GruPenaltyConfig cfg;
   cfg.neural_engine_mode = "zenzai";
+  cfg.zenzai_score_weight = 600.0;
+  cfg.zenzai_gen_promotion_cost_penalty = 1200.0;
   WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
 
   Segments segments;
@@ -951,6 +953,8 @@ TEST_F(ZenzaiRewriterTest,
 
   GruPenaltyConfig cfg;
   cfg.neural_engine_mode = "zenzai";
+  cfg.zenzai_score_weight = 600.0;
+  cfg.zenzai_gen_promotion_cost_penalty = 1200.0;
   WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
 
   // Live conversion: never inserts as Top-2 when it does not beat Top-1.
@@ -1091,9 +1095,10 @@ TEST_F(ZenzaiRewriterTest, OptionBRespectsDisableFlagsCacheAndGruDelta) {
   gcfg.instant_learning_rate = 0.80;
   gcfg.instant_max_weight_delta = 2.0;
   gcfg.gru_score_weight = 0.0;
+  gcfg.hiragana_multiplier = 1.0;
   gcfg.zenzai_score_weight = 600.0;
   gcfg.enable_zenzai_gru_delta = true;
-  gcfg.zenzai_gru_delta_weight = 1500.0;
+  gcfg.zenzai_gru_delta_weight = 7500.0;
   gcfg.zenzai_gen_promotion_cost_penalty = 1200.0;
   gcfg.gru_model_path = model_path;
   gcfg.gru_chardata_path = chardata_path;
@@ -1137,6 +1142,257 @@ TEST_F(ZenzaiRewriterTest, OptionBRespectsDisableFlagsCacheAndGruDelta) {
     EXPECT_TRUE(absl::StrContains(desc, "ZENZ-GEN:"));
     EXPECT_TRUE(absl::StrContains(desc, "[Δ:"));
   }
+}
+
+TEST_F(ZenzaiRewriterTest,
+       ScriptMultipliersApplyInZenzaiSingleMultiAndResegmentPaths) {
+  const std::string model_path =
+      testing::GetSourceFileOrDie({"gru_scorer", "dummy_model.bin"});
+  const std::string chardata_path =
+      testing::GetSourceFileOrDie({"gru_scorer", "chardata.bin"});
+  absl::SetFlag(&FLAGS_enable_gru_rewriter, true);
+  absl::SetFlag(&FLAGS_gru_model_path, model_path);
+  absl::SetFlag(&FLAGS_gru_chardata_path, chardata_path);
+
+  GruPenaltyConfig cfg;
+  cfg.enable_gru_rewriter = true;
+  cfg.enable_zenzai_rewriter = true;
+  cfg.neural_engine_mode = "zenzai";
+  cfg.gru_score_weight = 0.0;
+  cfg.zenzai_score_weight = 1000.0;
+  cfg.katakana_multiplier = 2.0;
+  cfg.hiragana_multiplier = 1.5;
+  cfg.hiragana_length_power = 1.0;
+  cfg.alphabet_multiplier = 2.5;
+  cfg.resegment_threshold = 400.0;
+  cfg.gru_model_path = model_path;
+  cfg.gru_chardata_path = chardata_path;
+  WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
+
+  auto gru = std::make_unique<GruRewriter>(&stub_immutable_converter_);
+  auto z_eng = std::make_unique<MockZenzaiEngine>();
+  MockZenzaiEngine* mock_z = z_eng.get();
+  ZenzaiRewriter hybrid(&stub_immutable_converter_, gru.get(),
+                        std::move(z_eng));
+  ASSERT_TRUE(gru->Reload());
+
+  const ConversionRequest req = MakeRequest(/*live_conversion=*/false);
+
+  // 1. Single-segment: katakana, all-hiragana, and alphanumeric multipliers.
+  mock_z->SetScore("さくら", "サクラ", -0.9f);   // 1000 + 1000*0.9*2.0 = 2800
+  mock_z->SetScore("さくら", "桜", -1.2f);       // 1000 + 1000*1.2*1.0 = 2200
+  mock_z->SetScore("さくら", "さくら", -0.8f);   // mult = 1 + 0.5*2 = 2.0 -> 2600
+  mock_z->SetScore("さくら", "SAKURA", -0.7f);   // mult = 2.5 -> 2750
+  Segments single_segs;
+  AddSegment(&single_segs, "さくら", {"サクラ", "さくら", "SAKURA", "桜"});
+  EXPECT_TRUE(hybrid.Rewrite(req, &single_segs));
+  EXPECT_EQ(single_segs.conversion_segment(0).candidate(0).value, "桜");
+
+  // 2. Multi-segment: weighted script multiplier suppresses trailing katakana.
+  // "ぼく"(len 1, mult 1.0) + "さくら"(len 3, mult 2.0) => weighted mult 1.75.
+  mock_z->SetScore("ぼくさくら", "僕サクラ", -0.9f);  // 2000 + 1000*0.9*1.75 = 3575
+  mock_z->SetScore("ぼくさくら", "僕桜", -1.2f);      // 2100 + 1000*1.2*1.0 = 3300
+  Segments multi_segs;
+  AddSegment(&multi_segs, "ぼく", {"僕"});
+  AddSegment(&multi_segs, "さくら", {"サクラ", "桜"});
+  EXPECT_TRUE(hybrid.Rewrite(req, &multi_segs));
+  EXPECT_EQ(multi_segs.conversion_segment(1).candidate(0).value, "桜");
+
+  // 3. Resegmentation: all-hiragana default span ("きょう" + "よういく" len 4, mult 2.5)
+  // triggers resize where unweighted diff alone would stay below resegment_threshold.
+  // default weighted mult = (1*1.0 + 4*2.5)/5 = 2.2 => default cost = 2000 + 1000*1.0*2.2 = 4200
+  // alt "今日教育" cost = 0 + 1000*3.5 = 3500 => improvement = 700 >= 400!
+  // (Without script multiplier: default 2000+1000=3000 < 3500 -> never resized.)
+  mock_z->SetScore("きょうきょういく", "京よういく", -1.0f);
+  mock_z->SetScore("きょうきょういく", "今日教育", -3.5f);
+  Segments reseg_segs;
+  AddSegment(&reseg_segs, "きょうき", {"京"});
+  AddSegment(&reseg_segs, "ょういく", {"よういく"});
+  const std::optional<RewriterInterface::ResizeSegmentsRequest> resize_req =
+      hybrid.CheckResizeSegmentsRequest(req, reseg_segs);
+  ASSERT_TRUE(resize_req.has_value());
+  EXPECT_EQ(resize_req->segment_index, 0);
+}
+
+TEST_F(ZenzaiRewriterTest, ScoreCandidateDeltasAreNormalizedAndClamped) {
+  const std::string model_path =
+      testing::GetSourceFileOrDie({"gru_scorer", "dummy_model.bin"});
+  const std::string chardata_path =
+      testing::GetSourceFileOrDie({"gru_scorer", "chardata.bin"});
+  absl::SetFlag(&FLAGS_enable_gru_rewriter, true);
+  absl::SetFlag(&FLAGS_enable_gru_online_learning, true);
+  absl::SetFlag(&FLAGS_gru_model_path, model_path);
+  absl::SetFlag(&FLAGS_gru_chardata_path, chardata_path);
+
+  GruPenaltyConfig gcfg;
+  gcfg.enable_gru_rewriter = true;
+  gcfg.enable_online_learning = true;
+  gcfg.enable_instant_mode = true;
+  gcfg.instant_learning_rate = 0.80;
+  gcfg.instant_max_weight_delta = 2.0;
+  gcfg.gru_model_path = model_path;
+  gcfg.gru_chardata_path = chardata_path;
+  WriteConfig(config::GruConfigManager::FormatConfigIni(gcfg));
+
+  GruRewriter gru(&stub_immutable_converter_);
+  const ConversionRequest req = MakeRequest(/*live_conversion=*/false);
+  Segments commit;
+  commit.set_revert_id(55);
+  AddSegment(&commit, "にほん", {"二本"}, 0, Segment::FIXED_VALUE);
+  gru.Finish(req, commit);
+  ASSERT_TRUE(gru.HasUserWeightsDelta());
+
+  const std::vector<float> deltas =
+      gru.ScoreCandidateDeltas("", {"二本", "二本二本二本二本二本"});
+  ASSERT_EQ(deltas.size(), 2);
+  EXPECT_GE(deltas[0], -2.5f);
+  EXPECT_LE(deltas[0], 2.5f);
+  EXPECT_GE(deltas[1], -2.5f);
+  EXPECT_LE(deltas[1], 2.5f);
+  // Per-character normalization prevents 5x longer text from scaling linearly 5x.
+  EXPECT_LT(std::abs(deltas[1]), std::abs(deltas[0]) * 2.5f + 0.5f);
+}
+
+TEST_F(ZenzaiRewriterTest,
+       MultiSegmentReordersRunnerUpCandidatesAndBlendsMozcBeams) {
+  // 1. Multi-segment Rewrite() reorders 2nd+ candidates per segment.
+  mock_engine_->SetScore("はしわたる", "橋渡る", -0.5f);
+  mock_engine_->SetScore("はしわたる", "箸渡る", -1.5f);
+  mock_engine_->SetScore("はしわたる", "端渡る", -5.0f);
+
+  Segments segs;
+  AddSegment(&segs, "はし", {"端", "橋", "箸"});
+  AddSegment(&segs, "わたる", {"渡る", "亘る"});
+
+  const ConversionRequest req = MakeRequest(/*live_conversion=*/false);
+  EXPECT_TRUE(rewriter_->Rewrite(req, &segs));
+  EXPECT_EQ(segs.conversion_segment(0).candidate(0).value, "橋");
+  EXPECT_EQ(segs.conversion_segment(0).candidate(1).value, "箸");
+  EXPECT_EQ(segs.conversion_segment(0).candidate(2).value, "端");
+
+  // 2. When GruRewriter produces full beams, Zenzai still reserves slots for
+  //    distinct Mozc fallback beam combinations within zenzai_max_beam_candidates.
+  const std::string model_path =
+      testing::GetSourceFileOrDie({"gru_scorer", "dummy_model.bin"});
+  const std::string chardata_path =
+      testing::GetSourceFileOrDie({"gru_scorer", "chardata.bin"});
+  absl::SetFlag(&FLAGS_enable_gru_rewriter, true);
+  absl::SetFlag(&FLAGS_gru_model_path, model_path);
+  absl::SetFlag(&FLAGS_gru_chardata_path, chardata_path);
+
+  GruPenaltyConfig cfg;
+  cfg.enable_gru_rewriter = true;
+  cfg.enable_zenzai_rewriter = true;
+  cfg.neural_engine_mode = "zenzai";
+  cfg.zenzai_max_beam_candidates = 6;
+  cfg.zenzai_score_weight = 1200.0;
+  cfg.gru_score_weight = 800.0;
+  cfg.gru_model_path = model_path;
+  cfg.gru_chardata_path = chardata_path;
+  WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
+
+  auto gru = std::make_unique<GruRewriter>(&stub_immutable_converter_);
+  auto z_eng = std::make_unique<MockZenzaiEngine>();
+  MockZenzaiEngine* mock_z = z_eng.get();
+  ZenzaiRewriter hybrid(&stub_immutable_converter_, gru.get(),
+                        std::move(z_eng));
+
+  Segments blend_segs;
+  AddSegment(&blend_segs, "かき", {"柿", "牡蠣", "夏季", "下記"});
+  AddSegment(&blend_segs, "くう", {"食う", "空", "喰う"});
+  gru->Rewrite(req, &blend_segs);
+  EXPECT_TRUE(hybrid.Rewrite(req, &blend_segs));
+  EXPECT_GE(mock_z->last_score_request().candidates.size(), 5);
+  EXPECT_LE(mock_z->last_score_request().candidates.size(), 6);
+}
+
+TEST_F(ZenzaiRewriterTest,
+       MultiSegmentBeamIncludesDemotedUserSegmentHistoryCandidate) {
+  GruPenaltyConfig cfg;
+  cfg.enable_zenzai_rewriter = true;
+  cfg.neural_engine_mode = "zenzai";
+  cfg.zenzai_max_beam_candidates = 2;
+  cfg.zenzai_score_weight = 1200.0;
+  cfg.enable_zenzai_generation_fallback = false;
+  WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
+
+  mock_engine_->SetScore("ばいたこうしき", "倍多項式", -5.0f);
+  mock_engine_->SetScore("ばいたこうしき", "バイ多項式", -6.0f);
+  mock_engine_->SetScore("ばいたこうしき", "陪多項式", -0.2f);
+
+  Segments segs;
+  Segment* seg0 = segs.add_segment();
+  seg0->set_key("ばい");
+  seg0->set_segment_type(Segment::FREE);
+  AddCandidate(seg0, "ばい", "倍", 1000, 0);
+  AddCandidate(seg0, "ばい", "バイ", 1100, 0);
+  AddCandidate(seg0, "ばい", "ばい", 1200, 0);
+  AddCandidate(seg0, "ばい", "売", 1300, 0);
+  AddCandidate(seg0, "ばい", "陪", 1600,
+               converter::Attribute::USER_SEGMENT_HISTORY_REWRITER);
+  AddSegment(&segs, "たこうしき", {"多項式"});
+
+  const ConversionRequest req = MakeRequest(/*live_conversion=*/false);
+  EXPECT_TRUE(rewriter_->Rewrite(req, &segs));
+  EXPECT_EQ(segs.conversion_segment(0).candidate(0).value, "陪");
+}
+
+TEST_F(ZenzaiRewriterTest, CheckResizeRespectsUserBoundaryHistoryCallback) {
+  GruPenaltyConfig cfg;
+  cfg.enable_zenzai_rewriter = true;
+  cfg.neural_engine_mode = "zenzai";
+  cfg.enable_resegmentation = true;
+  cfg.resegment_threshold = 400.0;
+  cfg.zenzai_score_weight = 1000.0;
+  WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
+
+  mock_engine_->SetScore("きょうきょういく", "京よういく", -3.5f);
+  mock_engine_->SetScore("きょうきょういく", "今日教育", -0.5f);
+
+  Segments reseg_segs;
+  AddSegment(&reseg_segs, "きょうき", {"京"});
+  AddSegment(&reseg_segs, "ょういく", {"よういく"});
+  const ConversionRequest req = MakeRequest(/*live_conversion=*/false);
+
+  // Callback reports matching user boundary history -> skip neural resize.
+  rewriter_->set_user_boundary_history_callback(
+      [](const ConversionRequest&, const Segments&) { return true; });
+  EXPECT_FALSE(rewriter_->CheckResizeSegmentsRequest(req, reseg_segs).has_value());
+
+  // Callback reports no matching boundary history -> resize proceeds.
+  rewriter_->set_user_boundary_history_callback(
+      [](const ConversionRequest&, const Segments&) { return false; });
+  EXPECT_TRUE(rewriter_->CheckResizeSegmentsRequest(req, reseg_segs).has_value());
+}
+
+TEST_F(ZenzaiRewriterTest,
+       GenerationFallbackProtectsUserSegmentHistoryCandidate) {
+  GruPenaltyConfig cfg;
+  cfg.enable_zenzai_rewriter = true;
+  cfg.neural_engine_mode = "zenzai";
+  cfg.zenzai_score_weight = 1200.0;
+  cfg.enable_zenzai_generation_fallback = true;
+  cfg.zenzai_gen_trigger_log_prob_per_char = -0.10;
+  cfg.zenzai_gen_trigger_viterbi_cost = 500;
+  cfg.zenzai_gen_promotion_cost_penalty = 1000.0;
+  WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
+
+  mock_engine_->SetScore("らばい", "ラ倍", -8.0f);
+  mock_engine_->SetScore("らばい", "ラ陪", -2.0f);
+  mock_engine_->SetOutput("らばい", "ラバイ", -0.1f);
+
+  Segments segs;
+  AddSegment(&segs, "ら", {"ラ"});
+  AddSegment(&segs, "ばい", {"倍", "バイ"});
+  // Mark 陪 with USER_SEGMENT_HISTORY_REWRITER so it enters the beam & wins Option A.
+  AddCandidate(segs.mutable_segment(1), "ばい", "陪", 1000,
+               converter::Attribute::USER_SEGMENT_HISTORY_REWRITER);
+
+  const ConversionRequest req = MakeRequest(/*live_conversion=*/false);
+  EXPECT_TRUE(rewriter_->Rewrite(req, &segs));
+  // Option A promotes 陪; Option B's ラバイ is penalized by
+  // kOptionBUserHistoryOverridePenalty (2000) and cannot clobber 陪.
+  EXPECT_EQ(segs.conversion_segment(1).candidate(0).value, "陪");
 }
 
 }  // namespace

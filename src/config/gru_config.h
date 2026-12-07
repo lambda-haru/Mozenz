@@ -65,10 +65,10 @@ struct GruPenaltyConfig {
   double emoji_penalty = 15000.0;
   double alphabet_multiplier = 2.0;
   bool enable_resegmentation = true;
-  double resegment_threshold = 600.0;
+  double resegment_threshold = 400.0;
   bool enable_online_learning = true;
   std::string online_learning_mode = "output_only";
-  double online_learning_rate = 0.05;
+  double online_learning_rate = 0.10;
   double online_learning_weight_decay = 0.001;
   int32_t online_learning_save_interval = 5;
   bool enable_english_fallback = true;
@@ -113,18 +113,19 @@ struct GruPenaltyConfig {
   int32_t zenzai_conversion_timeout_ms = 300;
   int32_t zenzai_live_escalation_min_chars = 4;
   double zenzai_live_low_confidence_margin = 250.0;
-  double zenzai_score_weight = 600.0;
+  double zenzai_score_weight = 1200.0;
   bool enable_zenzai_gru_delta = true;
-  double zenzai_gru_delta_weight = 600.0;
+  double zenzai_gru_delta_weight = 400.0;
   int32_t zenzai_max_rerank_candidates = 6;
-  int32_t zenzai_max_beam_candidates = 5;
+  int32_t zenzai_max_beam_candidates = 6;
   bool enable_zenzai_generation_fallback = true;
   bool enable_zenzai_live_generation_fallback = true;
   double zenzai_gen_trigger_log_prob_per_char = -0.55;
   int32_t zenzai_gen_trigger_viterbi_cost = 9000;
-  double zenzai_gen_promotion_cost_penalty = 1200.0;
+  double zenzai_gen_promotion_cost_penalty = 1000.0;
   bool enable_zenzai_personalization = true;
-  double zenzai_personalization_scale = 1.5;
+  double zenzai_personalization_scale = 2.0;
+  double zenzai_personalization_learning_rate = 1.0;
   double zenzai_instant_boost = 4.0;
   std::string zenzai_user_ngram_path = "";
 

@@ -348,6 +348,7 @@ TEST_F(GruConfigModeIndicatorTest, ZenzaiConfigRoundTripProfilesAndInlineSwitch)
   cfg.zenzai_max_rerank_candidates = 8;
   cfg.zenzai_max_beam_candidates = 6;
   cfg.zenzai_personalization_scale = 2.25;
+  cfg.zenzai_personalization_learning_rate = 1.75;
   cfg.zenzai_instant_boost = 5.5;
 
   GruPenaltyConfig coding_override = cfg;
@@ -369,6 +370,7 @@ TEST_F(GruConfigModeIndicatorTest, ZenzaiConfigRoundTripProfilesAndInlineSwitch)
   EXPECT_EQ(loaded.zenzai_max_rerank_candidates, 8);
   EXPECT_EQ(loaded.zenzai_max_beam_candidates, 6);
   EXPECT_DOUBLE_EQ(loaded.zenzai_personalization_scale, 2.25);
+  EXPECT_DOUBLE_EQ(loaded.zenzai_personalization_learning_rate, 1.75);
   EXPECT_DOUBLE_EQ(loaded.zenzai_instant_boost, 5.5);
 
   const GruPenaltyConfig coding_eff =
@@ -394,6 +396,12 @@ TEST_F(GruConfigModeIndicatorTest, ZenzaiConfigRoundTripProfilesAndInlineSwitch)
   EXPECT_DOUBLE_EQ(clamped.zenzai_gru_delta_weight, 0.0);
   EXPECT_EQ(clamped.zenzai_max_rerank_candidates, 10);
   EXPECT_EQ(clamped.zenzai_max_beam_candidates, 2);
+  {
+    std::ofstream clamp_high_ofs(config_file_, std::ios::app);
+    clamp_high_ofs << "\n[root]\nzenzai_max_beam_candidates = 99\n";
+  }
+  const GruPenaltyConfig clamped_high = GruConfigManager::LoadConfig(config_file_);
+  EXPECT_EQ(clamped_high.zenzai_max_beam_candidates, 16);
   ASSERT_TRUE(GruConfigManager::SaveConfig(cfg, config_file_));
 
   // Test inline engine switching command.
@@ -442,9 +450,13 @@ TEST_F(GruConfigModeIndicatorTest, ZenzaiConfigRoundTripProfilesAndInlineSwitch)
 
 TEST_F(GruConfigModeIndicatorTest, ProfileZenzaiPersonalizationAndRerankRoundTrip) {
   GruPenaltyConfig cfg;
+  EXPECT_DOUBLE_EQ(cfg.online_learning_rate, 0.10);
+  EXPECT_DOUBLE_EQ(cfg.zenzai_personalization_scale, 2.0);
+  EXPECT_DOUBLE_EQ(cfg.zenzai_personalization_learning_rate, 1.0);
   cfg.neural_engine_mode = "auto";
   cfg.enable_zenzai_personalization = true;
   cfg.zenzai_personalization_scale = 1.5;
+  cfg.zenzai_personalization_learning_rate = 1.0;
   cfg.zenzai_instant_boost = 4.0;
   cfg.zenzai_score_weight = 600.0;
   cfg.enable_zenzai_gru_delta = true;
@@ -457,6 +469,7 @@ TEST_F(GruConfigModeIndicatorTest, ProfileZenzaiPersonalizationAndRerankRoundTri
   coding.neural_engine_mode = "zenzai";
   coding.enable_zenzai_personalization = false;
   coding.zenzai_personalization_scale = 2.75;
+  coding.zenzai_personalization_learning_rate = 2.40;
   coding.zenzai_instant_boost = 7.5;
   coding.zenzai_score_weight = 950.0;
   coding.enable_zenzai_gru_delta = false;
@@ -474,6 +487,7 @@ TEST_F(GruConfigModeIndicatorTest, ProfileZenzaiPersonalizationAndRerankRoundTri
   EXPECT_EQ(eff.neural_engine_mode, "zenzai");
   EXPECT_FALSE(eff.enable_zenzai_personalization);
   EXPECT_DOUBLE_EQ(eff.zenzai_personalization_scale, 2.75);
+  EXPECT_DOUBLE_EQ(eff.zenzai_personalization_learning_rate, 2.40);
   EXPECT_DOUBLE_EQ(eff.zenzai_instant_boost, 7.5);
   EXPECT_DOUBLE_EQ(eff.zenzai_score_weight, 950.0);
   EXPECT_FALSE(eff.enable_zenzai_gru_delta);
@@ -540,6 +554,13 @@ TEST_F(GruConfigModeIndicatorTest,
   EXPECT_DOUBLE_EQ(clamped2.zenzai_gen_trigger_log_prob_per_char, -10.0);
   EXPECT_EQ(clamped2.zenzai_gen_trigger_viterbi_cost, 100000);
   EXPECT_DOUBLE_EQ(clamped2.zenzai_gen_promotion_cost_penalty, 0.0);
+
+  GruPenaltyConfig defaults;
+  EXPECT_DOUBLE_EQ(defaults.resegment_threshold, 400.0);
+  EXPECT_DOUBLE_EQ(defaults.zenzai_score_weight, 1200.0);
+  EXPECT_DOUBLE_EQ(defaults.zenzai_gru_delta_weight, 400.0);
+  EXPECT_EQ(defaults.zenzai_max_beam_candidates, 6);
+  EXPECT_DOUBLE_EQ(defaults.zenzai_gen_promotion_cost_penalty, 1000.0);
 }
 
 }  // namespace
