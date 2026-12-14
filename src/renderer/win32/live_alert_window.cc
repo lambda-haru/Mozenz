@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -223,26 +224,28 @@ void LiveAlertWindow::UpdateLayout(const commands::Preedit& preedit,
   const wchar_t* font_family =
       sys_lf.lfFaceName[0] != L'\0' ? sys_lf.lfFaceName : L"Yu Gothic UI";
 
-  auto create_format = [&](DWRITE_FONT_WEIGHT weight, float font_size,
-                           wil::com_ptr<IDWriteTextFormat>* out_fmt) -> bool {
-    return SUCCEEDED(render_state_->dwrite_factory->CreateTextFormat(
-        font_family, nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
-        DWRITE_FONT_STRETCH_NORMAL, font_size * scale, L"ja-JP",
-        out_fmt->put()));
+  auto create_format =
+      [&](DWRITE_FONT_WEIGHT weight,
+          float font_size) -> wil::com_ptr<IDWriteTextFormat> {
+    wil::com_ptr<IDWriteTextFormat> fmt;
+    if (FAILED(render_state_->dwrite_factory->CreateTextFormat(
+            font_family, nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL, font_size * scale, L"ja-JP",
+            fmt.put()))) {
+      return nullptr;
+    }
+    return fmt;
   };
 
-  wil::com_ptr<IDWriteTextFormat> header_fmt;
-  wil::com_ptr<IDWriteTextFormat> badge_fmt;
-  wil::com_ptr<IDWriteTextFormat> diff_val_fmt;
-  wil::com_ptr<IDWriteTextFormat> preedit_fmt;
-  if (!create_format(DWRITE_FONT_WEIGHT_BOLD, kBaseHeaderFontSize,
-                     &header_fmt) ||
-      !create_format(DWRITE_FONT_WEIGHT_BOLD, kBaseBadgeFontSize,
-                     &badge_fmt) ||
-      !create_format(DWRITE_FONT_WEIGHT_BOLD, kBaseDiffValueFontSize,
-                     &diff_val_fmt) ||
-      !create_format(DWRITE_FONT_WEIGHT_NORMAL, kBasePreeditFontSize,
-                     &preedit_fmt)) {
+  wil::com_ptr<IDWriteTextFormat> header_fmt =
+      create_format(DWRITE_FONT_WEIGHT_BOLD, kBaseHeaderFontSize);
+  wil::com_ptr<IDWriteTextFormat> badge_fmt =
+      create_format(DWRITE_FONT_WEIGHT_BOLD, kBaseBadgeFontSize);
+  wil::com_ptr<IDWriteTextFormat> diff_val_fmt =
+      create_format(DWRITE_FONT_WEIGHT_BOLD, kBaseDiffValueFontSize);
+  wil::com_ptr<IDWriteTextFormat> preedit_fmt =
+      create_format(DWRITE_FONT_WEIGHT_NORMAL, kBasePreeditFontSize);
+  if (!header_fmt || !badge_fmt || !diff_val_fmt || !preedit_fmt) {
     ShowWindow(SW_HIDE);
     return;
   }
@@ -280,8 +283,10 @@ void LiveAlertWindow::UpdateLayout(const commands::Preedit& preedit,
   std::vector<DiffBlockLayout> diff_blocks;
   diff_blocks.reserve(preedit.live_alert_diffs_size());
   for (const auto& diff : preedit.live_alert_diffs()) {
-    const std::wstring zenz_text = Utf8ToWide(diff.zenzai_value());
-    const std::wstring gru_text = Utf8ToWide(diff.gru_value());
+    const std::wstring zenz_text =
+        ::mozc::win32::Utf8ToWide(diff.zenzai_value());
+    const std::wstring gru_text =
+        ::mozc::win32::Utf8ToWide(diff.gru_value());
     if (zenz_text.empty() || gru_text.empty()) {
       continue;
     }
@@ -354,7 +359,7 @@ void LiveAlertWindow::UpdateLayout(const commands::Preedit& preedit,
   std::wstring preedit_text;
   std::vector<PreeditHighlightSpan> highlight_spans;
   for (const auto& segment : preedit.segment()) {
-    const std::wstring seg_w = Utf8ToWide(segment.value());
+    const std::wstring seg_w = ::mozc::win32::Utf8ToWide(segment.value());
     if (seg_w.empty()) {
       continue;
     }
