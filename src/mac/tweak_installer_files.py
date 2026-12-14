@@ -36,6 +36,7 @@ tweak_installfer_files.py --input installer.zip --output tweaked_installer.zip
 import argparse
 import os
 import shutil
+import subprocess
 import tempfile
 
 from build_tools import util
@@ -76,6 +77,15 @@ def RemoveQtFrameworks(app_dir: str, app_name: str) -> None:
         app_file,
     ]
     util.RunOrDie(cmd)
+
+  # Preserve @rpath resolution for bundled Qt plugins (e.g. libqcocoa.dylib)
+  # once this app's local Contents/Frameworks directory is removed.
+  otool_out = subprocess.check_output(['otool', '-l', app_file], text=True)
+  if not any(
+      line.strip().startswith(f'path {host_dir} (')
+      for line in otool_out.splitlines()
+  ):
+    util.RunOrDie(['install_name_tool', '-add_rpath', host_dir, app_file])
 
 
 def SafeRemove(path: str) -> None:

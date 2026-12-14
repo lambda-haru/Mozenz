@@ -91,6 +91,16 @@ std::wstring GetMozcComponentPath(const absl::string_view filename) {
       absl::StrCat(mozc::SystemUtil::GetServerDirectory(), "\\", filename));
 }
 
+bool IsArm64Machine() {
+  USHORT process_machine = IMAGE_FILE_MACHINE_UNKNOWN;
+  USHORT native_machine = IMAGE_FILE_MACHINE_UNKNOWN;
+  if (::IsWow64Process2(::GetCurrentProcess(), &process_machine,
+                        &native_machine) == FALSE) {
+    return false;
+  }
+  return native_machine == IMAGE_FILE_MACHINE_ARM64;
+}
+
 // Retrieves the value for an installer property.
 // Returns an empty string if a property corresponding to |name| is not found or
 // error occurs.
@@ -229,6 +239,18 @@ UINT __stdcall EnsureAllApplicationPackagesPermisssions(MSIHANDLE msi_handle) {
           GetMozcComponentPath(mozc::kMozcTIP64),
           mozc::WinSandbox::AppContainerVisibilityType::kProgramFiles)) {
     return ERROR_INSTALL_FAILURE;
+  }
+  if (IsArm64Machine()) {
+    if (!mozc::WinSandbox::EnsureAllApplicationPackagesPermisssion(
+            GetMozcComponentPath(mozc::kMozcTIP64X),
+            mozc::WinSandbox::AppContainerVisibilityType::kProgramFiles)) {
+      return ERROR_INSTALL_FAILURE;
+    }
+    if (!mozc::WinSandbox::EnsureAllApplicationPackagesPermisssion(
+            GetMozcComponentPath(mozc::kMozcTIP64Arm),
+            mozc::WinSandbox::AppContainerVisibilityType::kProgramFiles)) {
+      return ERROR_INSTALL_FAILURE;
+    }
   }
   return ERROR_SUCCESS;
 }
@@ -455,14 +477,8 @@ UINT __stdcall RegisterTIP(MSIHANDLE msi_handle) {
   // Register 64-bit TIP COM server.
   // Unlike 32-bit TIP DLL, which is always x86, the expected 64-bit TIP DLL
   // can be x64 or ARM64X depending on the target environment.
-  USHORT process_machine = IMAGE_FILE_MACHINE_UNKNOWN;
-  USHORT native_machine = IMAGE_FILE_MACHINE_UNKNOWN;
-  result = IsWow64Process2(::GetCurrentProcess(), &process_machine,
-                           &native_machine);
-  const bool is_arm64_machine =
-      SUCCEEDED(result) && native_machine == IMAGE_FILE_MACHINE_ARM64;
   const std::wstring tip64_path = GetMozcComponentPath(
-      is_arm64_machine ? mozc::kMozcTIP64X : mozc::kMozcTIP64);
+      IsArm64Machine() ? mozc::kMozcTIP64X : mozc::kMozcTIP64);
 
   result = mozc::win32::TsfRegistrar::RegisterCOMServer(
       tip64_path.c_str(), tip64_path.length(),

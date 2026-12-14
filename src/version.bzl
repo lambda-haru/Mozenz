@@ -29,10 +29,10 @@
 
 MAJOR = 1
 
-MINOR = 6
+MINOR = 0
 
 # BUILD number used for the OSS version.
-BUILD_OSS = 7
+BUILD_OSS = 0
 
 # Number to be increased. This value may be replaced by other tools.
 BUILD = BUILD_OSS

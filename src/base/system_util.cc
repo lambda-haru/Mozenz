@@ -279,7 +279,8 @@ constexpr wchar_t kMozcTipClsid[] =
 #ifdef GOOGLE_JAPANESE_INPUT_BUILD
     L"{D5A86FD5-5308-47EA-AD16-9C4EB160EC3C}"
 #else   // GOOGLE_JAPANESE_INPUT_BUILD
-    L"{BB07546C-8305-48B4-A05F-58FE85428A8E}"
+    // Keep in sync with kMozcTextService in win32/base/tsf_profile.cc.
+    L"{22138160-1E07-4DD4-BDE1-9C05E5E33411}"
 #endif  // GOOGLE_JAPANESE_INPUT_BUILD
     L"\\InprocServer32";
 
@@ -302,7 +303,15 @@ std::string GetMozcInstallDirFromRegistry() {
   if (result != ERROR_SUCCESS || type != REG_SZ) {
     return "";
   }
-  return FileUtil::Dirname(win32::WideToUtf8(buffer));
+  const std::string tip_path = win32::WideToUtf8(buffer);
+  const std::string install_dir = FileUtil::Dirname(tip_path);
+  // Ignore stale or corrupted registry entries pointing to nonexistent files.
+  if (install_dir.empty() || !FileUtil::FileExists(tip_path).ok() ||
+      !FileUtil::FileExists(FileUtil::JoinPath(install_dir, kMozcServerName))
+           .ok()) {
+    return "";
+  }
+  return install_dir;
 }
 
 }  // namespace
@@ -326,17 +335,7 @@ std::string SystemUtil::GetServerDirectory() {
       FileUtil::JoinPath(program_files.value_or(""), kCompanyNameInEnglish),
       kProductNameInEnglish);
 #else   // GOOGLE_JAPANESE_INPUT_BUILD
-  const std::string default_dir =
-      FileUtil::JoinPath(program_files.value_or(""), kProductNameInEnglish);
-  if (FileUtil::DirectoryExists(default_dir).ok()) {
-    return default_dir;
-  }
-  const std::string legacy_dir =
-      FileUtil::JoinPath(program_files.value_or(""), "Mozc");
-  if (FileUtil::DirectoryExists(legacy_dir).ok()) {
-    return legacy_dir;
-  }
-  return default_dir;
+  return FileUtil::JoinPath(program_files.value_or(""), kProductNameInEnglish);
 #endif  // GOOGLE_JAPANESE_INPUT_BUILD
 
 #elif defined(__APPLE__)

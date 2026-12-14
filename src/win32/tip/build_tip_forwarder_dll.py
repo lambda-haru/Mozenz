@@ -80,7 +80,7 @@ class ForwarderInfo:
     return {
         'Mozc': 'mozc_tip64x.dll',
         'MoGRU': 'mozc_tip64x.dll',
-        'Mozenz': 'mozc_tip64x.dll',
+        'Mozenz': 'mozenz_tip64x.dll',
         'GoogleJapaneseInput': 'GoogleIMEJaTIP64X.dll',
     }[self.branding]
 

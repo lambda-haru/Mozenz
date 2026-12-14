@@ -53,7 +53,7 @@ if (-not $PackageArg) {
 # Check Administrator Rights
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) {
-    Write-Warning "Running without Administrator privileges. MSI installation may prompt for UAC elevation."
+    Write-Host "[*] Requesting Administrator privileges (UAC) for MSI installation..." -ForegroundColor Yellow
 }
 
 $MsiPath = ""
@@ -111,13 +111,19 @@ try {
     Write-Host "[+] Installing MSI: $MsiPath" -ForegroundColor Green
 
     # 1. Run MSI Installation
-    # Note: The MSI installer already bundles base models in C:\Program Files\Mozenz\models\,
+    # Note: The MSI installer already bundles base models in C:\Program Files (x86)\Mozenz\models\,
     # and GruConfigManager automatically initializes %USERPROFILE%\AppData\LocalLow\Mozenz\mozenz_config.ini
     # on first launch (completely independent from MoGRU and Mozc).
     Write-Host "=== Installing Mozenz ===" -ForegroundColor Cyan
-    $Process = Start-Process -FilePath "msiexec.exe" -ArgumentList "/i `"$MsiPath`" /qb" -Wait -PassThru
+    $InstallLogPath = Join-Path ([System.IO.Path]::GetTempPath()) "mozenz_install.log"
+    $MsiArgs = "/i `"$MsiPath`" /qb /l*v `"$InstallLogPath`""
+    if ($isAdmin) {
+        $Process = Start-Process -FilePath "msiexec.exe" -ArgumentList $MsiArgs -Wait -PassThru
+    } else {
+        $Process = Start-Process -FilePath "msiexec.exe" -ArgumentList $MsiArgs -Verb RunAs -Wait -PassThru
+    }
     if ($Process.ExitCode -ne 0 -and $Process.ExitCode -ne 3010) {
-        Write-Error "msiexec.exe failed with exit code $($Process.ExitCode)."
+        Write-Error "msiexec.exe failed with exit code $($Process.ExitCode). See log: $InstallLogPath"
         exit $Process.ExitCode
     }
 } finally {
