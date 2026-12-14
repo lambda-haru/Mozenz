@@ -379,56 +379,29 @@ TEST_F(ZenzaiRewriterTest, MultiSegmentBeamRerankingPreservesBoundaries) {
   EXPECT_FALSE(rewriter_->last_speculative_hit());
 }
 
-TEST_F(ZenzaiRewriterTest, AdaptiveRouterLiveHysteresisAndReset) {
-  mock_engine_->SetScore("き", "木", -0.5f);
-  mock_engine_->SetScore("き", "気", -6.0f);
-  mock_engine_->SetScore("きょう", "今日", -0.5f);
-  mock_engine_->SetScore("きょう", "京", -6.0f);
-  mock_engine_->SetScore("きょうは", "今日は", -0.5f);
+TEST_F(ZenzaiRewriterTest, AutoModeKeepsLiveOnGruAndUsesZenzaiOnSpace) {
   mock_engine_->SetScore("きょうは", "今日ハ", -8.0f);
-  mock_engine_->SetScore("あ", "あ", -0.5f);
-  mock_engine_->SetScore("あ", "亜", -6.0f);
+  mock_engine_->SetScore("きょうは", "今日は", -0.5f);
 
-  // 1. Short 3-char live conversion with no context uses fast GRU.
-  {
-    Segments segs;
-    AddSegment(&segs, "きょう", {"京", "今日"});
-    const ConversionRequest live_req = MakeRequest(/*live_conversion=*/true);
-    EXPECT_FALSE(rewriter_->Rewrite(live_req, &segs));
-    EXPECT_EQ(mock_engine_->score_calls(), 0);
-    EXPECT_EQ(segs.conversion_segment(0).candidate(0).value, "京");
-    EXPECT_FALSE(rewriter_->router().is_live_session_escalated());
-  }
-
-  // 2. Reaching 4+ chars escalates to Zenzai and latches hysteresis.
+  // Default "auto" mode keeps live conversion keystrokes on fast GRU.
   {
     Segments segs;
     AddSegment(&segs, "きょうは", {"今日ハ", "今日は"});
     const ConversionRequest live_req = MakeRequest(/*live_conversion=*/true);
-    EXPECT_TRUE(rewriter_->Rewrite(live_req, &segs));
+    EXPECT_FALSE(rewriter_->Rewrite(live_req, &segs));
+    EXPECT_EQ(mock_engine_->score_calls(), 0);
+    EXPECT_EQ(segs.conversion_segment(0).candidate(0).value, "今日ハ");
+    EXPECT_FALSE(rewriter_->router().is_live_session_escalated());
+  }
+
+  // Normal Space conversion still uses Zenzai in "auto" mode.
+  {
+    Segments segs;
+    AddSegment(&segs, "きょうは", {"今日ハ", "今日は"});
+    const ConversionRequest space_req = MakeRequest(/*live_conversion=*/false);
+    EXPECT_TRUE(rewriter_->Rewrite(space_req, &segs));
     EXPECT_EQ(mock_engine_->score_calls(), 1);
     EXPECT_EQ(segs.conversion_segment(0).candidate(0).value, "今日は");
-    EXPECT_TRUE(rewriter_->router().is_live_session_escalated());
-  }
-
-  // 3. Backspacing within same composition keeps Zenzai due to hysteresis.
-  {
-    Segments segs;
-    AddSegment(&segs, "き", {"気", "木"});
-    const ConversionRequest live_req = MakeRequest(/*live_conversion=*/true);
-    EXPECT_TRUE(rewriter_->Rewrite(live_req, &segs));
-    EXPECT_EQ(mock_engine_->score_calls(), 2);
-    EXPECT_EQ(segs.conversion_segment(0).candidate(0).value, "木");
-  }
-
-  // 4. Starting an unrelated live composition without Finish resets hysteresis.
-  {
-    Segments segs;
-    AddSegment(&segs, "あ", {"亜", "あ"});
-    const ConversionRequest live_req = MakeRequest(/*live_conversion=*/true);
-    EXPECT_FALSE(rewriter_->Rewrite(live_req, &segs));
-    EXPECT_EQ(mock_engine_->score_calls(), 2);
-    EXPECT_FALSE(rewriter_->router().is_live_session_escalated());
   }
 }
 
@@ -1393,6 +1366,165 @@ TEST_F(ZenzaiRewriterTest,
   // Option A promotes 陪; Option B's ラバイ is penalized by
   // kOptionBUserHistoryOverridePenalty (2000) and cannot clobber 陪.
   EXPECT_EQ(segs.conversion_segment(1).candidate(0).value, "陪");
+}
+
+TEST_F(ZenzaiRewriterTest, ReviewLiveAutoCommitSpeculativeHitAndPriorities) {
+  GruPenaltyConfig cfg;
+  cfg.enable_zenzai_rewriter = true;
+  cfg.neural_engine_mode = "auto";
+  cfg.live_conversion_auto_commit_priority = "gru";
+  WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
+
+  mock_engine_->SetOutput("きょうははしを", "今日は橋を", -0.4f);
+
+  // 1. Speculative hit -> returns false, no flags, 1 Convert() call.
+  {
+    Segments segs;
+    AddSegment(&segs, "きょうは", {"今日は"});
+    AddSegment(&segs, "はしを", {"橋を", "端を"});
+    std::vector<bool> flagged;
+    EXPECT_FALSE(rewriter_->ReviewLiveAutoCommit(
+        MakeRequest(/*live_conversion=*/false), 0, "わたる", &segs, &flagged));
+    EXPECT_EQ(mock_engine_->convert_calls(), 1);
+    EXPECT_EQ(mock_engine_->last_request().draft_text, "今日は橋を");
+    EXPECT_EQ(mock_engine_->last_request().prompt.right_context, "わたる");
+    ASSERT_EQ(flagged.size(), 2);
+    EXPECT_FALSE(flagged[0]);
+    EXPECT_FALSE(flagged[1]);
+  }
+
+  // 2. Discrepancy in GRU priority -> pauses, keeps GRU text, flags only seg 1.
+  mock_engine_->SetOutput("きょうははしを", "今日は端を", -0.4f);
+  {
+    Segments segs;
+    AddSegment(&segs, "きょうは", {"今日は"});
+    AddSegment(&segs, "はしを", {"橋を"});
+    std::vector<bool> flagged;
+    EXPECT_TRUE(rewriter_->ReviewLiveAutoCommit(
+        MakeRequest(/*live_conversion=*/false), 0, "わたる", &segs, &flagged));
+    EXPECT_EQ(segs.conversion_segment(0).candidate(0).value, "今日は");
+    EXPECT_EQ(segs.conversion_segment(1).candidate(0).value, "橋を");
+    ASSERT_GE(segs.conversion_segment(1).candidates_size(), 2);
+    EXPECT_EQ(segs.conversion_segment(1).candidate(1).value, "端を");
+    ASSERT_EQ(flagged.size(), 2);
+    EXPECT_FALSE(flagged[0]);
+    EXPECT_TRUE(flagged[1]);
+  }
+
+  // 3. Discrepancy in Zenzai priority -> replaces seg 1 with Zenzai & flags.
+  cfg.live_conversion_auto_commit_priority = "zenzai";
+  WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
+  {
+    Segments segs;
+    AddSegment(&segs, "きょうは", {"今日は"});
+    AddSegment(&segs, "はしを", {"橋を"});
+    std::vector<bool> flagged;
+    EXPECT_TRUE(rewriter_->ReviewLiveAutoCommit(
+        MakeRequest(/*live_conversion=*/false), 0, "わたる", &segs, &flagged));
+    EXPECT_EQ(segs.conversion_segment(0).candidate(0).value, "今日は");
+    EXPECT_EQ(segs.conversion_segment(1).candidate(0).value, "端を");
+    ASSERT_GE(segs.conversion_segment(1).candidates_size(), 2);
+    EXPECT_EQ(segs.conversion_segment(1).candidate(1).value, "橋を");
+    ASSERT_EQ(flagged.size(), 2);
+    EXPECT_FALSE(flagged[0]);
+    EXPECT_TRUE(flagged[1]);
+  }
+}
+
+TEST_F(ZenzaiRewriterTest, ReviewLiveAutoCommitUnalignedDiffAndModes) {
+  GruPenaltyConfig cfg;
+  cfg.enable_zenzai_rewriter = true;
+  cfg.neural_engine_mode = "auto";
+  cfg.live_conversion_auto_commit_priority = "gru";
+  WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
+
+  // Unaligned boundary mismatch: Zenzai merges middle segments "き"+"しゃ" -> "記者".
+  mock_engine_->SetOutput("きょうはきしゃです", "今日は記者です", -0.5f);
+
+  // 1. GRU priority flags only the overlapping differing segments [1, 2].
+  {
+    Segments segs;
+    AddSegment(&segs, "きょうは", {"今日は"});
+    AddSegment(&segs, "き", {"木"});
+    AddSegment(&segs, "しゃ", {"社"});
+    AddSegment(&segs, "です", {"です"});
+    std::vector<bool> flagged;
+    EXPECT_TRUE(rewriter_->ReviewLiveAutoCommit(
+        MakeRequest(/*live_conversion=*/false), 0, "", &segs, &flagged));
+    ASSERT_EQ(segs.conversion_segments_size(), 4);
+    ASSERT_EQ(flagged.size(), 4);
+    EXPECT_FALSE(flagged[0]);
+    EXPECT_TRUE(flagged[1]);
+    EXPECT_TRUE(flagged[2]);
+    EXPECT_FALSE(flagged[3]);
+  }
+
+  // 2. Zenzai priority merges/replaces [1, 2] -> "記者" while preserving prefix/suffix.
+  cfg.live_conversion_auto_commit_priority = "zenzai";
+  WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
+  {
+    Segments segs;
+    AddSegment(&segs, "きょうは", {"今日は"});
+    AddSegment(&segs, "き", {"木"});
+    AddSegment(&segs, "しゃ", {"社"});
+    AddSegment(&segs, "です", {"です"});
+    std::vector<bool> flagged;
+    EXPECT_TRUE(rewriter_->ReviewLiveAutoCommit(
+        MakeRequest(/*live_conversion=*/false), 0, "", &segs, &flagged));
+    ASSERT_EQ(segs.conversion_segments_size(), 3);
+    EXPECT_EQ(segs.conversion_segment(0).candidate(0).value, "今日は");
+    EXPECT_EQ(segs.conversion_segment(1).key(), "きしゃ");
+    EXPECT_EQ(segs.conversion_segment(1).candidate(0).value, "記者");
+    ASSERT_GE(segs.conversion_segment(1).candidates_size(), 2);
+    EXPECT_EQ(segs.conversion_segment(1).candidate(1).value, "木社");
+    EXPECT_EQ(segs.conversion_segment(2).candidate(0).value, "です");
+    ASSERT_EQ(flagged.size(), 3);
+    EXPECT_FALSE(flagged[0]);
+    EXPECT_TRUE(flagged[1]);
+    EXPECT_FALSE(flagged[2]);
+  }
+
+  // 3. Respects review_start_index (uses earlier frozen segs as left context).
+  mock_engine_->ClearHistory();
+  mock_engine_->SetOutput("はしを", "端を", -0.4f);
+  {
+    Segments segs;
+    AddSegment(&segs, "きょうは", {"今日は"});
+    AddSegment(&segs, "はしを", {"橋を"});
+    std::vector<bool> flagged;
+    EXPECT_TRUE(rewriter_->ReviewLiveAutoCommit(
+        MakeRequest(/*live_conversion=*/false), 1, "", &segs, &flagged));
+    EXPECT_EQ(mock_engine_->convert_calls(), 1);
+    EXPECT_EQ(mock_engine_->last_request().prompt.left_context, "今日は");
+    EXPECT_EQ(mock_engine_->last_request().prompt.reading_hiragana, "はしを");
+    ASSERT_EQ(flagged.size(), 2);
+    EXPECT_FALSE(flagged[0]);
+    EXPECT_TRUE(flagged[1]);
+  }
+
+  // 4. Timeout fails open (does not pause auto-commit).
+  mock_engine_->set_force_timeout(true);
+  {
+    Segments segs;
+    AddSegment(&segs, "はしを", {"橋を"});
+    std::vector<bool> flagged;
+    EXPECT_FALSE(rewriter_->ReviewLiveAutoCommit(
+        MakeRequest(/*live_conversion=*/false), 0, "", &segs, &flagged));
+  }
+  mock_engine_->set_force_timeout(false);
+
+  // 5. "gru" engine mode skips Zenzai review completely.
+  cfg.neural_engine_mode = "gru";
+  WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
+  mock_engine_->ClearHistory();
+  {
+    Segments segs;
+    AddSegment(&segs, "はしを", {"橋を"});
+    std::vector<bool> flagged;
+    EXPECT_FALSE(rewriter_->ReviewLiveAutoCommit(
+        MakeRequest(/*live_conversion=*/false), 0, "", &segs, &flagged));
+    EXPECT_EQ(mock_engine_->convert_calls(), 0);
+  }
 }
 
 }  // namespace

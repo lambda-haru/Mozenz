@@ -483,6 +483,8 @@ class EngineConverter : public EngineConverterInterface {
   std::string live_conversion_key_;
   std::string live_conversion_tail_;
   std::vector<Segment> live_conversion_frozen_segments_;
+  std::vector<bool> live_conversion_frozen_flagged_;
+  size_t live_conversion_reviewed_count_ = 0;
   std::string live_conversion_frozen_key_;
   std::vector<size_t> live_conversion_frozen_split_offsets_;
   bool auto_commit_pending_ = false;

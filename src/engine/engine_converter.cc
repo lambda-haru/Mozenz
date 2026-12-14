@@ -207,6 +207,32 @@ bool EngineConverter::ConvertInternal(
   live_conversion_presented_ = false;
   conversion_segment_resized_ = false;
 
+  std::optional<size_t> flagged_key_char_offset;
+  std::string flagged_seg_key;
+  std::vector<std::string> flagged_alt_values;
+  if (allow_cross_boundary_fallback) {
+    size_t cum_key_chars = 0;
+    for (size_t i = 0; i < live_conversion_frozen_segments_.size(); ++i) {
+      if (i < live_conversion_frozen_flagged_.size() &&
+          live_conversion_frozen_flagged_[i]) {
+        flagged_key_char_offset = cum_key_chars;
+        flagged_seg_key = std::string(live_conversion_frozen_segments_[i].key());
+        const size_t limit = std::min<size_t>(
+            live_conversion_frozen_segments_[i].candidates_size(), 2);
+        for (size_t ci = 0; ci < limit; ++ci) {
+          const std::string& val =
+              live_conversion_frozen_segments_[i].candidate(ci).value;
+          if (!val.empty()) {
+            flagged_alt_values.push_back(val);
+          }
+        }
+        break;
+      }
+      cum_key_chars +=
+          Util::CharsLen(live_conversion_frozen_segments_[i].key());
+    }
+  }
+
   std::vector<size_t> saved_frozen_split_offsets =
       std::move(live_conversion_frozen_split_offsets_);
 
@@ -214,6 +240,8 @@ bool EngineConverter::ConvertInternal(
   live_conversion_key_.clear();
   live_conversion_tail_.clear();
   live_conversion_frozen_segments_.clear();
+  live_conversion_frozen_flagged_.clear();
+  live_conversion_reviewed_count_ = 0;
   live_conversion_frozen_key_.clear();
   live_conversion_frozen_split_offsets_.clear();
   auto_commit_pending_ = false;
@@ -256,7 +284,46 @@ bool EngineConverter::ConvertInternal(
                               saved_frozen_split_offsets);
   }
 
-  segment_index_ = 0;
+  size_t initial_segment_index = 0;
+  if (flagged_key_char_offset.has_value() &&
+      segments_.conversion_segments_size() > 0) {
+    size_t offset = 0;
+    for (size_t i = 0; i < segments_.conversion_segments_size(); ++i) {
+      const size_t seg_chars = segments_.conversion_segment(i).key_len();
+      if (*flagged_key_char_offset < offset + seg_chars) {
+        initial_segment_index = i;
+        break;
+      }
+      offset += seg_chars;
+    }
+    Segment* target_seg =
+        segments_.mutable_conversion_segment(initial_segment_index);
+    if (target_seg->key() == flagged_seg_key &&
+        target_seg->candidates_size() > 0) {
+      for (const std::string& alt : flagged_alt_values) {
+        bool exists = false;
+        for (size_t ci = 0; ci < target_seg->candidates_size(); ++ci) {
+          if (target_seg->candidate(ci).value == alt) {
+            exists = true;
+            break;
+          }
+        }
+        if (!exists) {
+          const int insert_idx =
+              std::min<int>(1, static_cast<int>(target_seg->candidates_size()));
+          Segment::Candidate* ins = target_seg->insert_candidate(insert_idx);
+          if (ins != nullptr) {
+            *ins = target_seg->candidate(0);
+            ins->value = alt;
+            ins->content_value = alt;
+            ins->description.clear();
+          }
+        }
+      }
+    }
+  }
+
+  segment_index_ = initial_segment_index;
   state_ = CONVERSION;
   // If TalkBack is enabled, the candidate list should be always visible to
   // propagate the candidate words to TalkBack. Otherwise, the candidate list
@@ -587,6 +654,9 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
 
   std::vector<Segment> saved_frozen_segments =
       std::move(live_conversion_frozen_segments_);
+  std::vector<bool> saved_frozen_flagged =
+      std::move(live_conversion_frozen_flagged_);
+  size_t saved_reviewed_count = live_conversion_reviewed_count_;
   std::string saved_frozen_key = std::move(live_conversion_frozen_key_);
   std::vector<size_t> saved_frozen_split_offsets =
       std::move(live_conversion_frozen_split_offsets_);
@@ -606,6 +676,8 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
   if (absl::GetFlag(FLAGS_enable_live_conversion) &&
       config::GruConfigManager::IsLiveConversionEnabled(true)) {
     live_conversion_frozen_segments_ = std::move(saved_frozen_segments);
+    live_conversion_frozen_flagged_ = std::move(saved_frozen_flagged);
+    live_conversion_reviewed_count_ = saved_reviewed_count;
     live_conversion_frozen_key_ = std::move(saved_frozen_key);
     live_conversion_frozen_split_offsets_ =
         std::move(saved_frozen_split_offsets);
@@ -631,6 +703,8 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
           effective_composer->GetQueryForPrediction();
       if (!check_pred.starts_with(live_conversion_frozen_key_)) {
         live_conversion_frozen_segments_.clear();
+        live_conversion_frozen_flagged_.clear();
+        live_conversion_reviewed_count_ = 0;
         live_conversion_frozen_key_.clear();
         live_conversion_frozen_split_offsets_.clear();
         auto_commit_pending_ = false;
@@ -715,6 +789,8 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
           live_conversion_frozen_key_.append(frozen_seg.key());
           live_conversion_frozen_segments_.push_back(std::move(frozen_seg));
         }
+        live_conversion_frozen_flagged_.resize(
+            live_conversion_frozen_segments_.size(), false);
         segments_.erase_segments(segments_.history_segments_size(), k);
 
         if (!step_split_offsets.empty()) {
@@ -874,6 +950,8 @@ bool EngineConverter::Predict(const composer::Composer& composer,
   live_conversion_key_.clear();
   live_conversion_tail_.clear();
   live_conversion_frozen_segments_.clear();
+  live_conversion_frozen_flagged_.clear();
+  live_conversion_reviewed_count_ = 0;
   live_conversion_frozen_key_.clear();
   live_conversion_frozen_split_offsets_.clear();
   auto_commit_pending_ = false;
@@ -1853,6 +1931,8 @@ void EngineConverter::ResetState() {
   live_conversion_key_.clear();
   live_conversion_tail_.clear();
   live_conversion_frozen_segments_.clear();
+  live_conversion_frozen_flagged_.clear();
+  live_conversion_reviewed_count_ = 0;
   live_conversion_frozen_key_.clear();
   live_conversion_frozen_split_offsets_.clear();
   auto_commit_pending_ = false;
@@ -2412,7 +2492,11 @@ void EngineConverter::FillLiveConversionPreedit(
     seg->set_key(std::move(normalized_key));
     seg->set_value_length(Util::CharsLen(candidate.value));
     seg->set_value(candidate.value);
-    seg->set_annotation(commands::Preedit::Segment::UNDERLINE);
+    const bool is_flagged =
+        (i < live_conversion_frozen_flagged_.size() &&
+         live_conversion_frozen_flagged_[i]);
+    seg->set_annotation(is_flagged ? commands::Preedit::Segment::HIGHLIGHT
+                                   : commands::Preedit::Segment::UNDERLINE);
     cursor += seg->value_length();
   }
 
@@ -2817,6 +2901,80 @@ bool EngineConverter::PopPendingAutoCommit(
     return false;
   }
 
+  // Run Zenzai verification once on the newly frozen segments right before
+  // committing. If discrepancies are found, pause auto-commit and highlight
+  // the suspicious segment(s) in live conversion preedit.
+  if (live_conversion_reviewed_count_ <
+      live_conversion_frozen_segments_.size()) {
+    Segments review_segments;
+    for (const Segment& hseg : segments_.history_segments()) {
+      Segment* copy = review_segments.add_segment();
+      *copy = hseg;
+    }
+    review_segments.set_preceding_text(segments_.preceding_text());
+    for (const Segment& fseg : live_conversion_frozen_segments_) {
+      Segment* copy = review_segments.add_segment();
+      *copy = fseg;
+    }
+
+    std::string active_right_context;
+    for (size_t i = 0; i < segments_.conversion_segments_size();
+         i += GetSegmentSpan(i)) {
+      if (segments_.conversion_segment(i).candidates_size() > 0) {
+        active_right_context.append(GetSelectedCandidateValue(i));
+      } else {
+        active_right_context.append(segments_.conversion_segment(i).key());
+      }
+    }
+    if (!live_conversion_tail_.empty()) {
+      active_right_context.append(
+          TextNormalizer::NormalizeText(live_conversion_tail_));
+    }
+
+    const commands::Context& effective_ctx =
+        (context.ByteSizeLong() > 0 || !last_context_.has_preceding_text())
+            ? context
+            : last_context_;
+    ConversionRequest::Options review_options;
+    review_options.enable_user_history_for_conversion =
+        conversion_preferences_.use_history;
+    review_options.request_type = ConversionRequest::CONVERSION;
+    const ConversionRequest review_request =
+        ConversionRequestBuilder()
+            .SetComposer(composer)
+            .SetRequestView(*request_)
+            .SetContextView(effective_ctx)
+            .SetConfigView(*config_)
+            .SetOptions(std::move(review_options))
+            .SetKey(live_conversion_frozen_key_)
+            .Build();
+
+    std::vector<bool> new_flagged;
+    if (converter_->ReviewLiveAutoCommit(
+            review_request, live_conversion_reviewed_count_,
+            active_right_context, &review_segments, &new_flagged)) {
+      const size_t old_reviewed = live_conversion_reviewed_count_;
+      std::vector<bool> old_flagged = std::move(live_conversion_frozen_flagged_);
+      live_conversion_frozen_segments_.clear();
+      live_conversion_frozen_flagged_.clear();
+      live_conversion_frozen_segments_.reserve(
+          review_segments.conversion_segments_size());
+      live_conversion_frozen_flagged_.reserve(
+          review_segments.conversion_segments_size());
+      for (size_t i = 0; i < review_segments.conversion_segments_size(); ++i) {
+        live_conversion_frozen_segments_.push_back(
+            review_segments.conversion_segment(i));
+        const bool was_flagged =
+            (i < old_reviewed && i < old_flagged.size() && old_flagged[i]);
+        const bool is_flagged = (i < new_flagged.size() && new_flagged[i]);
+        live_conversion_frozen_flagged_.push_back(was_flagged || is_flagged);
+      }
+      live_conversion_reviewed_count_ = live_conversion_frozen_segments_.size();
+      auto_commit_pending_ = false;
+      return false;
+    }
+  }
+
   std::string committed_value;
   std::string committed_key;
   for (const Segment& seg : live_conversion_frozen_segments_) {
@@ -2873,6 +3031,8 @@ bool EngineConverter::PopPendingAutoCommit(
     *out_split_raw_offsets = std::move(live_conversion_frozen_split_offsets_);
   }
   live_conversion_frozen_segments_.clear();
+  live_conversion_frozen_flagged_.clear();
+  live_conversion_reviewed_count_ = 0;
   live_conversion_frozen_key_.clear();
   live_conversion_frozen_split_offsets_.clear();
   auto_commit_pending_ = false;

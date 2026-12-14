@@ -51,6 +51,7 @@ struct GruPenaltyConfig {
   bool show_segment_separator_in_live_conversion = false;
   bool enable_live_conversion_prefix_freezing = true;
   bool enable_live_conversion_auto_commit = false;
+  std::string live_conversion_auto_commit_priority = "gru";  // "gru", "zenzai"
   int32_t live_conversion_length_threshold = 24;
   int32_t live_conversion_excluded_hiragana_characters = 0;
   std::string gru_model_path = "";

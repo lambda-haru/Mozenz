@@ -31,6 +31,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <limits>
@@ -549,6 +550,50 @@ std::string FirstUtf8Char(absl::string_view text) {
     return "";
   }
   return std::string(Util::Utf8SubString(text, 0, 1));
+}
+
+void ComputeCommonPrefixAndSuffixBytes(absl::string_view a, absl::string_view b,
+                                       size_t* out_lcp_bytes,
+                                       size_t* out_lcs_bytes) {
+  auto split_slices = [](absl::string_view text) {
+    std::vector<absl::string_view> slices;
+    size_t offset = 0;
+    while (offset < text.size()) {
+      const size_t char_len = std::max<size_t>(
+          1, std::min<size_t>(strings::OneCharLen(text[offset]),
+                              text.size() - offset));
+      slices.push_back(text.substr(offset, char_len));
+      offset += char_len;
+    }
+    return slices;
+  };
+
+  const std::vector<absl::string_view> a_chars = split_slices(a);
+  const std::vector<absl::string_view> b_chars = split_slices(b);
+
+  size_t prefix_count = 0;
+  size_t lcp_bytes = 0;
+  while (prefix_count < a_chars.size() && prefix_count < b_chars.size() &&
+         a_chars[prefix_count] == b_chars[prefix_count]) {
+    lcp_bytes += a_chars[prefix_count].size();
+    ++prefix_count;
+  }
+
+  size_t suffix_count = 0;
+  size_t lcs_bytes = 0;
+  while (prefix_count + suffix_count < a_chars.size() &&
+         prefix_count + suffix_count < b_chars.size()) {
+    const absl::string_view ac = a_chars[a_chars.size() - 1 - suffix_count];
+    const absl::string_view bc = b_chars[b_chars.size() - 1 - suffix_count];
+    if (ac != bc) {
+      break;
+    }
+    lcs_bytes += ac.size();
+    ++suffix_count;
+  }
+
+  *out_lcp_bytes = lcp_bytes;
+  *out_lcs_bytes = lcs_bytes;
 }
 
 }  // namespace
@@ -2027,8 +2072,28 @@ bool ZenzaiRewriter::Rewrite(const ConversionRequest& request,
     return false;
   }
 
+  const bool is_live_conversion =
+      (request.options().composer_key_selection ==
+       ConversionRequest::PREDICTION_KEY);
+
   RuntimeSnapshot snap;
   {
+    absl::MutexLock l(mutex_);
+    if (!RefreshRuntimeStateLocked(
+            &request.context(),
+            /*ensure_engine_loaded=*/!is_live_conversion)) {
+      return false;
+    }
+    snap = MakeRuntimeSnapshotLocked();
+  }
+
+  // Keep live conversion keystrokes on fast GRU unless explicit "zenzai" mode
+  // is selected; pre-auto-commit verification uses ReviewLiveAutoCommit().
+  if (is_live_conversion && snap.engine_mode != zenzai::EngineMode::kZenzai) {
+    return false;
+  }
+
+  if (is_live_conversion) {
     absl::MutexLock l(mutex_);
     if (!RefreshRuntimeStateLocked(&request.context(),
                                    /*ensure_engine_loaded=*/true)) {
@@ -2036,10 +2101,6 @@ bool ZenzaiRewriter::Rewrite(const ConversionRequest& request,
     }
     snap = MakeRuntimeSnapshotLocked();
   }
-
-  const bool is_live_conversion =
-      (request.options().composer_key_selection ==
-       ConversionRequest::PREDICTION_KEY);
 
   // Detect fresh composition session after Esc/Cancel so live hysteresis does
   // not bleed across unrelated inputs.
@@ -2117,6 +2178,310 @@ bool ZenzaiRewriter::Rewrite(const ConversionRequest& request,
   }
 
   return any_modified;
+}
+
+bool ZenzaiRewriter::ReviewLiveAutoCommit(
+    const ConversionRequest& request, size_t review_start_index,
+    absl::string_view right_context, Segments* segments,
+    std::vector<bool>* flagged_segments) const {
+  if (segments == nullptr || flagged_segments == nullptr) {
+    return false;
+  }
+  const size_t total_conv = segments->conversion_segments_size();
+  flagged_segments->assign(total_conv, false);
+  if (!absl::GetFlag(FLAGS_enable_zenzai_rewriter) ||
+      request.options().skip_slow_rewriters ||
+      review_start_index >= total_conv) {
+    return false;
+  }
+
+  RuntimeSnapshot snap;
+  {
+    absl::MutexLock l(mutex_);
+    if (!RefreshRuntimeStateLocked(&request.context(),
+                                   /*ensure_engine_loaded=*/true)) {
+      return false;
+    }
+    snap = MakeRuntimeSnapshotLocked();
+  }
+  if (!snap.engine_loaded || snap.engine_mode == zenzai::EngineMode::kGru ||
+      (snap.engine_mode == zenzai::EngineMode::kAuto &&
+       router_.is_in_cooldown())) {
+    return false;
+  }
+
+  const size_t hist_size = segments->history_segments_size();
+  const std::vector<JapaneseSpan> spans = ExtractJapaneseSpans(
+      *segments, hist_size + review_start_index, /*only_free=*/false,
+      /*allow_fixed_value=*/false);
+  if (spans.empty()) {
+    return false;
+  }
+
+  const bool zenzai_priority =
+      (snap.config.live_conversion_auto_commit_priority == "zenzai" ||
+       snap.config.live_conversion_auto_commit_priority == "zenz");
+
+  std::ptrdiff_t idx_delta = 0;
+  bool any_flagged = false;
+  bool used_zenzai_any = false;
+  bool any_spec_hit = false;
+  bool any_timed_out = false;
+
+  for (const JapaneseSpan& orig_span : spans) {
+    const size_t cur_start = static_cast<size_t>(
+        static_cast<std::ptrdiff_t>(orig_span.start) + idx_delta);
+    const size_t cur_end = static_cast<size_t>(
+        static_cast<std::ptrdiff_t>(orig_span.end) + idx_delta);
+    if (cur_start >= cur_end || cur_end > segments->segments_size()) {
+      continue;
+    }
+    const size_t num_segs = cur_end - cur_start;
+
+    zenzai::PromptInput prompt =
+        BuildSpanPromptInput(&request, *segments, {cur_start, cur_end},
+                             snap.config);
+    {
+      std::string full_right;
+      for (size_t i = cur_end; i < segments->segments_size(); ++i) {
+        full_right.append(SegmentTopText(segments->segment(i)));
+      }
+      full_right.append(right_context.data(), right_context.size());
+      if (request.context().has_following_text()) {
+        full_right.append(request.GetSurroundingContext().second);
+      }
+      prompt.right_context = std::move(full_right);
+    }
+
+    std::string draft_text;
+    std::vector<size_t> seg_starts;
+    std::vector<size_t> seg_ends;
+    seg_starts.reserve(num_segs);
+    seg_ends.reserve(num_segs);
+    for (size_t o = 0; o < num_segs; ++o) {
+      seg_starts.push_back(draft_text.size());
+      draft_text.append(SegmentTopText(segments->segment(cur_start + o)));
+      seg_ends.push_back(draft_text.size());
+    }
+    if (prompt.reading_hiragana.empty() || draft_text.empty()) {
+      continue;
+    }
+
+    const size_t reading_chars = Util::CharsLen(prompt.reading_hiragana);
+    zenzai::ZenzaiRequest zreq;
+    zreq.prompt = prompt;
+    zreq.draft_text = draft_text;
+    zreq.timeout_ms = snap.config.zenzai_conversion_timeout_ms;
+    zreq.max_new_tokens =
+        std::min<int32_t>(96, static_cast<int32_t>(reading_chars * 3 + 8));
+    if (snap.config.enable_zenzai_personalization) {
+      zreq.personal_ngram = &personal_ngram_;
+      zreq.personalization_scale =
+          static_cast<float>(snap.config.zenzai_personalization_scale);
+    }
+
+    const zenzai::ZenzaiResult res = engine_->Convert(zreq);
+    router_.RecordZenzaiOutcome(res.elapsed_ms, res.timed_out,
+                                snap.router_config);
+    used_zenzai_any = true;
+    any_timed_out |= res.timed_out;
+
+    if (res.timed_out || !res.ok || res.output_text.empty() ||
+        !strings::IsValidUtf8(res.output_text) ||
+        Util::CharsLen(res.output_text) > reading_chars * 2 + 4) {
+      continue;
+    }
+    if (res.speculative_hit || res.output_text == draft_text) {
+      any_spec_hit = true;
+      continue;
+    }
+
+    const std::optional<std::vector<std::string>> aligned =
+        zenzai::AlignToExistingSegments(*segments, cur_start, cur_end,
+                                        res.output_text);
+    if (aligned.has_value() && aligned->size() == num_segs) {
+      for (size_t o = 0; o < num_segs; ++o) {
+        Segment* seg = segments->mutable_segment(cur_start + o);
+        if (SegmentTopText(*seg) == (*aligned)[o] || (*aligned)[o].empty()) {
+          continue;
+        }
+        (*flagged_segments)[(cur_start - hist_size) + o] = true;
+        any_flagged = true;
+        const int32_t seg_cost =
+            seg->candidates_size() > 0 ? ComputeSegmentMinCost(*seg) : 1000;
+        bool dummy_mod = false;
+        MoveOrInsertGeneratedPiece(seg, (*aligned)[o], seg_cost,
+                                   zenzai_priority ? 0 : 1, &dummy_mod);
+      }
+      continue;
+    }
+
+    // Unaligned output (e.g., segment boundary mismatch): localize via UTF-8
+    // common prefix/suffix diff.
+    size_t lcp_bytes = 0;
+    size_t lcs_bytes = 0;
+    ComputeCommonPrefixAndSuffixBytes(draft_text, res.output_text, &lcp_bytes,
+                                      &lcs_bytes);
+    const size_t diff_start = lcp_bytes;
+    const size_t diff_end = draft_text.size() - lcs_bytes;
+
+    size_t first_diff = num_segs;
+    size_t last_diff = 0;
+    if (diff_start < diff_end) {
+      for (size_t o = 0; o < num_segs; ++o) {
+        if (seg_ends[o] > diff_start && seg_starts[o] < diff_end) {
+          first_diff = std::min(first_diff, o);
+          last_diff = std::max(last_diff, o);
+        }
+      }
+    } else {
+      for (size_t o = 0; o < num_segs; ++o) {
+        if (seg_starts[o] <= diff_start && diff_start < seg_ends[o]) {
+          first_diff = o;
+          last_diff = o;
+          break;
+        }
+      }
+    }
+    if (first_diff >= num_segs || first_diff > last_diff) {
+      first_diff = num_segs - 1;
+      last_diff = num_segs - 1;
+    }
+
+    const absl::string_view zenz_diff = absl::string_view(res.output_text)
+        .substr(lcp_bytes, res.output_text.size() - lcp_bytes - lcs_bytes);
+
+    if (!zenzai_priority) {
+      for (size_t o = first_diff; o <= last_diff; ++o) {
+        (*flagged_segments)[(cur_start - hist_size) + o] = true;
+        any_flagged = true;
+      }
+      if (first_diff == last_diff && !zenz_diff.empty()) {
+        const size_t span_begin = seg_starts[first_diff];
+        const size_t span_end = seg_ends[last_diff];
+        const std::string replacement = absl::StrCat(
+            absl::string_view(draft_text).substr(span_begin,
+                                                 diff_start - span_begin),
+            zenz_diff,
+            absl::string_view(draft_text).substr(diff_end,
+                                                 span_end - diff_end));
+        Segment* seg = segments->mutable_segment(cur_start + first_diff);
+        const int32_t seg_cost =
+            seg->candidates_size() > 0 ? ComputeSegmentMinCost(*seg) : 1000;
+        bool dummy_mod = false;
+        MoveOrInsertGeneratedPiece(seg, replacement, seg_cost, 1, &dummy_mod);
+      }
+      continue;
+    }
+
+    // Zenzai priority on unaligned diff: replace [first_diff, last_diff] with
+    // the matching slice of Zenzai's output while keeping the full span text
+    // consistent with `res.output_text`.
+    size_t span_begin = seg_starts[first_diff];
+    size_t span_end = seg_ends[last_diff];
+    std::string replacement = absl::StrCat(
+        absl::string_view(draft_text).substr(span_begin,
+                                             diff_start - span_begin),
+        zenz_diff,
+        absl::string_view(draft_text).substr(diff_end, span_end - diff_end));
+    if (replacement.empty()) {
+      if (first_diff > 0) {
+        --first_diff;
+      } else if (last_diff + 1 < num_segs) {
+        ++last_diff;
+      }
+      span_begin = seg_starts[first_diff];
+      span_end = seg_ends[last_diff];
+      replacement = absl::StrCat(
+          absl::string_view(draft_text).substr(span_begin,
+                                               diff_start - span_begin),
+          zenz_diff,
+          absl::string_view(draft_text).substr(diff_end, span_end - diff_end));
+    }
+
+    if (replacement.empty()) {
+      for (size_t o = first_diff; o <= last_diff; ++o) {
+        (*flagged_segments)[(cur_start - hist_size) + o] = true;
+        any_flagged = true;
+      }
+      continue;
+    }
+
+    if (first_diff == last_diff) {
+      Segment* seg = segments->mutable_segment(cur_start + first_diff);
+      const int32_t seg_cost =
+          seg->candidates_size() > 0 ? ComputeSegmentMinCost(*seg) : 1000;
+      bool dummy_mod = false;
+      MoveOrInsertGeneratedPiece(seg, replacement, seg_cost, 0, &dummy_mod);
+      (*flagged_segments)[(cur_start - hist_size) + first_diff] = true;
+      any_flagged = true;
+    } else {
+      std::string combined_key;
+      std::string combined_orig;
+      uint16_t first_lid = 0;
+      uint16_t last_rid = 0;
+      int32_t total_cost = 0;
+      for (size_t o = first_diff; o <= last_diff; ++o) {
+        const Segment& s = segments->segment(cur_start + o);
+        combined_key.append(s.key());
+        combined_orig.append(SegmentTopText(s));
+        if (s.candidates_size() > 0) {
+          if (o == first_diff) {
+            first_lid = s.candidate(0).lid;
+          }
+          last_rid = s.candidate(0).rid;
+          total_cost += s.candidate(0).cost;
+        }
+      }
+
+      Segment* target = segments->mutable_segment(cur_start + first_diff);
+      target->set_key(combined_key);
+      target->clear_candidates();
+
+      Segment::Candidate* cand0 = target->add_candidate();
+      cand0->key = combined_key;
+      cand0->content_key = combined_key;
+      cand0->value = replacement;
+      cand0->content_value = replacement;
+      cand0->cost = total_cost;
+      cand0->wcost = total_cost;
+      cand0->lid = first_lid;
+      cand0->rid = last_rid;
+      cand0->attributes = converter::Attribute::CONTEXT_SENSITIVE;
+
+      if (!combined_orig.empty() && combined_orig != replacement) {
+        Segment::Candidate* cand1 = target->add_candidate();
+        cand1->key = combined_key;
+        cand1->content_key = combined_key;
+        cand1->value = combined_orig;
+        cand1->content_value = combined_orig;
+        cand1->cost = total_cost + 100;
+        cand1->wcost = total_cost + 100;
+        cand1->lid = first_lid;
+        cand1->rid = last_rid;
+      }
+
+      const size_t removed = last_diff - first_diff;
+      segments->erase_segments(cur_start + first_diff + 1, removed);
+      const size_t conv_first = (cur_start - hist_size) + first_diff;
+      (*flagged_segments)[conv_first] = true;
+      flagged_segments->erase(
+          flagged_segments->begin() + static_cast<std::ptrdiff_t>(conv_first) + 1,
+          flagged_segments->begin() + static_cast<std::ptrdiff_t>(conv_first) + 1 +
+              static_cast<std::ptrdiff_t>(removed));
+      idx_delta -= static_cast<std::ptrdiff_t>(removed);
+      any_flagged = true;
+    }
+  }
+
+  if (used_zenzai_any) {
+    absl::MutexLock l(mutex_);
+    last_used_zenzai_ = true;
+    last_speculative_hit_ = any_spec_hit && !any_flagged;
+    last_timed_out_ = any_timed_out;
+  }
+
+  return any_flagged;
 }
 
 bool ZenzaiRewriter::Focus(Segments* segments, size_t segment_index,

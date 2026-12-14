@@ -32,6 +32,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
@@ -98,6 +99,11 @@ class StrictMockConverter : public ConverterInterface {
                absl::Span<const uint8_t> new_size_array),
               (const, override));
   MOCK_METHOD(void, CommitContext, (const ConversionRequest& request),
+              (const, override));
+  MOCK_METHOD(bool, ReviewLiveAutoCommit,
+              (const ConversionRequest& request, size_t review_start_index,
+               absl::string_view right_context, Segments* segments,
+               std::vector<bool>* flagged_segments),
               (const, override));
 };
 

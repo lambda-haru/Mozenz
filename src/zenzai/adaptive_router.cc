@@ -84,6 +84,12 @@ SelectedEngine AdaptiveRouter::SelectEngine(const RouteInput& input,
     return SelectedEngine::kZenzai;
   }
 
+  // In auto mode, keep live conversion keystrokes on fast GRU unless explicit
+  // live escalation is enabled.
+  if (!cfg.enable_live_escalation) {
+    return SelectedEngine::kGru;
+  }
+
   // Live conversion: check latency budget first.
   if (has_latency_sample_ && cfg.live_latency_budget_ms > 0.0 &&
       latency_ema_ms_ > cfg.live_latency_budget_ms) {

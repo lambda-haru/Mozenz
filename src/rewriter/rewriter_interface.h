@@ -34,7 +34,9 @@
 #include <cstddef>  // for size_t
 #include <cstdint>
 #include <optional>
+#include <vector>
 
+#include "absl/strings/string_view.h"
 #include "converter/segments.h"
 #include "request/conversion_request.h"
 
@@ -87,6 +89,17 @@ class RewriterInterface {
 
   virtual bool Rewrite(const ConversionRequest& request,
                        Segments* segments) const = 0;
+
+  // Reviews frozen live-conversion segments starting at `review_start_index`
+  // right before phased auto-commit. Populates `flagged_segments` (1:1 with
+  // conversion segments) and returns true when auto-commit should pause to
+  // alert the user via highlighting.
+  virtual bool ReviewLiveAutoCommit(
+      const ConversionRequest& request, size_t review_start_index,
+      absl::string_view right_context, Segments* segments,
+      std::vector<bool>* flagged_segments) const {
+    return false;
+  }
 
   // This method is mainly called when user puts SPACE key
   // and changes the focused candidate.

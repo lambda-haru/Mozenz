@@ -106,6 +106,7 @@ class ConfigDialog : public QDialog, private Ui::ConfigDialog {
   void ConvertToProto(config::Config* config) const;
   void ConvertFromProto(const config::Config& config);
   void SetupMogruUi();
+  void UpdateZenzaiAndLiveUiStates();
   void LoadGruConfigToUi(const GruPenaltyConfig& gru_config);
   void PopulateWidgetsFromProfile(const GruPenaltyConfig& p);
   void SaveWidgetsToProfile(GruPenaltyConfig* p) const;

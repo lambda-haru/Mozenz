@@ -68,6 +68,7 @@ struct RouteInput {
 };
 
 struct RouterConfig {
+  bool enable_live_escalation = false;
   double live_latency_budget_ms = 35.0;
   size_t live_escalation_min_chars = 4;
   double live_low_confidence_margin = 250.0;

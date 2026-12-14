@@ -32,6 +32,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
@@ -164,6 +165,15 @@ class ConverterInterface {
 
   // Reloads internal data, e.g., user dictionary, rewriters, etc.
   virtual bool Reload() { return true; }
+
+  // Reviews frozen live-conversion segments right before phased auto-commit.
+  // Returns true if discrepancies are found and auto-commit should pause.
+  virtual bool ReviewLiveAutoCommit(
+      const ConversionRequest& request, size_t review_start_index,
+      absl::string_view right_context, Segments* segments,
+      std::vector<bool>* flagged_segments) const {
+    return false;
+  }
 
  protected:
   ConverterInterface() = default;

@@ -28,11 +28,20 @@ TEST(AdaptiveRouterTest, RespectsExplicitModesAndAvailability) {
   input.is_live_conversion = true;
   input.span_char_len = 1;
   EXPECT_EQ(router.SelectEngine(input, cfg, t0), SelectedEngine::kZenzai);
+  // Default auto mode keeps live conversion on fast GRU regardless of length.
+  input.mode = EngineMode::kAuto;
+  input.is_live_conversion = true;
+  input.span_char_len = 24;
+  input.num_segments = 4;
+  input.has_left_context = true;
+  EXPECT_EQ(router.SelectEngine(input, cfg, t0), SelectedEngine::kGru);
+  EXPECT_FALSE(router.is_live_session_escalated());
 }
 
 TEST(AdaptiveRouterTest, LiveEscalationHysteresisAndCommitReset) {
   AdaptiveRouter router;
   RouterConfig cfg;
+  cfg.enable_live_escalation = true;
   cfg.live_escalation_min_chars = 4;
   cfg.live_low_confidence_margin = 200.0;
   const absl::Time t0 = absl::UnixEpoch();
@@ -67,6 +76,7 @@ TEST(AdaptiveRouterTest, LiveEscalationHysteresisAndCommitReset) {
 TEST(AdaptiveRouterTest, LatencyBudgetAndTimeoutCooldownFallbackToGru) {
   AdaptiveRouter router;
   RouterConfig cfg;
+  cfg.enable_live_escalation = true;
   cfg.live_latency_budget_ms = 35.0;
   cfg.max_consecutive_timeouts = 2;
   cfg.cooldown_seconds = 10;

@@ -997,6 +997,10 @@ GruPenaltyConfig GruConfigManager::GetEffectiveProfileConfig(
     eff.instant_learning_rate = p.instant_learning_rate;
     eff.instant_max_weight_delta = p.instant_max_weight_delta;
     if (!p.neural_engine_mode.empty()) eff.neural_engine_mode = p.neural_engine_mode;
+    if (!p.live_conversion_auto_commit_priority.empty()) {
+      eff.live_conversion_auto_commit_priority =
+          p.live_conversion_auto_commit_priority;
+    }
     eff.enable_zenzai_rewriter = p.enable_zenzai_rewriter;
     if (!p.zenzai_model_path.empty()) eff.zenzai_model_path = p.zenzai_model_path;
     if (!p.zenzai_prompt_version.empty()) eff.zenzai_prompt_version = p.zenzai_prompt_version;
@@ -1494,14 +1498,20 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
       "show_segment_separator_in_live_conversion = %s\n"
       "\n"
       "# 【ライブ変換時の前文節固定（計算量抑制）の有効化】 (初期値: true)\n"
-      "# - 指定文字数を超えた際に前半分程度の文節を固定（変換停止）し、計算量を抑制します。\n"
-      "# - true: 有効（固定文節とアクティブ文節の境界に「／」を表示）, false: 無効（常に全文変換）\n"
+      "# - 指定文字数以上になった際に前半分程度の文節を固定（変換停止）し、計算量を抑制します。\n"
+      "# - true: 有効（固定文節とアクティブ文節の境界に「／」を表示）, false: 無効（自動確定ON時は自動有効）\n"
       "enable_live_conversion_prefix_freezing = %s\n"
       "\n"
       "# 【ライブ変換時の自動確定（段階的確定）の有効化】 (初期値: false)\n"
       "# - 前文節が固定された後、次のライブ変換更新タイミング（次のキー入力）で自動確定します。\n"
+      "# - Zenzai 有効時（auto / zenzai）は直前に Zenzai 検証を行い、問題候補があれば確定を一時停止してハイライト表示します。\n"
       "# - true: 有効, false: 無効（Enterキーを押すまでPreedit内に保持）\n"
       "enable_live_conversion_auto_commit = %s\n"
+      "\n"
+      "# 【ライブ変換 自動確定直前 Zenzai 検証時の優先方針】 (初期値: gru)\n"
+      "# - gru: 原文（GRU/Mozc変換）を保持し、Zenzai と食い違う文節をハイライトで注意喚起\n"
+      "# - zenzai: 不一致文節を Zenzai の提案で置換し、変更箇所をハイライト表示\n"
+      "live_conversion_auto_commit_priority = %s\n"
       "\n"
       "# 【Shift一時英数入力後の即座日本語復帰の有効化】 (初期値: true)\n"
       "# - Shift+大文字入力後にShiftを離した入力（小文字・記号・スペース等）で即座に元の日本語モードへ戻します。\n"
@@ -1662,6 +1672,10 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
       config.show_segment_separator_in_live_conversion ? "true" : "false",
       config.enable_live_conversion_prefix_freezing ? "true" : "false",
       config.enable_live_conversion_auto_commit ? "true" : "false",
+      (config.live_conversion_auto_commit_priority == "zenzai" ||
+       config.live_conversion_auto_commit_priority == "zenz")
+          ? "zenzai"
+          : "gru",
       config.enable_shift_immediate_japanese_return ? "true" : "false",
       config.live_conversion_length_threshold,
       config.live_conversion_excluded_hiragana_characters,
@@ -1707,8 +1721,8 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
       "# ==============================================================================\n"
       "\n"
       "# 【ニューラルエンジン動作モード】 (初期値: auto)\n"
-      "# - auto: ライブ変換は高速なGRUから開始し状況に応じてZenzaiへ昇格、通常変換はZenzai優先\n"
-      "# - zenzai: 常に Zenzai を使用\n"
+      "# - auto: ライブ変換は高速なGRU（自動確定直前のみZenzai検証）、通常変換はZenzai優先\n"
+      "# - zenzai: Live（再ランキング）/ 通常変換とも常に Zenzai（自動確定前検証あり）\n"
       "# - gru: 常に GRU を使用\n"
       "neural_engine_mode = %s\n"
       "\n"
@@ -1735,7 +1749,11 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
       "zenzai_threads = %d\n"
       "zenzai_gpu_layers = %d\n"
       "\n"
-      "# 【Zenzai 自動切替レイテンシ予算・タイムアウト (ms) / 昇格閾値】\n"
+      "# 【Zenzai タイムアウト (ms) & レガシー自動昇格設定（互換維持用）】\n"
+      "# - zenzai_live_timeout_ms: neural_engine_mode = zenzai 時のライブ入力推論打切り時間 (ms)\n"
+      "# - zenzai_conversion_timeout_ms: 通常変換および自動確定直前 Zenzai 検証の推論打切り時間 (ms)\n"
+      "# - zenzai_live_latency_budget_ms / zenzai_live_escalation_min_chars / zenzai_live_low_confidence_margin:\n"
+      "#   旧 auto モードライブ昇格用の互換設定（現在の通常動作では未使用）\n"
       "zenzai_live_latency_budget_ms = %d\n"
       "zenzai_live_timeout_ms = %d\n"
       "zenzai_conversion_timeout_ms = %d\n"
@@ -1893,6 +1911,11 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
     if (p.neural_engine_mode != config.neural_engine_mode) {
       result += absl::StrFormat("neural_engine_mode = %s\n", p.neural_engine_mode);
     }
+    if (p.live_conversion_auto_commit_priority !=
+        config.live_conversion_auto_commit_priority) {
+      result += absl::StrFormat("live_conversion_auto_commit_priority = %s\n",
+                                p.live_conversion_auto_commit_priority);
+    }
     if (p.zenzai_profile != config.zenzai_profile) {
       result += absl::StrFormat("zenzai_profile = %s\n", p.zenzai_profile);
     }
@@ -2047,6 +2070,11 @@ void GruConfigManager::EnsureConfigFileExists(const std::string& path) {
     append_content +=
         "\n# 【ライブ変換時の自動確定（段階的確定）の有効化】 (初期値: false)\n"
         "enable_live_conversion_auto_commit = false\n";
+  }
+  if (content.find("live_conversion_auto_commit_priority") == std::string::npos) {
+    append_content +=
+        "\n# 【ライブ変換 自動確定直前 Zenzai 検証時の優先方針】 (初期値: gru)\n"
+        "live_conversion_auto_commit_priority = gru\n";
   }
   if (content.find("enable_shift_immediate_japanese_return") == std::string::npos) {
     append_content +=
@@ -2378,6 +2406,15 @@ void ApplyConfigKeyValue(GruPenaltyConfig* config,
   if (key == "enable_live_conversion_auto_commit") {
     bool b = false;
     if (absl::SimpleAtob(val, &b)) config->enable_live_conversion_auto_commit = b;
+    return;
+  }
+  if (key == "live_conversion_auto_commit_priority") {
+    const std::string lower = absl::AsciiStrToLower(val);
+    if (lower == "zenzai" || lower == "zenz") {
+      config->live_conversion_auto_commit_priority = "zenzai";
+    } else if (lower == "gru") {
+      config->live_conversion_auto_commit_priority = "gru";
+    }
     return;
   }
   if (key == "enable_shift_immediate_japanese_return") {
@@ -2822,6 +2859,14 @@ void GruConfigManager::ApplyEnvOverrides(GruPenaltyConfig* config) {
   if (const char* e = std::getenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_AUTO_COMMIT")) {
     bool b = false;
     if (absl::SimpleAtob(e, &b)) config->enable_live_conversion_auto_commit = b;
+  }
+  if (const char* e = std::getenv("MOZC_LIVE_CONVERSION_AUTO_COMMIT_PRIORITY")) {
+    const std::string lower = absl::AsciiStrToLower(absl::StripAsciiWhitespace(e));
+    if (lower == "zenzai" || lower == "zenz") {
+      config->live_conversion_auto_commit_priority = "zenzai";
+    } else if (lower == "gru") {
+      config->live_conversion_auto_commit_priority = "gru";
+    }
   }
   if (const char* e = std::getenv("MOZC_GRU_ENABLE_SHIFT_IMMEDIATE_JAPANESE_RETURN")) {
     bool b = true;

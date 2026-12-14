@@ -339,6 +339,7 @@ TEST_F(GruConfigModeIndicatorTest, WindowProfileOverrideLruEviction) {
 TEST_F(GruConfigModeIndicatorTest, ZenzaiConfigRoundTripProfilesAndInlineSwitch) {
   GruPenaltyConfig cfg;
   cfg.neural_engine_mode = "zenzai";
+  cfg.live_conversion_auto_commit_priority = "zenzai";
   cfg.zenzai_prompt_version = "v2";
   cfg.zenzai_profile = "開発者";
   cfg.zenzai_live_latency_budget_ms = 42;
@@ -361,6 +362,7 @@ TEST_F(GruConfigModeIndicatorTest, ZenzaiConfigRoundTripProfilesAndInlineSwitch)
 
   const GruPenaltyConfig loaded = GruConfigManager::LoadConfig(config_file_);
   EXPECT_EQ(loaded.neural_engine_mode, "zenzai");
+  EXPECT_EQ(loaded.live_conversion_auto_commit_priority, "zenzai");
   EXPECT_EQ(loaded.zenzai_prompt_version, "v2");
   EXPECT_EQ(loaded.zenzai_profile, "開発者");
   EXPECT_EQ(loaded.zenzai_live_latency_budget_ms, 42);

@@ -150,6 +150,11 @@ class Converter final : public ConverterInterface {
   // Syncs user-modified context.
   void CommitContext(const ConversionRequest& request) const override;
 
+  bool ReviewLiveAutoCommit(
+      const ConversionRequest& request, size_t review_start_index,
+      absl::string_view right_context, Segments* segments,
+      std::vector<bool>* flagged_segments) const override;
+
   // Execute ImmutableConverter, Rewriters, SuppressionDictionary.
   // ApplyConversion does not initialize the Segment unlike StartConversion.
   void ApplyConversion(Segments* segments,

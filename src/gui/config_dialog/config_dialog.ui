@@ -1844,7 +1844,7 @@
                 <item row="1" column="0">
                  <widget class="QLabel" name="neuralEngineModeLabel">
                   <property name="text">
-                   <string>Neural Engine Routing Mode:</string>
+                   <string>Neural Engine Mode (Per-Profile):</string>
                   </property>
                  </widget>
                 </item>
@@ -1862,33 +1862,13 @@
                  <widget class="QComboBox" name="zenzaiPromptVersionComboBox"/>
                 </item>
                 <item row="3" column="0">
-                 <widget class="QLabel" name="zenzaiLiveLatencyBudgetLabel">
+                 <widget class="QLabel" name="zenzaiLiveTimeoutLabel">
                   <property name="text">
-                   <string>Live Latency Budget / Cooldown (ms):</string>
+                   <string>Live Conversion Timeout (zenzai mode, ms):</string>
                   </property>
                  </widget>
                 </item>
                 <item row="3" column="1">
-                 <widget class="QSpinBox" name="zenzaiLiveLatencyBudgetSpinBox">
-                  <property name="minimum">
-                   <number>5</number>
-                  </property>
-                  <property name="maximum">
-                   <number>500</number>
-                  </property>
-                  <property name="value">
-                   <number>35</number>
-                  </property>
-                 </widget>
-                </item>
-                <item row="4" column="0">
-                 <widget class="QLabel" name="zenzaiLiveTimeoutLabel">
-                  <property name="text">
-                   <string>Live Conversion Timeout (ms):</string>
-                  </property>
-                 </widget>
-                </item>
-                <item row="4" column="1">
                  <widget class="QSpinBox" name="zenzaiLiveTimeoutSpinBox">
                   <property name="minimum">
                    <number>10</number>
@@ -1904,14 +1884,14 @@
                   </property>
                  </widget>
                 </item>
-                <item row="5" column="0">
+                <item row="4" column="0">
                  <widget class="QLabel" name="zenzaiConversionTimeoutLabel">
                   <property name="text">
-                   <string>Space Conversion Timeout (ms):</string>
+                   <string>Space Conversion / Pre-Commit Review Timeout (ms):</string>
                   </property>
                  </widget>
                 </item>
-                <item row="5" column="1">
+                <item row="4" column="1">
                  <widget class="QSpinBox" name="zenzaiConversionTimeoutSpinBox">
                   <property name="minimum">
                    <number>10</number>
@@ -1927,60 +1907,14 @@
                   </property>
                  </widget>
                 </item>
-                <item row="6" column="0">
-                 <widget class="QLabel" name="zenzaiLiveEscalationMinCharsLabel">
-                  <property name="text">
-                   <string>Live Escalation Min Span Length (chars):</string>
-                  </property>
-                 </widget>
-                </item>
-                <item row="6" column="1">
-                 <widget class="QSpinBox" name="zenzaiLiveEscalationMinCharsSpinBox">
-                  <property name="minimum">
-                   <number>1</number>
-                  </property>
-                  <property name="maximum">
-                   <number>32</number>
-                  </property>
-                  <property name="value">
-                   <number>4</number>
-                  </property>
-                 </widget>
-                </item>
-                <item row="7" column="0">
-                 <widget class="QLabel" name="zenzaiLiveLowConfidenceMarginLabel">
-                  <property name="text">
-                   <string>Live Low-Confidence Margin (Auto Esc.):</string>
-                  </property>
-                 </widget>
-                </item>
-                <item row="7" column="1">
-                 <widget class="QDoubleSpinBox" name="zenzaiLiveLowConfidenceMarginSpinBox">
-                  <property name="decimals">
-                   <number>1</number>
-                  </property>
-                  <property name="minimum">
-                   <double>0.000000000000000</double>
-                  </property>
-                  <property name="maximum">
-                   <double>10000.000000000000000</double>
-                  </property>
-                  <property name="singleStep">
-                   <double>25.000000000000000</double>
-                  </property>
-                  <property name="value">
-                   <double>250.000000000000000</double>
-                  </property>
-                 </widget>
-                </item>
-                <item row="8" column="0">
+                <item row="5" column="0">
                  <widget class="QLabel" name="zenzaiMaxLeftContextCharsLabel">
                   <property name="text">
                    <string>Max Left Context Chars:</string>
                   </property>
                  </widget>
                 </item>
-                <item row="8" column="1">
+                <item row="5" column="1">
                  <widget class="QSpinBox" name="zenzaiMaxLeftContextCharsSpinBox">
                   <property name="minimum">
                    <number>0</number>
@@ -1993,14 +1927,14 @@
                   </property>
                  </widget>
                 </item>
-                <item row="9" column="0">
+                <item row="6" column="0">
                  <widget class="QLabel" name="zenzaiMaxRightContextCharsLabel">
                   <property name="text">
                    <string>Max Right Context Chars:</string>
                   </property>
                  </widget>
                 </item>
-                <item row="9" column="1">
+                <item row="6" column="1">
                  <widget class="QSpinBox" name="zenzaiMaxRightContextCharsSpinBox">
                   <property name="minimum">
                    <number>0</number>
@@ -2013,14 +1947,14 @@
                   </property>
                  </widget>
                 </item>
-                <item row="10" column="0">
+                <item row="7" column="0">
                  <widget class="QLabel" name="zenzaiThreadsLabel">
                   <property name="text">
                    <string>CPU Threads (0 = Auto):</string>
                   </property>
                  </widget>
                 </item>
-                <item row="10" column="1">
+                <item row="7" column="1">
                  <widget class="QSpinBox" name="zenzaiThreadsSpinBox">
                   <property name="minimum">
                    <number>0</number>
@@ -2033,14 +1967,14 @@
                   </property>
                  </widget>
                 </item>
-                <item row="11" column="0">
+                <item row="8" column="0">
                  <widget class="QLabel" name="zenzaiGpuLayersLabel">
                   <property name="text">
                    <string>GPU Offload Layers (-1 = Auto, 0 = CPU):</string>
                   </property>
                  </widget>
                 </item>
-                <item row="11" column="1">
+                <item row="8" column="1">
                  <widget class="QSpinBox" name="zenzaiGpuLayersSpinBox">
                   <property name="minimum">
                    <number>-1</number>
@@ -2053,44 +1987,44 @@
                   </property>
                  </widget>
                 </item>
-                <item row="12" column="0">
+                <item row="9" column="0">
                  <widget class="QLabel" name="zenzaiProfileLabel">
                   <property name="text">
                    <string>v3 Context Profile (\uEE03):</string>
                   </property>
                  </widget>
                 </item>
-                <item row="12" column="1">
+                <item row="9" column="1">
                  <widget class="QLineEdit" name="zenzaiProfileLineEdit"/>
                 </item>
-                <item row="13" column="0">
+                <item row="10" column="0">
                  <widget class="QLabel" name="zenzaiTopicLabel">
                   <property name="text">
                    <string>v3 Context Topic (\uEE04):</string>
                   </property>
                  </widget>
                 </item>
-                <item row="13" column="1">
+                <item row="10" column="1">
                  <widget class="QLineEdit" name="zenzaiTopicLineEdit"/>
                 </item>
-                <item row="14" column="0">
+                <item row="11" column="0">
                  <widget class="QLabel" name="zenzaiStyleLabel">
                   <property name="text">
                    <string>v3 Context Style (\uEE05):</string>
                   </property>
                  </widget>
                 </item>
-                <item row="14" column="1">
+                <item row="11" column="1">
                  <widget class="QLineEdit" name="zenzaiStyleLineEdit"/>
                 </item>
-                <item row="15" column="0">
+                <item row="12" column="0">
                  <widget class="QLabel" name="zenzaiPreferenceLabel">
                   <property name="text">
                    <string>v3 Context Preference (\uEE06):</string>
                   </property>
                  </widget>
                 </item>
-                <item row="15" column="1">
+                <item row="12" column="1">
                  <widget class="QLineEdit" name="zenzaiPreferenceLineEdit"/>
                 </item>
                </layout>
@@ -2140,25 +2074,35 @@
                 <item row="5" column="0" colspan="2">
                  <widget class="QCheckBox" name="enableLiveConversionPrefixFreezingCheckBox">
                   <property name="text">
-                   <string>Freeze front segments when exceeding length threshold (reduces computation)</string>
+                   <string>Freeze front segments at length threshold (auto-enabled with auto-commit)</string>
                   </property>
                  </widget>
                 </item>
                 <item row="6" column="0" colspan="2">
                  <widget class="QCheckBox" name="enableLiveConversionAutoCommitCheckBox">
                   <property name="text">
-                   <string>Auto-commit frozen segments on next live conversion update</string>
+                   <string>Auto-commit frozen segments on next live update (with pre-commit Zenzai check)</string>
                   </property>
                  </widget>
                 </item>
                 <item row="7" column="0">
+                 <widget class="QLabel" name="liveConversionAutoCommitPriorityLabel">
+                  <property name="text">
+                   <string>Pre-Auto-Commit Zenzai Verification Priority:</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="7" column="1">
+                 <widget class="QComboBox" name="liveConversionAutoCommitPriorityComboBox"/>
+                </item>
+                <item row="8" column="0">
                  <widget class="QLabel" name="liveConversionLengthThresholdLabel">
                   <property name="text">
                    <string>Length threshold for freezing / auto-commit (chars):</string>
                   </property>
                  </widget>
                 </item>
-                <item row="7" column="1">
+                <item row="8" column="1">
                  <widget class="QSpinBox" name="liveConversionLengthThresholdSpinBox">
                   <property name="minimum">
                    <number>10</number>
@@ -2171,14 +2115,14 @@
                   </property>
                  </widget>
                 </item>
-                <item row="8" column="0">
+                <item row="9" column="0">
                  <widget class="QLabel" name="liveConversionExcludedHiraganaCharactersLabel">
                   <property name="text">
                    <string>Trailing hiragana characters to exclude in Live Conversion (chars):</string>
                   </property>
                  </widget>
                 </item>
-                <item row="8" column="1">
+                <item row="9" column="1">
                  <widget class="QSpinBox" name="liveConversionExcludedHiraganaCharactersSpinBox">
                   <property name="minimum">
                    <number>0</number>
@@ -2191,14 +2135,14 @@
                   </property>
                  </widget>
                 </item>
-                <item row="9" column="0">
+                <item row="10" column="0">
                  <widget class="QLabel" name="gruScoreWeightLabel">
                   <property name="text">
                    <string>GRU Score Weight (alpha):</string>
                   </property>
                  </widget>
                 </item>
-                <item row="9" column="1">
+                <item row="10" column="1">
                  <widget class="QDoubleSpinBox" name="gruScoreWeightSpinBox">
                   <property name="decimals">
                    <number>1</number>
@@ -2217,21 +2161,21 @@
                   </property>
                  </widget>
                 </item>
-                <item row="10" column="0" colspan="2">
+                <item row="11" column="0" colspan="2">
                  <widget class="QCheckBox" name="enableAutoAlphaCheckBox">
                   <property name="text">
                    <string>Automatically adjust α (online base learning + dynamic scaling)</string>
                   </property>
                  </widget>
                 </item>
-                <item row="11" column="0">
+                <item row="12" column="0">
                  <widget class="QLabel" name="autoAlphaStatusTitleLabel">
                   <property name="text">
                    <string>Learned α Base:</string>
                   </property>
                  </widget>
                 </item>
-                <item row="11" column="1">
+                <item row="12" column="1">
                  <layout class="QHBoxLayout" name="autoAlphaStatusLayout">
                   <item>
                    <widget class="QLabel" name="autoAlphaStatusValueLabel">
@@ -2263,7 +2207,7 @@
                   </item>
                  </layout>
                 </item>
-                <item row="12" column="0" colspan="2">
+                <item row="13" column="0" colspan="2">
                  <widget class="QCheckBox" name="enableShiftImmediateJapaneseReturnCheckBox">
                   <property name="text">
                    <string>Immediately return to Japanese mode on symbols or spaces after Shift uppercase input</string>
@@ -2613,7 +2557,7 @@
                 <item row="1" column="0" colspan="2">
                  <widget class="QCheckBox" name="enableZenzaiLiveGenFallbackCheckBox">
                   <property name="text">
-                   <string>Allow OOV generation fallback during Live Conversion</string>
+                   <string>Allow OOV generation fallback during Live Conversion (zenzai mode)</string>
                   </property>
                   <property name="checked">
                    <bool>true</bool>

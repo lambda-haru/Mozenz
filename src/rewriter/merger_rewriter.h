@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "absl/log/check.h"
+#include "absl/strings/string_view.h"
 #include "converter/segments.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
@@ -128,6 +129,22 @@ class MergerRewriter : public RewriterInterface {
       }
     }
     return is_updated;
+  }
+
+  bool ReviewLiveAutoCommit(const ConversionRequest& request,
+                            size_t review_start_index,
+                            absl::string_view right_context,
+                            Segments* segments,
+                            std::vector<bool>* flagged_segments) const override {
+    bool pause_commit = false;
+    for (const std::unique_ptr<RewriterInterface>& rewriter : rewriters_) {
+      if (rewriter->ReviewLiveAutoCommit(request, review_start_index,
+                                         right_context, segments,
+                                         flagged_segments)) {
+        pause_commit = true;
+      }
+    }
+    return pause_commit;
   }
 
   // This method is mainly called when user puts SPACE key

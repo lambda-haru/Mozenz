@@ -38,6 +38,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "absl/base/thread_annotations.h"
 #include "absl/flags/declare.h"
@@ -85,6 +86,11 @@ class ZenzaiRewriter : public RewriterInterface {
 
   bool Rewrite(const ConversionRequest& request,
                Segments* segments) const override;
+
+  bool ReviewLiveAutoCommit(
+      const ConversionRequest& request, size_t review_start_index,
+      absl::string_view right_context, Segments* segments,
+      std::vector<bool>* flagged_segments) const override;
 
   bool Focus(Segments* segments, size_t segment_index,
              int candidate_index) const override;

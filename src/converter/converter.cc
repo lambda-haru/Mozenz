@@ -586,6 +586,18 @@ void Converter::CommitContext(const ConversionRequest& request) const {
   predictor_->CommitContext(request);
 }
 
+bool Converter::ReviewLiveAutoCommit(
+    const ConversionRequest& request, size_t review_start_index,
+    absl::string_view right_context, Segments* segments,
+    std::vector<bool>* flagged_segments) const {
+  if (!rewriter_) {
+    return false;
+  }
+  return rewriter_->ReviewLiveAutoCommit(request, review_start_index,
+                                         right_context, segments,
+                                         flagged_segments);
+}
+
 void Converter::ApplyConversion(Segments* segments,
                                 const ConversionRequest& request) const {
   ApplyConversionInternal(segments, request, /*additional_resize_budget=*/0);
