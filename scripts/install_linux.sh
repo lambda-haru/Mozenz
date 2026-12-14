@@ -307,6 +307,10 @@ if command -v gnome-shell &>/dev/null && [ -n "$GNOME_EXT_DIR" ]; then
   cp -f "$GNOME_EXT_DIR/extension.js" "$GNOME_EXT_TARGET/"
   cp -f "$GNOME_EXT_DIR/app_resolver.js" "$GNOME_EXT_TARGET/"
   chmod 644 "$GNOME_EXT_TARGET/metadata.json" "$GNOME_EXT_TARGET/extension.js" "$GNOME_EXT_TARGET/app_resolver.js"
+  if [ -f "$GNOME_EXT_DIR/preedit_overlay_helper.js" ]; then
+    cp -f "$GNOME_EXT_DIR/preedit_overlay_helper.js" "$GNOME_EXT_TARGET/"
+    chmod 644 "$GNOME_EXT_TARGET/preedit_overlay_helper.js"
+  fi
   echo "[+] Installed GNOME Shell extension to: $GNOME_EXT_TARGET"
 
   if [[ "${XDG_CURRENT_DESKTOP:-}" == *GNOME* ]] || pgrep -u "$USER" -x gnome-shell >/dev/null 2>&1; then

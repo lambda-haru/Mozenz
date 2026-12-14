@@ -68,8 +68,11 @@ class PersonalNgramModel {
 
   // Applies personal N-gram logit bias to |logits[0..vocab_size-1]|.
   // |prev2| and |prev1| are preceding token IDs (-1 if unavailable).
+  // When |reading_only| is true, only reading-scoped entries matching
+  // |reading_hash| are applied (safe for unconstrained generation).
   void ApplyLogitBias(int32_t prev2, int32_t prev1, uint64_t reading_hash,
-                      float* logits, int32_t vocab_size, float scale) const;
+                      float* logits, int32_t vocab_size, float scale,
+                      bool reading_only = false) const;
 
   // Updates personal N-gram weights from |output_tokens| preceded by
   // |context_tokens| under |reading_hash|, recording an exact 1-step snapshot.

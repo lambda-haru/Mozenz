@@ -1,0 +1,225 @@
+// Copyright 2026 Haruhiro Obora
+// SPDX-License-Identifier: BSD-3-Clause
+
+import AppKit
+import Observation
+import SwiftUI
+
+@objc(MoGRULiveAlertDiffItem)
+public final class MoGRULiveAlertDiffItem: NSObject {
+  @objc public let reading: String
+  @objc public let zenzaiValue: String
+  @objc public let gruValue: String
+
+  @objc public init(reading: String, zenzaiValue: String, gruValue: String) {
+    self.reading = reading
+    self.zenzaiValue = zenzaiValue
+    self.gruValue = gruValue
+    super.init()
+  }
+}
+
+@objc(MoGRUPreeditSegmentItem)
+public final class MoGRUPreeditSegmentItem: NSObject {
+  @objc public let text: String
+  @objc public let isHighlighted: Bool
+
+  @objc public init(text: String, isHighlighted: Bool) {
+    self.text = text
+    self.isHighlighted = isHighlighted
+    super.init()
+  }
+}
+
+@MainActor
+@Observable
+final class LiveAlertModel {
+  var diffs: [MoGRULiveAlertDiffItem] = []
+  var segments: [MoGRUPreeditSegmentItem] = []
+}
+
+private struct FlowRowLayout: Layout {
+  let horizontalSpacing: CGFloat
+  let verticalSpacing: CGFloat
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let maxWidth = proposal.width ?? 420
+    var curX: CGFloat = 0
+    var curY: CGFloat = 0
+    var rowHeight: CGFloat = 0
+    var usedWidth: CGFloat = 0
+
+    for subview in subviews {
+      let size = subview.sizeThatFits(.unspecified)
+      if curX > 0 && curX + size.width > maxWidth {
+        usedWidth = max(usedWidth, curX - horizontalSpacing)
+        curY += rowHeight + verticalSpacing
+        curX = 0
+        rowHeight = 0
+      }
+      curX += size.width + horizontalSpacing
+      rowHeight = max(rowHeight, size.height)
+    }
+    if curX > 0 {
+      usedWidth = max(usedWidth, curX - horizontalSpacing)
+    }
+    return CGSize(width: usedWidth, height: curY + rowHeight)
+  }
+
+  func placeSubviews(
+    in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+  ) {
+    var curX = bounds.minX
+    var curY = bounds.minY
+    var rowHeight: CGFloat = 0
+
+    for subview in subviews {
+      let size = subview.sizeThatFits(.unspecified)
+      if curX > bounds.minX && curX + size.width > bounds.maxX + 0.5 {
+        curY += rowHeight + verticalSpacing
+        curX = bounds.minX
+        rowHeight = 0
+      }
+      subview.place(
+        at: CGPoint(x: curX, y: curY),
+        proposal: ProposedViewSize(size)
+      )
+      curX += size.width + horizontalSpacing
+      rowHeight = max(rowHeight, size.height)
+    }
+  }
+}
+
+private struct DiffBlockView: View {
+  let diff: MoGRULiveAlertDiffItem
+
+  var body: some View {
+    HStack(spacing: 5) {
+      Text("Zenz")
+        .font(.system(size: 10.5, weight: .bold))
+        .foregroundStyle(Color(red: 125 / 255, green: 211 / 255, blue: 252 / 255))
+        .padding(.horizontal, 5)
+        .padding(.vertical, 1.5)
+        .background(
+          Color(red: 30 / 255, green: 58 / 255, blue: 95 / 255),
+          in: RoundedRectangle(cornerRadius: 4)
+        )
+      Text(diff.zenzaiValue)
+        .font(.system(size: 12.5, weight: .semibold))
+        .foregroundStyle(Color(red: 224 / 255, green: 242 / 255, blue: 254 / 255))
+      Text("|")
+        .font(.system(size: 12))
+        .foregroundStyle(Color(red: 107 / 255, green: 114 / 255, blue: 128 / 255))
+      Text("GRU")
+        .font(.system(size: 10.5, weight: .bold))
+        .foregroundStyle(Color(red: 252 / 255, green: 211 / 255, blue: 77 / 255))
+        .padding(.horizontal, 5)
+        .padding(.vertical, 1.5)
+        .background(
+          Color(red: 69 / 255, green: 26 / 255, blue: 3 / 255),
+          in: RoundedRectangle(cornerRadius: 4)
+        )
+      Text(diff.gruValue)
+        .font(.system(size: 12.5, weight: .semibold))
+        .foregroundStyle(Color(red: 253 / 255, green: 230 / 255, blue: 138 / 255))
+    }
+  }
+}
+
+private struct LiveAlertSwiftUIView: View {
+  var model: LiveAlertModel
+
+  private var preeditAttributedString: AttributedString {
+    var result = AttributedString()
+    let highlightBg = NSColor(srgbRed: 245 / 255, green: 158 / 255, blue: 11 / 255, alpha: 1)
+    let highlightFg = NSColor(srgbRed: 17 / 255, green: 24 / 255, blue: 39 / 255, alpha: 1)
+    let normalFg = NSColor(srgbRed: 244 / 255, green: 244 / 255, blue: 245 / 255, alpha: 1)
+
+    for seg in model.segments {
+      var part = AttributedString(seg.text)
+      part.underlineStyle = .single
+      part.font = .system(size: 14)
+      if seg.isHighlighted {
+        part.backgroundColor = highlightBg
+        part.foregroundColor = highlightFg
+      } else {
+        part.foregroundColor = normalFg
+      }
+      result.append(part)
+    }
+    return result
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 5) {
+      Text("⚠ 確認 (Spaceで候補選択)")
+        .font(.system(size: 11.5, weight: .bold))
+        .foregroundStyle(Color(red: 252 / 255, green: 211 / 255, blue: 77 / 255))
+
+      if !model.diffs.isEmpty {
+        FlowRowLayout(horizontalSpacing: 10, verticalSpacing: 4) {
+          ForEach(Array(model.diffs.enumerated()), id: \.offset) { _, diff in
+            DiffBlockView(diff: diff)
+          }
+        }
+        .frame(maxWidth: 420, alignment: .leading)
+      }
+
+      Text(preeditAttributedString)
+        .frame(maxWidth: 420, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 8)
+    .background(
+      RoundedRectangle(cornerRadius: 10)
+        .fill(Color(red: 24 / 255, green: 24 / 255, blue: 27 / 255, opacity: 0.95))
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 10)
+        .strokeBorder(
+          Color(red: 245 / 255, green: 158 / 255, blue: 11 / 255, opacity: 0.95),
+          lineWidth: 2
+        )
+    )
+    .fixedSize()
+  }
+}
+
+@MainActor
+@objc(MoGRULiveAlertView)
+public final class MoGRULiveAlertView: NSView {
+  private let model = LiveAlertModel()
+  private let hostingView: NSHostingView<LiveAlertSwiftUIView>
+
+  public override init(frame frameRect: NSRect) {
+    hostingView = NSHostingView(rootView: LiveAlertSwiftUIView(model: model))
+    super.init(frame: frameRect)
+    hostingView.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(hostingView)
+    NSLayoutConstraint.activate([
+      hostingView.leadingAnchor.constraint(equalTo: leadingAnchor),
+      hostingView.trailingAnchor.constraint(equalTo: trailingAnchor),
+      hostingView.topAnchor.constraint(equalTo: topAnchor),
+      hostingView.bottomAnchor.constraint(equalTo: bottomAnchor),
+    ])
+  }
+
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  public override var isFlipped: Bool { true }
+
+  @objc public func update(
+    diffs: [MoGRULiveAlertDiffItem],
+    segments: [MoGRUPreeditSegmentItem]
+  ) {
+    model.diffs = diffs
+    model.segments = segments
+  }
+
+  @objc public var preferredSize: NSSize {
+    hostingView.fittingSize
+  }
+}

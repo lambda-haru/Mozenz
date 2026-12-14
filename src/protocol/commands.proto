@@ -1310,6 +1310,19 @@ message Preedit {
   // types another key or SessionCommand::STOP_KEY_TOGGLING is
   // received.
   optional bool is_toggleable = 4 [default = false];
+
+  // True only when live conversion flags frozen segments for user confirmation
+  // before auto-commit; never set in normal conversion or prediction mode.
+  optional bool is_live_alert = 5 [default = false];
+
+  // Side-by-side Zenzai vs GRU candidates for segments flagged during live
+  // auto-commit verification.
+  message LiveAlertDiff {
+    optional string reading = 1;
+    optional string zenzai_value = 2;
+    optional string gru_value = 3;
+  }
+  repeated LiveAlertDiff live_alert_diffs = 6;
 }
 
 message Status {

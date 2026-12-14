@@ -141,7 +141,8 @@ class LlamaZenzaiEngine final : public ZenzaiEngineInterface {
   const float* PrepareEvaluatedLogitsLocked(
       const float* raw_logits, int32_t prev2, int32_t prev1,
       uint64_t reading_hash, const PersonalNgramModel* personal_ngram,
-      float personalization_scale) ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+      float personalization_scale, bool reading_only = false)
+      ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   int32_t SelectBestTokenLocked(const float* raw_logits, int32_t prev2,
                                 int32_t prev1, uint64_t reading_hash,
                                 const PersonalNgramModel* personal_ngram,
@@ -153,7 +154,8 @@ class LlamaZenzaiEngine final : public ZenzaiEngineInterface {
                                   uint64_t reading_hash,
                                   const PersonalNgramModel* personal_ngram,
                                   float personalization_scale,
-                                  bool apply_personal_bias)
+                                  bool apply_personal_bias,
+                                  bool reading_only = false)
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   float ComputeTokensLogSumProbLocked(const float* raw_logits,
                                       const std::vector<int32_t>& target_tokens)

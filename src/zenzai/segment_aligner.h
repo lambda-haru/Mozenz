@@ -37,11 +37,34 @@
 #include <vector>
 
 #include "absl/strings/string_view.h"
+#include "absl/types/span.h"
 #include "converter/immutable_converter_interface.h"
 #include "converter/segments.h"
 
 namespace mozc {
 namespace zenzai {
+
+// One maximal contiguous slice of mismatched segments and the corresponding
+// Zenzai output substring isolated between unchanged anchor segments.
+struct AlignedDiffChunk {
+  size_t first_seg = 0;  // Inclusive index within seg_draft_texts.
+  size_t last_seg = 0;   // Inclusive index within seg_draft_texts.
+  std::string zenzai_text;
+};
+
+// Detailed resize proposal returned by ProposeResizeDetailed().
+struct ResizeProposal {
+  std::vector<uint8_t> segment_char_sizes;
+  // Exact per-segment surface strings when known (matching segment_char_sizes).
+  std::vector<std::string> segment_values;
+};
+
+// Computes localized diff chunks between `seg_draft_texts` (concatenated as
+// draft_text) and `output_text` using UTF-8 character edit-distance DP.
+// Non-adjacent diffs are kept separated without merging unchanged segments.
+std::vector<AlignedDiffChunk> ComputeSegmentDiffChunks(
+    absl::Span<const std::string> seg_draft_texts,
+    absl::string_view output_text);
 
 // Aligns a full-span Zenzai conversion string to existing Mozc segments
 // [span_start, span_end). Returns one non-empty value per segment, or
@@ -49,6 +72,13 @@ namespace zenzai {
 std::optional<std::vector<std::string>> AlignToExistingSegments(
     const Segments& segments, size_t span_start, size_t span_end,
     absl::string_view output_text);
+
+// Proposes new segment sizes (in Unicode characters) for [span_start, span_end)
+// along with per-segment surface values when available.
+std::optional<ResizeProposal> ProposeResizeDetailed(
+    const Segments& segments, size_t span_start, size_t span_end,
+    absl::string_view output_text,
+    const ImmutableConverterInterface* immutable_converter);
 
 // Proposes new segment sizes (in Unicode characters) for [span_start, span_end)
 // when AlignToExistingSegments cannot map |output_text| to the current

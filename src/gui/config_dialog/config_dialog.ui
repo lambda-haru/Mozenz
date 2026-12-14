@@ -2088,7 +2088,7 @@
                 <item row="7" column="0">
                  <widget class="QLabel" name="liveConversionAutoCommitPriorityLabel">
                   <property name="text">
-                   <string>Pre-Auto-Commit Zenzai Verification Priority:</string>
+                   <string>Live Freeze / Pre-Commit Zenzai Verification Priority:</string>
                   </property>
                  </widget>
                 </item>
@@ -2541,7 +2541,7 @@
              <item>
               <widget class="QGroupBox" name="zenzaiGenFallbackGroupBox">
                <property name="title">
-                <string>Zenzai OOV Generation Fallback (Phase 2)</string>
+                <string>Zenzai OOV Generation Fallback</string>
                </property>
                <layout class="QFormLayout" name="zenzaiGenFallbackFormLayout">
                 <item row="0" column="0" colspan="2">

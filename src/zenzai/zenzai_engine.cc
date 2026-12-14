@@ -359,7 +359,7 @@ bool LlamaZenzaiEngine::IsStopTokenLocked(int32_t token) const {
 const float* LlamaZenzaiEngine::PrepareEvaluatedLogitsLocked(
     const float* raw_logits, int32_t prev2, int32_t prev1,
     uint64_t reading_hash, const PersonalNgramModel* personal_ngram,
-    float personalization_scale) {
+    float personalization_scale, bool reading_only) {
   if (personal_ngram != nullptr && personalization_scale > 0.0f) {
     if (static_cast<int32_t>(logits_scratch_.size()) != n_vocab_) {
       logits_scratch_.resize(n_vocab_);
@@ -368,7 +368,7 @@ const float* LlamaZenzaiEngine::PrepareEvaluatedLogitsLocked(
                 static_cast<size_t>(n_vocab_) * sizeof(float));
     personal_ngram->ApplyLogitBias(prev2, prev1, reading_hash,
                                    logits_scratch_.data(), n_vocab_,
-                                   personalization_scale);
+                                   personalization_scale, reading_only);
     return logits_scratch_.data();
   }
   return raw_logits;
@@ -382,9 +382,11 @@ int32_t LlamaZenzaiEngine::SelectBestTokenLocked(
     return LLAMA_TOKEN_NULL;
   }
 
+  // Unconstrained generation in Convert() only uses reading-scoped N-gram
+  // entries so unrelated readings never get hijacked by un-scoped bigrams.
   const float* eval_logits = PrepareEvaluatedLogitsLocked(
       raw_logits, prev2, prev1, reading_hash, personal_ngram,
-      personalization_scale);
+      personalization_scale, /*reading_only=*/true);
 
   int32_t best_tok = 0;
   float best_val = eval_logits[0];
@@ -413,7 +415,7 @@ float LlamaZenzaiEngine::ComputeTokenLogProbLocked(
     const float* raw_logits, int32_t target_token, int32_t prev2,
     int32_t prev1, uint64_t reading_hash,
     const PersonalNgramModel* personal_ngram, float personalization_scale,
-    bool apply_personal_bias) {
+    bool apply_personal_bias, bool reading_only) {
   if (raw_logits == nullptr || n_vocab_ <= 0 || target_token < 0 ||
       target_token >= n_vocab_) {
     return -30.0f;
@@ -421,7 +423,8 @@ float LlamaZenzaiEngine::ComputeTokenLogProbLocked(
 
   const float* eval_logits = PrepareEvaluatedLogitsLocked(
       raw_logits, prev2, prev1, reading_hash,
-      apply_personal_bias ? personal_ngram : nullptr, personalization_scale);
+      apply_personal_bias ? personal_ngram : nullptr, personalization_scale,
+      reading_only);
 
   float max_val = eval_logits[0];
   for (int32_t t = 1; t < n_vocab_; ++t) {
@@ -1064,7 +1067,7 @@ ZenzaiScoreResult LlamaZenzaiEngine::ScoreCandidates(
           cur_step_lps[j] = ComputeTokenLogProbLocked(
               raw_logits, ctoks[j], prev2, prev1, reading_hash,
               req.personal_ngram, req.personalization_scale,
-              /*apply_personal_bias=*/true);
+              /*apply_personal_bias=*/true, /*reading_only=*/(j == 0));
         } else if (j == D && has_eog) {
           eos_lp = ComputeTokensLogSumProbLocked(raw_logits, eog_tokens_);
         }

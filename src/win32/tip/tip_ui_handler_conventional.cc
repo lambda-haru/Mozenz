@@ -72,6 +72,17 @@ using ApplicationInfo = ::mozc::commands::RendererCommand::ApplicationInfo;
 size_t GetTargetPos(const commands::Output& output) {
   if (!output.has_candidate_window() ||
       !output.candidate_window().has_category()) {
+    if (output.has_preedit() && output.preedit().is_live_alert()) {
+      const Preedit& preedit = output.preedit();
+      size_t offset = 0;
+      for (int i = 0; i < preedit.segment_size(); ++i) {
+        const Segment& segment = preedit.segment(i);
+        if (segment.annotation() == Segment::HIGHLIGHT) {
+          return offset;
+        }
+        offset += WideCharsLen(segment.value());
+      }
+    }
     return 0;
   }
   switch (output.candidate_window().category()) {
@@ -134,7 +145,12 @@ bool FillVisibility(ITfUIElementMgr* ui_element_manager,
     }
   }
 
-  if (candidate_window_visible || suggest_window_visible) {
+  const bool live_alert_visible =
+      !suggest_window_visible && !candidate_window_visible &&
+      output.has_preedit() && output.preedit().is_live_alert();
+
+  if (candidate_window_visible || suggest_window_visible ||
+      live_alert_visible) {
     command->set_visible(true);
   }
 

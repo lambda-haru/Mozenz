@@ -132,6 +132,7 @@ jobs:
           cp -f src/unix/gnome_extension/metadata.json package_linux/gnome_extension/
           cp -f src/unix/gnome_extension/extension.js package_linux/gnome_extension/
           cp -f src/unix/gnome_extension/app_resolver.js package_linux/gnome_extension/
+          cp -f src/unix/gnome_extension/preedit_overlay_helper.js package_linux/gnome_extension/
 
       - name: Upload Mozenz Linux Artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
@@ -170,6 +171,7 @@ jobs:
       - name: gnome extension unit test
         run: |
           gjs -m src/unix/gnome_extension/app_resolver_test.js
+          gjs -m src/unix/gnome_extension/preedit_overlay_test.js
 
       - name: Restore Bazel repository cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0

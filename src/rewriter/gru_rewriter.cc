@@ -409,6 +409,17 @@ bool CompareCandidateScores(const CandidateScore& a,
   if (a.within_cost_diff != b.within_cost_diff) {
     return a.within_cost_diff;
   }
+  const bool a_hist =
+      a.cand_ptr != nullptr &&
+      (a.cand_ptr->attributes &
+       converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0;
+  const bool b_hist =
+      b.cand_ptr != nullptr &&
+      (b.cand_ptr->attributes &
+       converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0;
+  if (a_hist != b_hist) {
+    return a_hist;
+  }
   return a.combined_cost < b.combined_cost;
 }
 
@@ -1599,6 +1610,13 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
     float gru_score = 0.0f;
     double eval_score = 0.0;
     bool has_emoji = false;
+    size_t user_history_count = 0;
+  };
+  auto compare_beam_paths = [](const BeamPath& a, const BeamPath& b) {
+    if (a.user_history_count != b.user_history_count) {
+      return a.user_history_count > b.user_history_count;
+    }
+    return a.eval_score < b.eval_score;
   };
 
   std::vector<BeamPath> beam;
@@ -1629,8 +1647,13 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
             CalculatePenalty(cand, /*is_emoji=*/false, penalty_config);
         const double eval =
             static_cast<double>(cand.cost) + penalty_res.penalty;
+        const size_t hist_inc =
+            (cand.attributes &
+             converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0
+                ? 1
+                : 0;
         beam.push_back({{j}, {cand.value}, {penalty_res.penalty}, cand.value,
-                        cand.cost, 0.0f, eval, false});
+                        cand.cost, 0.0f, eval, false, hist_inc});
       }
     } else {
       double alpha_eff = alpha_base;
@@ -1642,21 +1665,30 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
         if (!scored[j].within_cost_diff) continue;
         const auto& cand = seg0.candidate(j);
         const bool is_emoji = (scored[j].penalty_type == PenaltyType::EMOJI);
+        const size_t hist_inc =
+            (cand.attributes &
+             converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0
+                ? 1
+                : 0;
         beam.push_back({{j}, {cand.value}, {scored[j].penalty_val}, cand.value,
                         cand.cost, scored[j].gru_score, scored[j].combined_cost,
-                        is_emoji});
+                        is_emoji, hist_inc});
       }
       if (beam.empty() && !scored.empty()) {
         const auto& cand = seg0.candidate(0);
         const bool is_emoji = (scored[0].penalty_type == PenaltyType::EMOJI);
+        const size_t hist_inc =
+            (cand.attributes &
+             converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0
+                ? 1
+                : 0;
         beam.push_back({{0}, {cand.value}, {scored[0].penalty_val}, cand.value,
                         cand.cost, scored[0].gru_score, scored[0].combined_cost,
-                        is_emoji});
+                        is_emoji, hist_inc});
       }
     }
 
-    std::sort(beam.begin(), beam.end(),
-              [](const BeamPath& a, const BeamPath& b) { return a.eval_score < b.eval_score; });
+    std::sort(beam.begin(), beam.end(), compare_beam_paths);
     if (beam.size() > kBeamSize) beam.resize(kBeamSize);
   }
 
@@ -1696,10 +1728,16 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
           new_values.push_back(cand.value);
           std::vector<double> new_penalties = path.penalties;
           new_penalties.push_back(penalty_res.penalty);
+          const size_t hist_inc =
+              (cand.attributes &
+               converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0
+                  ? 1
+                  : 0;
           next_beam.push_back({std::move(new_indices), std::move(new_values),
                                std::move(new_penalties), path.text + cand.value,
                                path.total_viterbi_cost + cand.cost, 0.0f,
-                               path.eval_score + cand_eval, path.has_emoji});
+                               path.eval_score + cand_eval, path.has_emoji,
+                               path.user_history_count + hist_inc});
         }
         continue;
       }
@@ -1731,17 +1769,27 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
         new_values.push_back(cand.value);
         std::vector<double> new_penalties = path.penalties;
         new_penalties.push_back(cand_penalty);
+        const size_t hist_inc =
+            (cand.attributes &
+             converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0
+                ? 1
+                : 0;
         next_beam.push_back({std::move(new_indices), std::move(new_values),
                              std::move(new_penalties), path.text + cand.value,
                              path.total_viterbi_cost + cand.cost,
                              scored[j].gru_score, path.eval_score + cand_eval,
-                             is_emoji});
+                             is_emoji, path.user_history_count + hist_inc});
       }
     }
 
     if (next_beam.empty()) {
       // Fallback if all top-5 candidates exceed min_cost + kMaxCostDiff.
       const auto& cand = seg.candidate(0);
+      const size_t hist_inc =
+          (cand.attributes &
+           converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0
+              ? 1
+              : 0;
       for (const auto& path : beam) {
         std::vector<size_t> new_indices = path.indices;
         new_indices.push_back(0);
@@ -1753,12 +1801,11 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
                              std::move(new_penalties), path.text + cand.value,
                              path.total_viterbi_cost + cand.cost, 0.0f,
                              path.eval_score + static_cast<double>(cand.cost),
-                             path.has_emoji});
+                             path.has_emoji, path.user_history_count + hist_inc});
       }
     }
 
-    std::sort(next_beam.begin(), next_beam.end(),
-              [](const BeamPath& a, const BeamPath& b) { return a.eval_score < b.eval_score; });
+    std::sort(next_beam.begin(), next_beam.end(), compare_beam_paths);
     if (next_beam.size() > kBeamSize) next_beam.resize(kBeamSize);
     beam = std::move(next_beam);
   }
@@ -2305,10 +2352,12 @@ std::optional<GruRewriter::ResegmentResult> GruRewriter::EvaluateResegmentation(
   // Build simulation Segments
   Segments tmp_segments;
   size_t target_conv_char_offset = 0;
+  const size_t hist_size = segments.history_segments_size();
   for (size_t i = 0; i < start_seg_idx; ++i) {
     Segment* copy_seg = tmp_segments.add_segment();
     *copy_seg = segments.segment(i);
-    copy_seg->set_segment_type(Segment::FIXED_VALUE);
+    copy_seg->set_segment_type(i < hist_size ? Segment::HISTORY
+                                             : Segment::FIXED_VALUE);
     if (i == focused_seg_idx && focused_cand_idx > 0 &&
         focused_cand_idx < copy_seg->candidates_size()) {
       copy_seg->move_candidate(focused_cand_idx, 0);

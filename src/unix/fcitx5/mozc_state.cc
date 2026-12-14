@@ -33,7 +33,9 @@
 #include <fcitx-utils/key.h>
 #include <fcitx-utils/keysym.h>
 #include <fcitx-utils/log.h>
+#include <fcitx-utils/rect.h>
 #include <fcitx-utils/stringutils.h>
+#include <fcitx-utils/textformatflags.h>
 #include <fcitx-utils/utf8.h>
 #include <fcitx/candidatelist.h>
 #include <fcitx/event.h>
@@ -55,6 +57,7 @@
 #include "protocol/config.pb.h"
 #include "unix/fcitx5/app_name_resolver.h"
 #include "unix/fcitx5/fcitx_key_event_handler.h"
+#include "unix/fcitx5/gnome_app_tracker.h"
 #include "unix/fcitx5/i18nwrapper.h"
 #include "unix/fcitx5/mozc_engine.h"
 #include "unix/fcitx5/mozc_response_parser.h"
@@ -86,6 +89,10 @@ MozcState::MozcState(InputContext* ic, MozcEngine* engine)
 }
 
 MozcState::~MozcState() {
+  if (overlay_visible_ && engine_ != nullptr) {
+    engine_->ClearPreeditOverlay();
+    overlay_visible_ = false;
+  }
   if (ic_ != nullptr && engine_ != nullptr) {
     const auto uuid = ic_->uuid();
     const std::string ic_win_id =
@@ -444,8 +451,13 @@ void MozcState::SetResultString(const std::string& result_string) {
   ic_->commitString(result_string);
 }
 
-void MozcState::SetPreeditInfo(Text preedit_info) {
+void MozcState::SetPreeditInfo(
+    Text preedit_info, bool is_live_alert,
+    std::vector<GnomeAppTracker::LiveAlertDiff> alert_diffs) {
   preedit_ = std::move(preedit_info);
+  is_live_alert_ = is_live_alert;
+  live_alert_diffs_ = is_live_alert ? std::move(alert_diffs)
+                                    : std::vector<GnomeAppTracker::LiveAlertDiff>{};
 }
 
 void MozcState::SetAuxString(const std::string& str) { aux_ = str; }
@@ -483,6 +495,22 @@ void MozcState::DrawAll() {
     aux += "[";
     aux += aux_;
     aux += "]";
+  } else if (is_live_alert_ && !displayUsage_ &&
+             (engine_ == nullptr || !engine_->IsPreeditOverlayAvailable())) {
+    aux = "⚠ 確認 (Spaceで候補選択)";
+    if (!live_alert_diffs_.empty()) {
+      aux += "  ";
+      for (size_t i = 0; i < live_alert_diffs_.size(); ++i) {
+        if (i > 0) {
+          aux += " / ";
+        }
+        const auto& diff = live_alert_diffs_[i];
+        aux += "Zenz: ";
+        aux += diff.zenzai_value.empty() ? "(省略)" : diff.zenzai_value;
+        aux += " | GRU: ";
+        aux += diff.gru_value.empty() ? "(省略)" : diff.gru_value;
+      }
+    }
   }
   if (ic_->capabilityFlags().test(CapabilityFlag::Preedit)) {
     Text preedit = preedit_;
@@ -490,21 +518,82 @@ void MozcState::DrawAll() {
       preedit.setCursor(0);
     }
     ic_->inputPanel().setClientPreedit(preedit);
-    if (!aux_.empty()) {
+    if (!aux.empty()) {
       ic_->inputPanel().setAuxUp(Text(aux));
     }
   } else {
     Text preedit = preedit_;
     if (!preedit.empty()) {
-      preedit.append(" ");
-      preedit.append(aux);
+      if (!aux.empty()) {
+        preedit.append(" ");
+        preedit.append(aux);
+      }
       ic_->inputPanel().setPreedit(preedit);
-    } else if (!aux_.empty()) {
+    } else if (!aux.empty()) {
       ic_->inputPanel().setAuxUp(Text(aux));
     }
   }
   ic_->updatePreedit();
   ic_->updateUserInterface(UserInterfaceComponent::InputPanel);
+
+  if (engine_ == nullptr || ic_ == nullptr) {
+    return;
+  }
+  SyncPreeditOverlay();
+}
+
+void MozcState::SyncPreeditOverlay() {
+  if (engine_ == nullptr || ic_ == nullptr) {
+    return;
+  }
+
+  bool has_highlight = false;
+  const bool candidate_open =
+      (ic_->inputPanel().candidateList() != nullptr);
+  if (is_live_alert_ && !displayUsage_ && !candidate_open &&
+      !preedit_.empty() && engine_->IsPreeditOverlayAvailable()) {
+    for (size_t i = 0; i < preedit_.size(); ++i) {
+      if (preedit_.formatAt(i).test(TextFormatFlag::HighLight)) {
+        has_highlight = true;
+        break;
+      }
+    }
+  }
+
+  if (has_highlight) {
+    GnomeAppTracker::PreeditOverlayPayload payload;
+    payload.segments.reserve(preedit_.size());
+    for (size_t i = 0; i < preedit_.size(); ++i) {
+      const TextFormatFlags fmt = preedit_.formatAt(i);
+      uint32_t seg_flags = 0;
+      if (fmt.test(TextFormatFlag::Underline)) {
+        seg_flags |= GnomeAppTracker::kPreeditFlagUnderline;
+      }
+      if (fmt.test(TextFormatFlag::HighLight)) {
+        seg_flags |= GnomeAppTracker::kPreeditFlagHighlight;
+      }
+      payload.segments.push_back({preedit_.stringAt(i), seg_flags});
+    }
+    payload.cursor_bytes = preedit_.cursor();
+    payload.has_candidate_window = false;
+    payload.is_live_alert = true;
+    payload.hint_text = "⚠ 確認 (Spaceで候補選択)";
+    payload.alert_diffs = live_alert_diffs_;
+    const Rect& cr = ic_->cursorRect();
+    payload.cursor_x = cr.left();
+    payload.cursor_y = cr.top();
+    payload.cursor_w = cr.width();
+    payload.cursor_h = cr.height();
+    payload.cursor_relative =
+        ic_->capabilityFlags().test(CapabilityFlag::RelativeRect);
+    payload.cursor_scale = ic_->scaleFactor();
+    payload.use_shell_cursor = (ic_->frontendName() == "ibus");
+    engine_->UpdatePreeditOverlay(payload);
+    overlay_visible_ = true;
+  } else if (overlay_visible_) {
+    engine_->ClearPreeditOverlay();
+    overlay_visible_ = false;
+  }
 }
 
 void MozcState::OpenUrl() {
@@ -542,6 +631,7 @@ void MozcState::DisplayUsage() {
   ic_->inputPanel().setAuxUp(Text(str));
   ic_->updatePreedit();
   ic_->updateUserInterface(UserInterfaceComponent::InputPanel);
+  SyncPreeditOverlay();
 }
 
 MozcClientInterface* MozcState::GetClient() const {

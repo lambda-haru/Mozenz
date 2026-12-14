@@ -248,6 +248,25 @@ mozc_cc_library(
 )
 
 mozc_cc_library(
+    name = "live_alert_window",
+    srcs = ["live_alert_window.cc"],
+    hdrs = ["live_alert_window.h"],
+    tags = MOZC_TAGS.WIN_ONLY,
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = [
+        ":win32_dpi_util",
+        ":win32_font_util",
+        "//base/win32:wide_char",
+        "//bazel/win32:d2d1",
+        "//bazel/win32:dwrite",
+        "//bazel/win32:gdi32",
+        "//bazel/win32:user32",
+        "//protocol:commands_cc_proto",
+        "@com_microsoft_wil//:wil",
+    ],
+)
+
+mozc_cc_library(
     name = "window_manager",
     srcs = ["window_manager.cc"],
     hdrs = ["window_manager.h"],
@@ -257,6 +276,7 @@ mozc_cc_library(
         ":candidate_window",
         ":indicator_window",
         ":infolist_window",
+        ":live_alert_window",
         ":win32_dpi_util",
         ":win32_renderer_util",
         "//base:coordinates",

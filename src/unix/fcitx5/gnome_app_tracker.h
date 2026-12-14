@@ -9,6 +9,7 @@
 #include <fcitx-utils/dbus/servicewatcher.h>
 
 #include <cstdint>
+#include <vector>
 #include <functional>
 #include <memory>
 #include <string>
@@ -27,8 +28,47 @@ class GnomeAppTracker {
   static constexpr const char* kInterface =
       "io.github.lambda_haru.Mozenz.AppTracker";
   static constexpr const char* kMethodGetFocusedAppInfo = "GetFocusedAppInfo";
+  static constexpr const char* kMethodSetPreeditOverlay = "SetPreeditOverlay";
+  static constexpr const char* kMethodClearPreeditOverlay =
+      "ClearPreeditOverlay";
   static constexpr const char* kSignalFocusedAppChanged = "FocusedAppChanged";
   static constexpr const char* kSignalWindowClosed = "WindowClosed";
+
+  static constexpr uint32_t kPreeditFlagUnderline = 1u << 0;
+  static constexpr uint32_t kPreeditFlagHighlight = 1u << 1;
+
+  struct PreeditOverlaySegment {
+    std::string text;
+    uint32_t flags = 0;
+
+    bool operator==(const PreeditOverlaySegment& other) const = default;
+  };
+
+  struct LiveAlertDiff {
+    std::string reading;
+    std::string zenzai_value;
+    std::string gru_value;
+
+    bool operator==(const LiveAlertDiff& other) const = default;
+  };
+
+  struct PreeditOverlayPayload {
+    std::vector<PreeditOverlaySegment> segments;
+    std::vector<LiveAlertDiff> alert_diffs;
+    int32_t cursor_bytes = -1;
+    bool has_candidate_window = false;
+    bool is_live_alert = false;
+    std::string hint_text;
+    int32_t cursor_x = 0;
+    int32_t cursor_y = 0;
+    int32_t cursor_w = 0;
+    int32_t cursor_h = 0;
+    bool cursor_relative = false;
+    double cursor_scale = 1.0;
+    bool use_shell_cursor = false;
+
+    bool operator==(const PreeditOverlayPayload& other) const = default;
+  };
 
   using ChangeCallback =
       std::function<void(const std::string& app_name,
@@ -46,6 +86,11 @@ class GnomeAppTracker {
   const std::string& focused_app() const { return focused_app_; }
   const std::string& focused_window_id() const { return focused_window_id_; }
   bool is_service_available() const { return !current_owner_.empty(); }
+
+  // Sends or updates the floating preedit highlight overlay in GNOME Shell
+  // asynchronously; no-ops safely when the extension is absent.
+  void SetPreeditOverlay(const PreeditOverlayPayload& payload);
+  void ClearPreeditOverlay();
 
  private:
   friend class GnomeAppTrackerTestPeer;
@@ -65,11 +110,14 @@ class GnomeAppTracker {
   std::unique_ptr<dbus::Slot> signal_match_slot_;
   std::unique_ptr<dbus::Slot> window_closed_match_slot_;
   std::unique_ptr<dbus::Slot> pending_get_slot_;
+  std::unique_ptr<dbus::Slot> pending_overlay_slot_;
   std::string current_owner_;
   std::string focused_app_;
   std::string focused_window_id_;
   uint64_t generation_ = 0;
   bool signal_seen_in_generation_ = false;
+  bool overlay_visible_ = false;
+  PreeditOverlayPayload last_overlay_payload_;
 };
 
 }  // namespace fcitx

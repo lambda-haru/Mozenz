@@ -1499,18 +1499,19 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
       "\n"
       "# 【ライブ変換時の前文節固定（計算量抑制）の有効化】 (初期値: true)\n"
       "# - 指定文字数以上になった際に前半分程度の文節を固定（変換停止）し、計算量を抑制します。\n"
+      "# - Zenzai 有効時（auto / zenzai）は文節固定時に Zenzai 検証を行い、不一致箇所をハイライト表示します。\n"
       "# - true: 有効（固定文節とアクティブ文節の境界に「／」を表示）, false: 無効（自動確定ON時は自動有効）\n"
       "enable_live_conversion_prefix_freezing = %s\n"
       "\n"
       "# 【ライブ変換時の自動確定（段階的確定）の有効化】 (初期値: false)\n"
       "# - 前文節が固定された後、次のライブ変換更新タイミング（次のキー入力）で自動確定します。\n"
-      "# - Zenzai 有効時（auto / zenzai）は直前に Zenzai 検証を行い、問題候補があれば確定を一時停止してハイライト表示します。\n"
+      "# - 直前の固定時検証で不一致・警告があった場合は確定を一時停止し、ハイライト表示します。\n"
       "# - true: 有効, false: 無効（Enterキーを押すまでPreedit内に保持）\n"
       "enable_live_conversion_auto_commit = %s\n"
       "\n"
-      "# 【ライブ変換 自動確定直前 Zenzai 検証時の優先方針】 (初期値: gru)\n"
+      "# 【ライブ変換 前文節固定・自動確定前 Zenzai 検証時の優先方針】 (初期値: gru)\n"
       "# - gru: 原文（GRU/Mozc変換）を保持し、Zenzai と食い違う文節をハイライトで注意喚起\n"
-      "# - zenzai: 不一致文節を Zenzai の提案で置換し、変更箇所をハイライト表示\n"
+      "# - zenzai: 不一致文節を Zenzai の提案で置換（必要に応じ再分割・最小マージ）し、変更箇所をハイライト表示\n"
       "live_conversion_auto_commit_priority = %s\n"
       "\n"
       "# 【Shift一時英数入力後の即座日本語復帰の有効化】 (初期値: true)\n"
@@ -1767,7 +1768,7 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
       "zenzai_max_rerank_candidates = %d\n"
       "zenzai_max_beam_candidates = %d\n"
       "\n"
-      "# 【Zenzai 未知語・条件付き生成フォールバック (Phase 2 / 案B)】\n"
+      "# 【Zenzai 未知語・条件付き生成フォールバック】\n"
       "enable_zenzai_generation_fallback = %s\n"
       "enable_zenzai_live_generation_fallback = %s\n"
       "zenzai_gen_trigger_log_prob_per_char = %.2f\n"
@@ -2073,7 +2074,7 @@ void GruConfigManager::EnsureConfigFileExists(const std::string& path) {
   }
   if (content.find("live_conversion_auto_commit_priority") == std::string::npos) {
     append_content +=
-        "\n# 【ライブ変換 自動確定直前 Zenzai 検証時の優先方針】 (初期値: gru)\n"
+        "\n# 【ライブ変換 前文節固定・自動確定前 Zenzai 検証時の優先方針】 (初期値: gru)\n"
         "live_conversion_auto_commit_priority = gru\n";
   }
   if (content.find("enable_shift_immediate_japanese_return") == std::string::npos) {
@@ -2305,7 +2306,7 @@ void GruConfigManager::EnsureConfigFileExists(const std::string& path) {
   }
   if (content.find("enable_zenzai_generation_fallback") == std::string::npos) {
     append_content +=
-        "\n# 【Zenzai 未知語・条件付き生成フォールバック (Phase 2 / 案B)】\n"
+        "\n# 【Zenzai 未知語・条件付き生成フォールバック】\n"
         "enable_zenzai_generation_fallback = true\n";
   }
   if (content.find("enable_zenzai_live_generation_fallback") ==

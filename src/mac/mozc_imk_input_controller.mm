@@ -811,8 +811,15 @@ bool CanSurroundingText(absl::string_view bundle_id) {
     return;
   }
 
-  // If there is no candidate, the candidate window is closed.
-  if (rendererCommand_.output().candidate_window().candidate_size() == 0) {
+  const auto &preedit = rendererCommand_.output().preedit();
+  const bool has_candidates =
+      rendererCommand_.output().candidate_window().candidate_size() > 0;
+  const bool is_live_alert = !has_candidates && preedit.is_live_alert();
+
+  // If there is neither a candidate window nor a live alert, close the
+  // renderer window.
+  if (!has_candidates && !is_live_alert) {
+    lastRendererWasLiveAlert_ = NO;
     rendererCommand_.set_visible(false);
     mozcRenderer_->ExecCommand(rendererCommand_);
     return;
@@ -826,16 +833,32 @@ bool CanSurroundingText(absl::string_view bundle_id) {
   //    cursor position correctly.  The candidate window moves
   //    frequently with those application, which irritates users.
   //  - Kotoeri does this too.
-  if (rendererCommand_.visible()) {
+  if (rendererCommand_.visible() && !is_live_alert &&
+      !lastRendererWasLiveAlert_) {
     // Call ExecCommand anyway to update other information like candidate words.
     mozcRenderer_->ExecCommand(rendererCommand_);
     return;
   }
 
+  lastRendererWasLiveAlert_ = is_live_alert ? YES : NO;
   rendererCommand_.set_visible(true);
 
   NSRect preeditRect = NSZeroRect;
-  const int32_t position = rendererCommand_.output().candidate_window().position();
+  int32_t position = 0;
+  if (has_candidates) {
+    position = rendererCommand_.output().candidate_window().position();
+  } else {
+    for (const auto &segment : preedit.segment()) {
+      if (segment.annotation() == mozc::commands::Preedit::Segment::HIGHLIGHT) {
+        break;
+      }
+      if (!segment.value().empty()) {
+        NSString *segStr =
+            [NSString stringWithUTF8String:segment.value().c_str()];
+        position += segStr ? static_cast<int32_t>(segStr.length) : 0;
+      }
+    }
+  }
   // Some applications throws error when we call attributesForCharacterIndex.
   DLOG(INFO) << "attributesForCharacterIndex: " << position;
   @try {

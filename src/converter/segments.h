@@ -467,6 +467,20 @@ class Segments final {
   }
   void clear_atomic_romaji_spans() { atomic_romaji_spans_.clear(); }
 
+  struct LiveAlertSpanDiff {
+    std::string reading;
+    std::string zenzai_value;
+    std::string gru_value;
+    bool operator==(const LiveAlertSpanDiff& other) const = default;
+  };
+  const std::vector<LiveAlertSpanDiff>& live_alert_diffs() const {
+    return live_alert_diffs_;
+  }
+  std::vector<LiveAlertSpanDiff>* mutable_live_alert_diffs() {
+    return &live_alert_diffs_;
+  }
+  void clear_live_alert_diffs() { live_alert_diffs_.clear(); }
+
  private:
   friend class SegmentsPoolAccessorTestPeer;
 
@@ -478,6 +492,7 @@ class Segments final {
   std::deque<Segment*> segments_;
   std::string preceding_text_;
   std::vector<std::pair<size_t, size_t>> atomic_romaji_spans_;
+  std::vector<LiveAlertSpanDiff> live_alert_diffs_;
   uint64_t revert_id_ = 0;
   uint32_t max_history_segments_size_ = 0;
   bool resized_ = false;

@@ -110,6 +110,40 @@ TEST_F(PersonalNgramTest, SaveLoadAndFingerprintMismatch) {
   std::filesystem::remove_all(dir);
 }
 
+TEST_F(PersonalNgramTest,
+       ReadingOnlyBiasIgnoresUnscopedCrossReadingBigramsAndTrigrams) {
+  PersonalNgramModel model;
+  const uint64_t rhash1 = PersonalNgramModel::ComputeReadingHash("スペース");
+  const uint64_t rhash2 = PersonalNgramModel::ComputeReadingHash("スベテ");
+
+  PersonalNgramModel::TrainConfig cfg;
+  cfg.learning_rate = 1.0f;
+  model.TrainOnTokens({1, 2}, {30, 40}, rhash1, cfg);
+
+  // When reading_only=true, another reading gets zero bias even when context
+  // tokens {1, 2} or {2, 30} match.
+  std::vector<float> other_reading_logits0(100, 0.0f);
+  model.ApplyLogitBias(1, 2, rhash2, other_reading_logits0.data(), 100, 2.0f,
+                       /*reading_only=*/true);
+  EXPECT_FLOAT_EQ(other_reading_logits0[30], 0.0f);
+
+  std::vector<float> other_reading_logits1(100, 0.0f);
+  model.ApplyLogitBias(2, 30, rhash2, other_reading_logits1.data(), 100, 2.0f,
+                       /*reading_only=*/true);
+  EXPECT_FLOAT_EQ(other_reading_logits1[40], 0.0f);
+
+  // Matching reading still receives reading-scoped bias.
+  std::vector<float> same_reading_logits0(100, 0.0f);
+  model.ApplyLogitBias(1, 2, rhash1, same_reading_logits0.data(), 100, 2.0f,
+                       /*reading_only=*/true);
+  EXPECT_GT(same_reading_logits0[30], 0.0f);
+
+  std::vector<float> same_reading_logits1(100, 0.0f);
+  model.ApplyLogitBias(2, 30, rhash1, same_reading_logits1.data(), 100, 2.0f,
+                       /*reading_only=*/true);
+  EXPECT_GT(same_reading_logits1[40], 0.0f);
+}
+
 }  // namespace
 }  // namespace zenzai
 }  // namespace mozc

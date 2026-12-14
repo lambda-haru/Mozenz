@@ -1,17 +1,28 @@
 // Copyright 2026 Haruhiro Obora
 // SPDX-License-Identifier: BSD-3-Clause
 
+import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
+import Mtk from 'gi://Mtk';
+import Pango from 'gi://Pango';
 import Shell from 'gi://Shell';
+import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {
   createEmptyAppInfo,
   isSameAppInfo,
   resolveFocusedWindowInfo,
 } from './app_resolver.js';
+import {
+  buildAlertDiffPangoMarkup,
+  buildPreeditPangoMarkup,
+  computeOverlayPosition,
+  normalizeOverlayPayload,
+} from './preedit_overlay_helper.js';
 
 const DBUS_NAME = 'io.github.lambda_haru.Mozenz.AppTracker';
 const DBUS_PATH = '/io/github/lambda_haru/Mozenz/AppTracker';
@@ -26,6 +37,11 @@ const DBUS_INTERFACE_XML = `
     <method name="GetFocusedAppInfo">
       <arg name="info" type="a{sv}" direction="out"/>
     </method>
+    <method name="SetPreeditOverlay">
+      <arg name="segments" type="a(su)" direction="in"/>
+      <arg name="meta" type="a{sv}" direction="in"/>
+    </method>
+    <method name="ClearPreeditOverlay"/>
     <signal name="FocusedAppChanged">
       <arg name="appName" type="s"/>
       <arg name="info" type="a{sv}"/>
@@ -98,6 +114,7 @@ export default class MozenzAppTrackerExtension extends Extension {
       readExeTarget: (pid) => this._readExeTarget(pid),
       readComm: (pid) => this._readComm(pid),
     };
+    this._createPreeditOverlay();
 
     this._dbusImpl = Gio.DBusExportedObject.wrapJSObject(
       DBUS_INTERFACE_XML,
@@ -149,6 +166,7 @@ export default class MozenzAppTrackerExtension extends Extension {
   }
 
   disable() {
+    this._destroyPreeditOverlay();
     this._disconnectWindowSignals();
 
     if (this._windowCreatedSignalId) {
@@ -216,6 +234,262 @@ export default class MozenzAppTrackerExtension extends Extension {
   GetFocusedAppInfo() {
     this._refreshFocusedApp(false);
     return buildVariantDict(this._currentInfo ?? createEmptyAppInfo());
+  }
+
+  /**
+   * D-Bus method: updates and shows the floating preedit highlight overlay near
+   * the current text cursor when one or more segments are highlighted.
+   *
+   * @param {Array<[string, number]>} segments
+   * @param {Record<string, *>} meta
+   */
+  SetPreeditOverlay(segments, meta) {
+    try {
+      const payload = normalizeOverlayPayload(segments, meta);
+      if (!payload.visible) {
+        this.ClearPreeditOverlay();
+        return;
+      }
+      this._renderPreeditOverlay(payload);
+    } catch (e) {
+      console.error(`[Mozenz] SetPreeditOverlay failed: ${e}`);
+    }
+  }
+
+  /**
+   * D-Bus method: hides the floating preedit highlight overlay.
+   */
+  ClearPreeditOverlay() {
+    if (this._overlayBox) {
+      this._overlayBox.visible = false;
+    }
+  }
+
+  _createPreeditOverlay() {
+    this._destroyPreeditOverlay();
+    const boxProps = {
+      reactive: false,
+      can_focus: false,
+      visible: false,
+      style:
+        'background-color: rgba(24, 24, 27, 0.94); ' +
+        'border: 1px solid rgba(255, 255, 255, 0.24); ' +
+        'border-radius: 8px; padding: 6px 10px; max-width: 560px;',
+    };
+    if (Clutter.Orientation?.VERTICAL !== undefined) {
+      boxProps.orientation = Clutter.Orientation.VERTICAL;
+    } else {
+      boxProps.vertical = true;
+    }
+
+    this._overlayBox = new St.BoxLayout(boxProps);
+    this._overlayHintLabel = new St.Label({
+      visible: false,
+      style:
+        'color: #FCD34D; font-size: 9.5pt; font-weight: bold; margin-bottom: 3px;',
+    });
+    this._overlayCompareLabel = new St.Label({
+      visible: false,
+      style: 'color: #E5E7EB; font-size: 10.5pt; margin-bottom: 4px;',
+    });
+    this._overlayCompareLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+    this._overlayCompareLabel.clutter_text.line_wrap = true;
+    this._overlayCompareLabel.clutter_text.line_wrap_mode =
+      Pango.WrapMode.WORD_CHAR;
+    this._overlayPreeditLabel = new St.Label({
+      style: 'color: #F9FAFB; font-size: 12pt;',
+    });
+    this._overlayPreeditLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+    this._overlayPreeditLabel.clutter_text.line_wrap = true;
+    this._overlayPreeditLabel.clutter_text.line_wrap_mode =
+      Pango.WrapMode.WORD_CHAR;
+
+    this._overlayBox.add_child(this._overlayHintLabel);
+    this._overlayBox.add_child(this._overlayCompareLabel);
+    this._overlayBox.add_child(this._overlayPreeditLabel);
+    Main.layoutManager.addTopChrome(this._overlayBox);
+  }
+
+  _destroyPreeditOverlay() {
+    if (!this._overlayBox) {
+      return;
+    }
+    this._overlayBox.visible = false;
+    try {
+      Main.layoutManager.removeChrome(this._overlayBox);
+    } catch (_e) {
+      // Chrome may already have been detached on teardown.
+    }
+    this._overlayBox.destroy();
+    this._overlayBox = null;
+    this._overlayHintLabel = null;
+    this._overlayCompareLabel = null;
+    this._overlayPreeditLabel = null;
+  }
+
+  _resolveCursorStageRect(payload) {
+    const focusWindow = global.display.focus_window ?? null;
+
+    if (payload.useShellCursor && Main.inputMethod?._cursorRect) {
+      const shellCursor = Main.inputMethod._cursorRect;
+      if (
+        shellCursor.x !== 0 ||
+        shellCursor.y !== 0 ||
+        shellCursor.width > 0 ||
+        shellCursor.height > 0
+      ) {
+        let rect = new Mtk.Rectangle({
+          x: Math.round(shellCursor.x),
+          y: Math.round(shellCursor.y),
+          width: Math.round(shellCursor.width),
+          height: Math.round(shellCursor.height),
+        });
+        if (
+          !global.stage.key_focus &&
+          focusWindow &&
+          typeof focusWindow.protocol_to_stage_rect === 'function'
+        ) {
+          rect = focusWindow.protocol_to_stage_rect(rect);
+        }
+        return {x: rect.x, y: rect.y, width: rect.width, height: rect.height};
+      }
+    }
+
+    if (
+      payload.cursorX !== 0 ||
+      payload.cursorY !== 0 ||
+      payload.cursorW > 0 ||
+      payload.cursorH > 0
+    ) {
+      if (payload.cursorRelative && focusWindow) {
+        const shellScale =
+          St.ThemeContext.get_for_stage(global.stage).scale_factor || 1.0;
+        const factor = shellScale / (payload.cursorScale || 1.0);
+        let rect = new Mtk.Rectangle({
+          x: Math.round(payload.cursorX * factor),
+          y: Math.round(payload.cursorY * factor),
+          width: Math.round(payload.cursorW * factor),
+          height: Math.round(payload.cursorH * factor),
+        });
+        if (typeof focusWindow.protocol_to_stage_rect === 'function') {
+          rect = focusWindow.protocol_to_stage_rect(rect);
+        }
+        const actor = focusWindow.get_compositor_private?.();
+        if (actor) {
+          rect.x += actor.x;
+          rect.y += actor.y;
+        }
+        return {x: rect.x, y: rect.y, width: rect.width, height: rect.height};
+      }
+
+      let rect = new Mtk.Rectangle({
+        x: Math.round(payload.cursorX),
+        y: Math.round(payload.cursorY),
+        width: Math.round(payload.cursorW),
+        height: Math.round(payload.cursorH),
+      });
+      if (
+        focusWindow &&
+        typeof focusWindow.protocol_to_stage_rect === 'function'
+      ) {
+        rect = focusWindow.protocol_to_stage_rect(rect);
+      }
+      return {x: rect.x, y: rect.y, width: rect.width, height: rect.height};
+    }
+
+    if (focusWindow && typeof focusWindow.get_frame_rect === 'function') {
+      const frame = focusWindow.get_frame_rect();
+      return {
+        x: frame.x + Math.round(frame.width * 0.2),
+        y: frame.y + Math.round(frame.height * 0.15),
+        width: 1,
+        height: 20,
+      };
+    }
+
+    return null;
+  }
+
+  _renderPreeditOverlay(payload) {
+    if (!this._overlayBox || !this._overlayPreeditLabel) {
+      return;
+    }
+
+    this._overlayBox.style =
+      (payload.isLiveAlert
+        ? 'background-color: rgba(24, 24, 27, 0.95); ' +
+          'border: 2px solid rgba(245, 158, 11, 0.95); '
+        : 'background-color: rgba(24, 24, 27, 0.92); ' +
+          'border: 1px solid rgba(96, 165, 250, 0.78); ') +
+      'border-radius: 8px; padding: 6px 10px; max-width: 560px;';
+
+    if (this._overlayHintLabel) {
+      if (payload.isLiveAlert && payload.hintText) {
+        this._overlayHintLabel.set_text(payload.hintText);
+        this._overlayHintLabel.visible = true;
+      } else {
+        this._overlayHintLabel.visible = false;
+      }
+    }
+
+    if (this._overlayCompareLabel) {
+      const diffMarkup = payload.isLiveAlert
+        ? buildAlertDiffPangoMarkup(payload.alertDiffs)
+        : '';
+      if (diffMarkup) {
+        this._overlayCompareLabel.clutter_text.set_markup(diffMarkup);
+        this._overlayCompareLabel.visible = true;
+      } else {
+        this._overlayCompareLabel.visible = false;
+      }
+    }
+
+    const markup = buildPreeditPangoMarkup(payload.segments, {
+      isLiveAlert: payload.isLiveAlert,
+    });
+    this._overlayPreeditLabel.clutter_text.set_markup(markup);
+
+    this._overlayBox.visible = true;
+    const [, natWidth] = this._overlayBox.get_preferred_width(-1);
+    const [, natHeight] = this._overlayBox.get_preferred_height(natWidth);
+
+    const cursorRect = this._resolveCursorStageRect(payload);
+    let monitorRect = Main.layoutManager.primaryMonitor ?? {
+      x: 0,
+      y: 0,
+      width: 1920,
+      height: 1080,
+    };
+    if (cursorRect) {
+      const mtkCursor = new Mtk.Rectangle({
+        x: Math.round(cursorRect.x),
+        y: Math.round(cursorRect.y),
+        width: Math.max(1, Math.round(cursorRect.width)),
+        height: Math.max(1, Math.round(cursorRect.height)),
+      });
+      const monIdx = global.display.get_monitor_index_for_rect(mtkCursor);
+      if (monIdx >= 0 && monIdx < Main.layoutManager.monitors.length) {
+        monitorRect = Main.layoutManager.monitors[monIdx];
+      }
+    }
+
+    const pos = computeOverlayPosition(
+      cursorRect,
+      {width: natWidth, height: natHeight},
+      monitorRect,
+      {preferAbove: payload.hasCandidateWindow}
+    );
+    this._overlayBox.set_position(pos.x, pos.y);
+
+    const parent = this._overlayBox.get_parent();
+    if (parent) {
+      const {keyboardBox} = Main.layoutManager;
+      if (keyboardBox && keyboardBox.get_parent() === parent) {
+        parent.set_child_above_sibling(this._overlayBox, keyboardBox);
+      } else {
+        parent.set_child_above_sibling(this._overlayBox, null);
+      }
+    }
   }
 
   _readExeTarget(pid) {
@@ -336,6 +610,7 @@ export default class MozenzAppTrackerExtension extends Extension {
   }
 
   _onFocusChanged() {
+    this.ClearPreeditOverlay();
     const focusWindow = global.display.focus_window ?? null;
     this._rebindWindowSignals(focusWindow);
     this._refreshFocusedApp(true);

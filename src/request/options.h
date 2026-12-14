@@ -146,6 +146,11 @@ struct ConversionOptions {
   // This conversion request is called by predictor for realtime conversion.
   bool used_in_predictor_realtime_conversion = false;
 
+  // Skips ZenzaiRewriter during full conversion (e.g. when converting
+  // newly frozen live-conversion segments right before ReviewLiveAutoCommit
+  // runs Zenzai once).
+  bool skip_zenzai_rewriter = false;
+
   // Preedit character offset corresponding to the start of `key()` inside
   // `composer`, when `key()` omits a frozen live-conversion prefix.
   size_t base_preedit_offset = 0;

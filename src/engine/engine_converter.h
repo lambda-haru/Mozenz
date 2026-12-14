@@ -478,16 +478,30 @@ class EngineConverter : public EngineConverterInterface {
   // session.
   bool use_cascading_window_;
 
+  // Runs Zenzai verification on newly frozen live-conversion segments
+  // starting at live_conversion_reviewed_count_, updating
+  // live_conversion_frozen_segments_ and live_conversion_frozen_flagged_.
+  // Returns true if any segment was flagged as discrepant.
+  bool ReviewNewlyFrozenLiveSegments(const composer::Composer& composer,
+                                     const commands::Context& context);
+  void TrimSessionPrecedingText();
+  void AppendToSessionPrecedingText(absl::string_view text);
+  const commands::Context& ResolveContextWithPrecedingText(
+      const commands::Context& context, commands::Context* storage) const;
+
   // Live conversion state.
   bool live_conversion_active_ = false;
   std::string live_conversion_key_;
   std::string live_conversion_tail_;
   std::vector<Segment> live_conversion_frozen_segments_;
   std::vector<bool> live_conversion_frozen_flagged_;
+  std::vector<converter::Segments::LiveAlertSpanDiff>
+      live_conversion_frozen_alert_diffs_;
   size_t live_conversion_reviewed_count_ = 0;
   std::string live_conversion_frozen_key_;
   std::vector<size_t> live_conversion_frozen_split_offsets_;
   bool auto_commit_pending_ = false;
+  std::string live_session_preceding_text_;
 
   // Conversion accuracy tracking state.
   bool live_conversion_presented_ = false;

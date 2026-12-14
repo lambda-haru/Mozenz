@@ -64,6 +64,7 @@ WindowManager::WindowManager()
       cascading_window_(std::make_unique<CandidateWindow>()),
       indicator_window_(std::make_unique<IndicatorWindow>()),
       infolist_window_(std::make_unique<InfolistWindow>()),
+      live_alert_window_(std::make_unique<LiveAlertWindow>()),
       layout_manager_(std::make_unique<LayoutManager>()),
       send_command_interface_(nullptr),
       last_position_(kInvalidMousePosition),
@@ -76,6 +77,7 @@ void WindowManager::Initialize() {
   DCHECK(!main_window_->IsWindow());
   DCHECK(!cascading_window_->IsWindow());
   DCHECK(!infolist_window_->IsWindow());
+  DCHECK(!live_alert_window_->IsWindow());
 
   main_window_->Create(nullptr);
   main_window_->ShowWindow(SW_HIDE);
@@ -84,18 +86,22 @@ void WindowManager::Initialize() {
   indicator_window_->Initialize();
   infolist_window_->Create(nullptr);
   infolist_window_->ShowWindow(SW_HIDE);
+  live_alert_window_->Create(nullptr);
+  live_alert_window_->ShowWindow(SW_HIDE);
 }
 
 void WindowManager::AsyncHideAllWindows() {
   cascading_window_->ShowWindowAsync(SW_HIDE);
   main_window_->ShowWindowAsync(SW_HIDE);
   infolist_window_->ShowWindowAsync(SW_HIDE);
+  live_alert_window_->ShowWindowAsync(SW_HIDE);
 }
 
 void WindowManager::AsyncQuitAllWindows() {
   cascading_window_->PostMessage(WM_CLOSE, 0, 0);
   main_window_->PostMessage(WM_CLOSE, 0, 0);
   infolist_window_->PostMessage(WM_CLOSE, 0, 0);
+  live_alert_window_->PostMessage(WM_CLOSE, 0, 0);
 }
 
 void WindowManager::DestroyAllWindows() {
@@ -109,6 +115,9 @@ void WindowManager::DestroyAllWindows() {
   if (infolist_window_->IsWindow()) {
     infolist_window_->DestroyWindow();
   }
+  if (live_alert_window_->IsWindow()) {
+    live_alert_window_->DestroyWindow();
+  }
 }
 
 void WindowManager::HideAllWindows() {
@@ -116,6 +125,7 @@ void WindowManager::HideAllWindows() {
   cascading_window_->ShowWindow(SW_HIDE);
   indicator_window_->Hide();
   infolist_window_->DelayHide(0);
+  live_alert_window_->ShowWindow(SW_HIDE);
 }
 
 // TODO(yukawa): Refactor this method by making a new method in LayoutManager
@@ -130,6 +140,7 @@ void WindowManager::UpdateLayout(const commands::RendererCommand& command) {
     main_window_->ShowWindow(SW_HIDE);
     indicator_window_->Hide();
     infolist_window_->DelayHide(0);
+    live_alert_window_->ShowWindow(SW_HIDE);
     return;
   }
 
@@ -175,7 +186,9 @@ void WindowManager::UpdateLayout(const commands::RendererCommand& command) {
 
   // Currently the indicator will be displayed if and only if no other window
   // (suggestion, prediction, nor conversion) is not displayed.
-  if (is_suggest || is_convert_or_predict) {
+  const bool is_live_alert =
+      output.has_preedit() && output.preedit().is_live_alert();
+  if (is_suggest || is_convert_or_predict || is_live_alert) {
     indicator_window_->Hide();
   } else if (app_info.has_indicator_info()) {
     indicator_window_->OnUpdate(command, layout_manager_.get());
@@ -186,8 +199,26 @@ void WindowManager::UpdateLayout(const commands::RendererCommand& command) {
     cascading_window_->ShowWindow(SW_HIDE);
     main_window_->ShowWindow(SW_HIDE);
     infolist_window_->DelayHide(0);
+    if (is_live_alert) {
+      CandidateWindowLayout candidate_layout;
+      if (layout_manager_->LayoutCandidateWindow(app_info, &candidate_layout)) {
+        RECT working_area = {};
+        GetWorkingAreaFromPoint(candidate_layout.position(), &working_area);
+        const bool is_vertical =
+            (LayoutManager::GetWritingDirection(app_info) ==
+             LayoutManager::VERTICAL_WRITING);
+        live_alert_window_->UpdateLayout(
+            output.preedit(), candidate_layout.position(),
+            candidate_layout.exclude_region(), working_area, is_vertical);
+      } else {
+        live_alert_window_->ShowWindow(SW_HIDE);
+      }
+    } else {
+      live_alert_window_->ShowWindow(SW_HIDE);
+    }
     return;
   }
+  live_alert_window_->ShowWindow(SW_HIDE);
 
   if (is_suggest && !show_suggest) {
     // The candidate list is for suggestion but the visibility bit is off.
@@ -399,7 +430,7 @@ void WindowManager::UpdateLayout(const commands::RendererCommand& command) {
 
 bool WindowManager::IsAvailable() const {
   return main_window_->IsWindow() && cascading_window_->IsWindow() &&
-         infolist_window_->IsWindow();
+         infolist_window_->IsWindow() && live_alert_window_->IsWindow();
 }
 
 void WindowManager::SetSendCommandInterface(

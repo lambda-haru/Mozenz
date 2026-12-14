@@ -42,6 +42,7 @@ namespace renderer {
 namespace mac {
 class CandidateWindow;
 class InfolistWindow;
+class LiveAlertWindow;
 
 // CandidateController implements the renderer interface for Mac.  For
 // the detailed information of renderer interface, see
@@ -70,6 +71,7 @@ class CandidateController : public RendererInterface {
   CandidateWindow *candidate_window_;
   CandidateWindow *cascading_window_;
   InfolistWindow *infolist_window_;
+  LiveAlertWindow *live_alert_window_;
   mozc::commands::RendererCommand command_;
 };
 

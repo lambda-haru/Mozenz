@@ -68,6 +68,7 @@
 #include "request/conversion_request.h"
 #include "rewriter/english_fallback_rewriter.h"
 #include "transliteration/transliteration.h"
+#include "zenzai/segment_aligner.h"
 
 ABSL_FLAG(bool, enable_live_conversion, false,
           "Enable live conversion during composition.");
@@ -207,30 +208,43 @@ bool EngineConverter::ConvertInternal(
   live_conversion_presented_ = false;
   conversion_segment_resized_ = false;
 
-  std::optional<size_t> flagged_key_char_offset;
-  std::string flagged_seg_key;
-  std::vector<std::string> flagged_alt_values;
+  struct FlaggedSpanInfo {
+    size_t char_offset = 0;
+    size_t char_len = 0;
+    std::string key;
+    std::string top_value;
+    std::vector<std::string> alt_values;
+  };
+  std::vector<FlaggedSpanInfo> flagged_spans;
+  std::vector<Segment> saved_frozen_segments;
   if (allow_cross_boundary_fallback) {
     size_t cum_key_chars = 0;
     for (size_t i = 0; i < live_conversion_frozen_segments_.size(); ++i) {
+      const Segment& fseg = live_conversion_frozen_segments_[i];
+      const size_t fchars = Util::CharsLen(fseg.key());
       if (i < live_conversion_frozen_flagged_.size() &&
           live_conversion_frozen_flagged_[i]) {
-        flagged_key_char_offset = cum_key_chars;
-        flagged_seg_key = std::string(live_conversion_frozen_segments_[i].key());
-        const size_t limit = std::min<size_t>(
-            live_conversion_frozen_segments_[i].candidates_size(), 2);
+        FlaggedSpanInfo info;
+        info.char_offset = cum_key_chars;
+        info.char_len = fchars;
+        info.key = std::string(fseg.key());
+        const size_t limit = std::min<size_t>(fseg.candidates_size(), 2);
         for (size_t ci = 0; ci < limit; ++ci) {
-          const std::string& val =
-              live_conversion_frozen_segments_[i].candidate(ci).value;
+          const std::string& val = fseg.candidate(ci).value;
           if (!val.empty()) {
-            flagged_alt_values.push_back(val);
+            if (ci == 0) {
+              info.top_value = val;
+            }
+            info.alt_values.push_back(val);
           }
         }
-        break;
+        if (!info.alt_values.empty()) {
+          flagged_spans.push_back(std::move(info));
+        }
       }
-      cum_key_chars +=
-          Util::CharsLen(live_conversion_frozen_segments_[i].key());
+      cum_key_chars += fchars;
     }
+    saved_frozen_segments = live_conversion_frozen_segments_;
   }
 
   std::vector<size_t> saved_frozen_split_offsets =
@@ -241,6 +255,7 @@ bool EngineConverter::ConvertInternal(
   live_conversion_tail_.clear();
   live_conversion_frozen_segments_.clear();
   live_conversion_frozen_flagged_.clear();
+  live_conversion_frozen_alert_diffs_.clear();
   live_conversion_reviewed_count_ = 0;
   live_conversion_frozen_key_.clear();
   live_conversion_frozen_split_offsets_.clear();
@@ -253,6 +268,9 @@ bool EngineConverter::ConvertInternal(
 
   DCHECK(request_);
   DCHECK(config_);
+  commands::Context effective_context_storage;
+  const commands::Context& effective_context =
+      ResolveContextWithPrecedingText(context, &effective_context_storage);
   ConversionRequest::Options options;
   options.enable_user_history_for_conversion = preferences.use_history;
   SetRequestType(ConversionRequest::CONVERSION, options);
@@ -261,7 +279,7 @@ bool EngineConverter::ConvertInternal(
       ConversionRequestBuilder()
           .SetComposer(*effective_composer)
           .SetRequestView(*request_)
-          .SetContextView(context)
+          .SetContextView(effective_context)
           .SetConfigView(*config_)
           .SetOptions(std::move(options))
           .Build();
@@ -274,8 +292,8 @@ bool EngineConverter::ConvertInternal(
 
   if (allow_cross_boundary_fallback) {
     TryCrossBoundaryEnglishFallback(
-        *effective_composer, context, conversion_request, base_options,
-        /*is_live=*/false, /*excluded_hiragana_chars=*/0,
+        *effective_composer, effective_context, conversion_request,
+        base_options, /*is_live=*/false, /*excluded_hiragana_chars=*/0,
         /*out_pred_key=*/nullptr, /*out_tail=*/nullptr,
         &pending_separated_raw_offsets_);
   }
@@ -285,39 +303,178 @@ bool EngineConverter::ConvertInternal(
   }
 
   size_t initial_segment_index = 0;
-  if (flagged_key_char_offset.has_value() &&
-      segments_.conversion_segments_size() > 0) {
-    size_t offset = 0;
-    for (size_t i = 0; i < segments_.conversion_segments_size(); ++i) {
-      const size_t seg_chars = segments_.conversion_segment(i).key_len();
-      if (*flagged_key_char_offset < offset + seg_chars) {
-        initial_segment_index = i;
-        break;
+  bool initial_index_set = false;
+  if (!flagged_spans.empty() && segments_.conversion_segments_size() > 0) {
+    auto inject_alt_into_seg = [](Segment* target_seg, absl::string_view alt,
+                                  int insert_pos) {
+      if (target_seg == nullptr || alt.empty() ||
+          target_seg->candidates_size() == 0) {
+        return;
       }
-      offset += seg_chars;
-    }
-    Segment* target_seg =
-        segments_.mutable_conversion_segment(initial_segment_index);
-    if (target_seg->key() == flagged_seg_key &&
-        target_seg->candidates_size() > 0) {
-      for (const std::string& alt : flagged_alt_values) {
-        bool exists = false;
-        for (size_t ci = 0; ci < target_seg->candidates_size(); ++ci) {
-          if (target_seg->candidate(ci).value == alt) {
-            exists = true;
-            break;
+      for (size_t ci = 0; ci < target_seg->candidates_size(); ++ci) {
+        if (target_seg->candidate(ci).value == alt) {
+          return;
+        }
+      }
+      const int idx = std::clamp<int>(
+          insert_pos, 0, static_cast<int>(target_seg->candidates_size()));
+      Segment::Candidate* ins = target_seg->insert_candidate(idx);
+      if (ins != nullptr) {
+        const Segment::Candidate& proto =
+            (idx == 0) ? target_seg->candidate(1) : target_seg->candidate(0);
+        *ins = proto;
+        ins->value = std::string(alt);
+        ins->content_value = std::string(alt);
+        ins->description.clear();
+      }
+    };
+
+    const size_t hist_size = segments_.history_segments_size();
+    for (const FlaggedSpanInfo& fspan : flagged_spans) {
+      const size_t fspan_start = fspan.char_offset;
+      const size_t fspan_end = fspan.char_offset + fspan.char_len;
+      const size_t conv_count = segments_.conversion_segments_size();
+
+      size_t match_begin = conv_count;
+      size_t match_end = 0;
+      size_t span_conv_start = 0;
+      size_t span_conv_end = 0;
+      size_t offset = 0;
+      for (size_t i = 0; i < conv_count; ++i) {
+        const size_t seg_chars =
+            Util::CharsLen(segments_.conversion_segment(i).key());
+        const size_t s_end = offset + seg_chars;
+        if (s_end > fspan_start && offset < fspan_end) {
+          if (match_begin == conv_count) {
+            match_begin = i;
+            span_conv_start = offset;
+          }
+          match_end = i + 1;
+          span_conv_end = s_end;
+        }
+        offset = s_end;
+      }
+      if (match_begin >= match_end || match_end > conv_count) {
+        continue;
+      }
+      if (!initial_index_set) {
+        initial_segment_index = match_begin;
+        initial_index_set = true;
+      }
+
+      const size_t match_count = match_end - match_begin;
+      if (match_count == 1 && span_conv_start == fspan_start &&
+          span_conv_end == fspan_end) {
+        Segment* target_seg =
+            segments_.mutable_conversion_segment(match_begin);
+        if (target_seg->key() == fspan.key &&
+            target_seg->candidates_size() > 0) {
+          for (const std::string& alt : fspan.alt_values) {
+            inject_alt_into_seg(target_seg, alt, 1);
           }
         }
-        if (!exists) {
-          const int insert_idx =
-              std::min<int>(1, static_cast<int>(target_seg->candidates_size()));
-          Segment::Candidate* ins = target_seg->insert_candidate(insert_idx);
-          if (ins != nullptr) {
-            *ins = target_seg->candidate(0);
-            ins->value = alt;
-            ins->content_value = alt;
-            ins->description.clear();
+        continue;
+      }
+
+      if (match_count == 1 && span_conv_start <= fspan_start &&
+          span_conv_end >= fspan_end && !saved_frozen_segments.empty()) {
+        // StartConversion merged multiple frozen segments into one segment:
+        // reconstruct combined top/alt strings over [span_conv_start, span_conv_end).
+        Segment* target_seg =
+            segments_.mutable_conversion_segment(match_begin);
+        size_t f_off = 0;
+        std::string combined_key;
+        std::string combined_top;
+        std::string combined_alt;
+        for (size_t fi = 0; fi < saved_frozen_segments.size(); ++fi) {
+          const Segment& fseg = saved_frozen_segments[fi];
+          const size_t fchars = Util::CharsLen(fseg.key());
+          const size_t f_end = f_off + fchars;
+          if (f_off >= span_conv_start && f_end <= span_conv_end) {
+            combined_key.append(fseg.key());
+            const std::string t0 = fseg.candidates_size() > 0
+                                       ? std::string(fseg.candidate(0).value)
+                                       : std::string(fseg.key());
+            combined_top.append(t0);
+            const std::string t1 =
+                (fseg.candidates_size() > 1 && !fseg.candidate(1).value.empty())
+                    ? std::string(fseg.candidate(1).value)
+                    : t0;
+            combined_alt.append(t1);
           }
+          f_off = f_end;
+        }
+        if (combined_key == target_seg->key()) {
+          inject_alt_into_seg(target_seg, combined_top, 1);
+          inject_alt_into_seg(target_seg, combined_alt, 1);
+        }
+        continue;
+      }
+
+      if (match_count >= 2 && span_conv_start == fspan_start &&
+          span_conv_end == fspan_end) {
+        std::string concat_top;
+        for (size_t i = match_begin; i < match_end; ++i) {
+          const Segment& s = segments_.conversion_segment(i);
+          if (s.candidates_size() > 0) {
+            concat_top.append(s.candidate(0).value);
+          } else {
+            concat_top.append(s.key());
+          }
+        }
+        bool top_represented = (concat_top == fspan.top_value);
+        for (const std::string& alt : fspan.alt_values) {
+          auto aligned = zenzai::AlignToExistingSegments(
+              segments_, hist_size + match_begin, hist_size + match_end, alt);
+          if (aligned.has_value() && aligned->size() == match_count) {
+            if (alt == fspan.top_value) {
+              top_represented = true;
+            }
+            for (size_t o = 0; o < match_count; ++o) {
+              inject_alt_into_seg(
+                  segments_.mutable_conversion_segment(match_begin + o),
+                  (*aligned)[o], 1);
+            }
+          }
+        }
+        // If StartConversion forced sub-segments that lose a Zenzai-merged
+        // top candidate (e.g. OOV merge), merge [match_begin, match_end) so
+        // both Zenzai and Mozc candidates remain cleanly selectable.
+        if (!fspan.top_value.empty() && !top_represented) {
+          Segment* merged = segments_.mutable_conversion_segment(match_begin);
+          uint16_t first_lid = 0;
+          uint16_t last_rid = 0;
+          int32_t total_cost = 0;
+          for (size_t i = match_begin; i < match_end; ++i) {
+            const Segment& s = segments_.conversion_segment(i);
+            if (s.candidates_size() > 0) {
+              if (i == match_begin) {
+                first_lid = s.candidate(0).lid;
+              }
+              last_rid = s.candidate(0).rid;
+              total_cost += s.candidate(0).cost;
+            }
+          }
+          merged->set_key(fspan.key);
+          merged->clear_candidates();
+          Segment::Candidate* c0 = merged->add_candidate();
+          c0->key = fspan.key;
+          c0->content_key = fspan.key;
+          c0->value = fspan.top_value;
+          c0->content_value = fspan.top_value;
+          c0->cost = total_cost;
+          c0->wcost = total_cost;
+          c0->lid = first_lid;
+          c0->rid = last_rid;
+          c0->attributes = converter::Attribute::CONTEXT_SENSITIVE;
+          for (const std::string& alt : fspan.alt_values) {
+            inject_alt_into_seg(merged, alt, 1);
+          }
+          if (!concat_top.empty()) {
+            inject_alt_into_seg(merged, concat_top, 1);
+          }
+          segments_.erase_segments(hist_size + match_begin + 1,
+                                   match_count - 1);
         }
       }
     }
@@ -605,11 +762,15 @@ bool EngineConverter::SwitchKanaType(const composer::Composer& composer) {
       }
       DCHECK(request_);
       DCHECK(config_);
+      commands::Context effective_context_storage;
+      const commands::Context& effective_context =
+          ResolveContextWithPrecedingText(last_context_,
+                                          &effective_context_storage);
       const ConversionRequest conversion_request =
           ConversionRequestBuilder()
               .SetComposer(composer)
               .SetRequestView(*request_)
-              .SetContextView(last_context_)
+              .SetContextView(effective_context)
               .SetConfigView(*config_)
               .SetRequestType(ConversionRequest::CONVERSION)
               .Build();
@@ -656,6 +817,8 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
       std::move(live_conversion_frozen_segments_);
   std::vector<bool> saved_frozen_flagged =
       std::move(live_conversion_frozen_flagged_);
+  std::vector<converter::Segments::LiveAlertSpanDiff> saved_alert_diffs =
+      std::move(live_conversion_frozen_alert_diffs_);
   size_t saved_reviewed_count = live_conversion_reviewed_count_;
   std::string saved_frozen_key = std::move(live_conversion_frozen_key_);
   std::vector<size_t> saved_frozen_split_offsets =
@@ -677,6 +840,7 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
       config::GruConfigManager::IsLiveConversionEnabled(true)) {
     live_conversion_frozen_segments_ = std::move(saved_frozen_segments);
     live_conversion_frozen_flagged_ = std::move(saved_frozen_flagged);
+    live_conversion_frozen_alert_diffs_ = std::move(saved_alert_diffs);
     live_conversion_reviewed_count_ = saved_reviewed_count;
     live_conversion_frozen_key_ = std::move(saved_frozen_key);
     live_conversion_frozen_split_offsets_ =
@@ -704,6 +868,7 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
       if (!check_pred.starts_with(live_conversion_frozen_key_)) {
         live_conversion_frozen_segments_.clear();
         live_conversion_frozen_flagged_.clear();
+        live_conversion_frozen_alert_diffs_.clear();
         live_conversion_reviewed_count_ = 0;
         live_conversion_frozen_key_.clear();
         live_conversion_frozen_split_offsets_.clear();
@@ -745,11 +910,14 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
 
     DCHECK(request_);
     DCHECK(config_);
+    commands::Context effective_context_storage;
+    const commands::Context& effective_context =
+        ResolveContextWithPrecedingText(context, &effective_context_storage);
     const ConversionRequest live_request =
         ConversionRequestBuilder()
             .SetComposer(*effective_composer)
             .SetRequestView(*request_)
-            .SetContextView(context)
+            .SetContextView(effective_context)
             .SetConfigView(*config_)
             .SetOptions(std::move(live_options))
             .SetKey(active_key)
@@ -764,7 +932,7 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
 
     std::vector<size_t> step_split_offsets;
     TryCrossBoundaryEnglishFallback(
-        *effective_composer, context, live_request, base_live_options,
+        *effective_composer, effective_context, live_request, base_live_options,
         /*is_live=*/true, excluded_hiragana_chars, &pred_key, &tail,
         &step_split_offsets);
 
@@ -779,6 +947,7 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
     for (const Segment& seg : segments_.conversion_segments()) {
       active_conv_chars += seg.key_len();
     }
+    bool froze_new_segments = false;
     if ((prefix_freezing_enabled || auto_commit_enabled) &&
         active_conv_chars >= static_cast<size_t>(threshold) &&
         segments_.conversion_segments_size() >= 2) {
@@ -792,6 +961,7 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
         live_conversion_frozen_flagged_.resize(
             live_conversion_frozen_segments_.size(), false);
         segments_.erase_segments(segments_.history_segments_size(), k);
+        froze_new_segments = true;
 
         if (!step_split_offsets.empty()) {
           std::optional<composer::Composer> post_step_storage;
@@ -812,10 +982,6 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
           AppendSortedUniqueOffsets(&live_conversion_frozen_split_offsets_,
                                     step_split_offsets, frozen_raw_end);
         }
-
-        if (auto_commit_enabled) {
-          auto_commit_pending_ = true;
-        }
       }
     }
 
@@ -828,6 +994,15 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
     UpdateCandidateList();
     candidate_list_visible_ = false;
     InitializeSelectedCandidateIndices();
+
+    // Immediately verify newly frozen segments with Zenzai (both when
+    // auto-commit is disabled—to highlight/replace immediately upon prefix
+    // freezing—and when auto-commit is enabled—to gate next-keystroke commit).
+    if (froze_new_segments) {
+      const bool has_flagged =
+          ReviewNewlyFrozenLiveSegments(*effective_composer, effective_context);
+      auto_commit_pending_ = auto_commit_enabled && !has_flagged;
+    }
     return true;
   }
 
@@ -951,6 +1126,7 @@ bool EngineConverter::Predict(const composer::Composer& composer,
   live_conversion_tail_.clear();
   live_conversion_frozen_segments_.clear();
   live_conversion_frozen_flagged_.clear();
+  live_conversion_frozen_alert_diffs_.clear();
   live_conversion_reviewed_count_ = 0;
   live_conversion_frozen_key_.clear();
   live_conversion_frozen_split_offsets_.clear();
@@ -1045,6 +1221,7 @@ void EngineConverter::Reset() {
   // in order to clear history segments.
   converter_->ResetConversion(&segments_);
   last_context_.Clear();
+  live_session_preceding_text_.clear();
 
   if (CheckState(COMPOSITION)) {
     return;
@@ -1110,6 +1287,7 @@ void EngineConverter::Commit(const composer::Composer& composer,
   }
   conversion_segment_resized_ = false;
   live_conversion_presented_ = false;
+  AppendToSessionPrecedingText(result_.value());
   ResetState();
 }
 
@@ -1179,6 +1357,7 @@ bool EngineConverter::CommitSuggestionInternal(
     DCHECK_EQ(0, segments_.conversion_segments_size());
     ResetState();
   }
+  AppendToSessionPrecedingText(result_.value());
   return true;
 }
 
@@ -1275,6 +1454,7 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
 
   // Commit the [0, segments_to_commit - 1] conversion segment.
   CommitSegmentsSize(segments_to_commit);
+  AppendToSessionPrecedingText(result_.value());
 
   // Adjust the segment_index, since the [0, segment_to_commit - 1] segments
   // disappeared.
@@ -1311,11 +1491,15 @@ void EngineConverter::CommitPreedit(const composer::Composer& composer,
         SetRequestType(ConversionRequest::CONVERSION, live_options);
         const ConversionRequest::Options base_live_options = live_options;
         segments_.clear_conversion_segments();
+        commands::Context effective_context_storage;
+        const commands::Context& effective_context =
+            ResolveContextWithPrecedingText(context,
+                                            &effective_context_storage);
         const ConversionRequest live_request =
             ConversionRequestBuilder()
                 .SetComposer(*effective_composer)
                 .SetRequestView(*request_)
-                .SetContextView(context)
+                .SetContextView(effective_context)
                 .SetConfigView(*config_)
                 .SetOptions(std::move(live_options))
                 .SetKey(active_conv_key)
@@ -1324,10 +1508,10 @@ void EngineConverter::CommitPreedit(const composer::Composer& composer,
             segments_.conversion_segments_size() > 0) {
           std::string sep_conv_key;
           if (TryCrossBoundaryEnglishFallback(
-                  *effective_composer, context, live_request, base_live_options,
-                  /*is_live=*/false, /*excluded_hiragana_chars=*/0,
-                  &sep_conv_key, /*out_tail=*/nullptr,
-                  /*out_split_offsets=*/nullptr) &&
+                  *effective_composer, effective_context, live_request,
+                  base_live_options, /*is_live=*/false,
+                  /*excluded_hiragana_chars=*/0, &sep_conv_key,
+                  /*out_tail=*/nullptr, /*out_split_offsets=*/nullptr) &&
               !sep_conv_key.empty()) {
             live_conversion_key_ = std::move(sep_conv_key);
           } else {
@@ -1381,12 +1565,15 @@ void EngineConverter::CommitPreedit(const composer::Composer& composer,
       output::FillCursorOffsetResult(CalculateCursorOffset(result_.value()),
                                      &result_);
 
+      Segments commit_frozen;
       if (!live_conversion_frozen_segments_.empty()) {
-        Segments commit_frozen;
         for (const Segment& seg : live_conversion_frozen_segments_) {
           Segment* s = commit_frozen.add_segment();
           *s = seg;
-          s->set_segment_type(Segment::SUBMITTED);
+          if (s->segment_type() == Segment::HISTORY ||
+              s->segment_type() == Segment::SUBMITTED) {
+            s->set_segment_type(Segment::FIXED_VALUE);
+          }
         }
         std::vector<size_t> cand_ids(commit_frozen.conversion_segments_size(), 0);
         converter_->CommitSegments(&commit_frozen, cand_ids);
@@ -1400,6 +1587,13 @@ void EngineConverter::CommitPreedit(const composer::Composer& composer,
         }
       }
       CommitSegmentsSize(state_, context);
+      if (commit_frozen.segments_size() > 0) {
+        const size_t insert_at = segments_.history_segments_size();
+        for (size_t i = 0; i < commit_frozen.segments_size(); ++i) {
+          Segment* s = segments_.insert_segment(insert_at + i);
+          *s = commit_frozen.segment(i);
+        }
+      }
       ConversionRequest::Options finish_options;
       if (!tail.empty()) {
         finish_options.composer_key_selection =
@@ -1426,6 +1620,7 @@ void EngineConverter::CommitPreedit(const composer::Composer& composer,
             stats_path);
       }
       live_conversion_presented_ = false;
+      AppendToSessionPrecedingText(result_.value());
       ResetState();
       return;
     }
@@ -1463,6 +1658,7 @@ void EngineConverter::CommitPreedit(const composer::Composer& composer,
           .Build();
   converter_->FinishConversion(conversion_request, &segments_);
   live_conversion_presented_ = false;
+  AppendToSessionPrecedingText(result_.value());
   ResetState();
 }
 
@@ -1572,11 +1768,14 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
 
   DCHECK(request_);
   DCHECK(config_);
+  commands::Context effective_context_storage;
+  const commands::Context& effective_context =
+      ResolveContextWithPrecedingText(context, &effective_context_storage);
   const ConversionRequest conversion_request =
       ConversionRequestBuilder()
           .SetComposer(composer)
           .SetRequestView(*request_)
-          .SetContextView(context)
+          .SetContextView(effective_context)
           .SetConfigView(*config_)
           .SetRequestType(ConversionRequest::CONVERSION)
           .Build();
@@ -1932,6 +2131,7 @@ void EngineConverter::ResetState() {
   live_conversion_tail_.clear();
   live_conversion_frozen_segments_.clear();
   live_conversion_frozen_flagged_.clear();
+  live_conversion_frozen_alert_diffs_.clear();
   live_conversion_reviewed_count_ = 0;
   live_conversion_frozen_key_.clear();
   live_conversion_frozen_split_offsets_.clear();
@@ -2467,6 +2667,7 @@ void EngineConverter::FillLiveConversionPreedit(
       config::GruConfigManager::IsShowSegmentSeparatorInLiveConversionEnabled(false);
   size_t cursor = 0;
   bool first_segment = true;
+  bool any_flagged = false;
 
   // 1. Render frozen segments
   for (size_t i = 0; i < live_conversion_frozen_segments_.size(); ++i) {
@@ -2495,9 +2696,25 @@ void EngineConverter::FillLiveConversionPreedit(
     const bool is_flagged =
         (i < live_conversion_frozen_flagged_.size() &&
          live_conversion_frozen_flagged_[i]);
+    any_flagged |= is_flagged;
     seg->set_annotation(is_flagged ? commands::Preedit::Segment::HIGHLIGHT
                                    : commands::Preedit::Segment::UNDERLINE);
     cursor += seg->value_length();
+  }
+  if (any_flagged) {
+    preedit->set_is_live_alert(true);
+    for (const auto& diff : live_conversion_frozen_alert_diffs_) {
+      if (diff.zenzai_value == diff.gru_value) {
+        continue;
+      }
+      commands::Preedit::LiveAlertDiff* out_diff =
+          preedit->add_live_alert_diffs();
+      if (!diff.reading.empty()) {
+        out_diff->set_reading(diff.reading);
+      }
+      out_diff->set_zenzai_value(diff.zenzai_value);
+      out_diff->set_gru_value(diff.gru_value);
+    }
   }
 
   bool at_frozen_boundary = !live_conversion_frozen_segments_.empty();
@@ -2742,6 +2959,7 @@ void EngineConverter::OnStartComposition(const commands::Context& context) {
     // In this case, reset history segments when the revision is mismatched.
     if (revision_changed) {
       converter_->ResetConversion(&segments_);
+      live_session_preceding_text_.clear();
     }
     return;
   }
@@ -2751,6 +2969,7 @@ void EngineConverter::OnStartComposition(const commands::Context& context) {
   // calling ResetConversion.
   if (preceding_text.empty()) {
     converter_->ResetConversion(&segments_);
+    live_session_preceding_text_.clear();
     return;
   }
 
@@ -2882,6 +3101,224 @@ size_t EngineConverter::CalculateFrontHalfSegmentsCount(
   return best_k;
 }
 
+bool EngineConverter::ReviewNewlyFrozenLiveSegments(
+    const composer::Composer& composer, const commands::Context& context) {
+  if (live_conversion_reviewed_count_ >=
+      live_conversion_frozen_segments_.size()) {
+    return false;
+  }
+
+  const size_t old_reviewed = live_conversion_reviewed_count_;
+  const size_t total_frozen = live_conversion_frozen_segments_.size();
+  std::string already_reviewed_key;
+  std::string newly_frozen_key;
+  for (size_t i = 0; i < total_frozen; ++i) {
+    const absl::string_view k = live_conversion_frozen_segments_[i].key();
+    if (i < old_reviewed) {
+      already_reviewed_key.append(k.data(), k.size());
+    } else {
+      newly_frozen_key.append(k.data(), k.size());
+    }
+  }
+
+  commands::Context effective_ctx_storage;
+  const commands::Context& effective_ctx =
+      ResolveContextWithPrecedingText(context, &effective_ctx_storage);
+
+  std::optional<composer::Composer> split_composer_storage;
+  const composer::Composer* effective_composer = ApplyRawSplitOffsetsIfAny(
+      composer, live_conversion_frozen_split_offsets_,
+      &split_composer_storage);
+
+  Segments review_segments;
+  for (const Segment& hseg : segments_.history_segments()) {
+    Segment* copy = review_segments.add_segment();
+    *copy = hseg;
+  }
+  review_segments.set_preceding_text(segments_.preceding_text());
+
+  // Re-convert the newly frozen prefix using a full CONVERSION_KEY request
+  // (excluding ZenzaiRewriter so ReviewLiveAutoCommit still runs Zenzai once)
+  // before running Zenzai verification, ensuring full Viterbi, boundary history,
+  // and user segment history are reflected cleanly without live-tail noise.
+  bool full_conv_applied = false;
+  if (!newly_frozen_key.empty()) {
+    Segments full_conv_segments;
+    for (const Segment& hseg : segments_.history_segments()) {
+      Segment* copy = full_conv_segments.add_segment();
+      *copy = hseg;
+    }
+    for (size_t i = 0; i < old_reviewed; ++i) {
+      Segment* copy = full_conv_segments.add_segment();
+      *copy = live_conversion_frozen_segments_[i];
+      copy->set_segment_type(Segment::HISTORY);
+    }
+    full_conv_segments.set_preceding_text(segments_.preceding_text());
+
+    ConversionRequest::Options full_options;
+    full_options.enable_user_history_for_conversion =
+        conversion_preferences_.use_history;
+    full_options.composer_key_selection = ConversionRequest::CONVERSION_KEY;
+    full_options.request_type = ConversionRequest::CONVERSION;
+    full_options.base_preedit_offset = Util::CharsLen(already_reviewed_key);
+    full_options.skip_zenzai_rewriter = true;
+    const ConversionRequest full_request =
+        ConversionRequestBuilder()
+            .SetComposer(*effective_composer)
+            .SetRequestView(*request_)
+            .SetContextView(effective_ctx)
+            .SetConfigView(*config_)
+            .SetOptions(std::move(full_options))
+            .SetKey(newly_frozen_key)
+            .Build();
+
+    if (converter_->StartConversion(full_request, &full_conv_segments) &&
+        full_conv_segments.conversion_segments_size() > 0) {
+      for (size_t i = 0; i < old_reviewed; ++i) {
+        Segment* copy = review_segments.add_segment();
+        *copy = live_conversion_frozen_segments_[i];
+      }
+      for (const Segment& conv_seg : full_conv_segments.conversion_segments()) {
+        Segment* copy = review_segments.add_segment();
+        *copy = conv_seg;
+      }
+      full_conv_applied = true;
+    }
+  }
+  if (!full_conv_applied) {
+    for (const Segment& fseg : live_conversion_frozen_segments_) {
+      Segment* copy = review_segments.add_segment();
+      *copy = fseg;
+    }
+  }
+
+  std::string active_right_context;
+  for (size_t i = 0; i < segments_.conversion_segments_size();
+       i += GetSegmentSpan(i)) {
+    if (segments_.conversion_segment(i).candidates_size() > 0) {
+      active_right_context.append(GetSelectedCandidateValue(i));
+    } else {
+      active_right_context.append(segments_.conversion_segment(i).key());
+    }
+  }
+  if (!live_conversion_tail_.empty()) {
+    active_right_context.append(
+        TextNormalizer::NormalizeText(live_conversion_tail_));
+  }
+
+  std::string review_key;
+  for (const Segment& conv_seg : review_segments.conversion_segments()) {
+    review_key.append(conv_seg.key());
+  }
+  ConversionRequest::Options review_options;
+  review_options.enable_user_history_for_conversion =
+      conversion_preferences_.use_history;
+  review_options.composer_key_selection = ConversionRequest::CONVERSION_KEY;
+  review_options.request_type = ConversionRequest::CONVERSION;
+  const ConversionRequest review_request =
+      ConversionRequestBuilder()
+          .SetComposer(*effective_composer)
+          .SetRequestView(*request_)
+          .SetContextView(effective_ctx)
+          .SetConfigView(*config_)
+          .SetOptions(std::move(review_options))
+          .SetKey(review_key)
+          .Build();
+
+  std::vector<bool> new_flagged;
+  const bool any_new_flagged = converter_->ReviewLiveAutoCommit(
+      review_request, old_reviewed, active_right_context,
+      &review_segments, &new_flagged);
+  if (full_conv_applied || any_new_flagged) {
+    std::vector<bool> old_flagged = std::move(live_conversion_frozen_flagged_);
+    live_conversion_frozen_segments_.clear();
+    live_conversion_frozen_flagged_.clear();
+    live_conversion_frozen_key_.clear();
+    live_conversion_frozen_segments_.reserve(
+        review_segments.conversion_segments_size());
+    live_conversion_frozen_flagged_.reserve(
+        review_segments.conversion_segments_size());
+    for (size_t i = 0; i < review_segments.conversion_segments_size(); ++i) {
+      const Segment& conv_seg = review_segments.conversion_segment(i);
+      live_conversion_frozen_key_.append(conv_seg.key());
+      live_conversion_frozen_segments_.push_back(conv_seg);
+      const bool was_flagged =
+          (i < old_reviewed && i < old_flagged.size() && old_flagged[i]);
+      const bool is_flagged =
+          (any_new_flagged && i < new_flagged.size() && new_flagged[i]);
+      live_conversion_frozen_flagged_.push_back(was_flagged || is_flagged);
+    }
+
+    if (!live_conversion_frozen_split_offsets_.empty()) {
+      std::vector<size_t> seg_char_ends;
+      seg_char_ends.reserve(live_conversion_frozen_segments_.size());
+      size_t cum_chars = 0;
+      for (const Segment& seg : live_conversion_frozen_segments_) {
+        cum_chars += Util::CharsLen(seg.key());
+        seg_char_ends.push_back(cum_chars);
+      }
+      std::vector<size_t> filtered_raw_splits;
+      for (const composer::ChunkSpan& span :
+           effective_composer->GetChunkSpans()) {
+        const size_t end_char = span.preedit_start + span.preedit_len;
+        if (std::binary_search(seg_char_ends.begin(), seg_char_ends.end(),
+                               end_char)) {
+          const size_t raw_end = span.raw_start + span.raw_len;
+          if (std::binary_search(live_conversion_frozen_split_offsets_.begin(),
+                                 live_conversion_frozen_split_offsets_.end(),
+                                 raw_end)) {
+            filtered_raw_splits.push_back(raw_end);
+          }
+        }
+      }
+      live_conversion_frozen_split_offsets_ = std::move(filtered_raw_splits);
+    }
+    if (!review_segments.live_alert_diffs().empty()) {
+      for (const auto& diff : review_segments.live_alert_diffs()) {
+        live_conversion_frozen_alert_diffs_.push_back(diff);
+      }
+    } else if (any_new_flagged) {
+      const std::string priority =
+          config::GruConfigManager::LoadConfig()
+              .live_conversion_auto_commit_priority;
+      const bool zenzai_priority =
+          (priority == "zenzai" || priority == "zenz");
+      converter::Segments::LiveAlertSpanDiff cur;
+      bool in_run = false;
+      auto flush = [&]() {
+        if (in_run && cur.zenzai_value != cur.gru_value) {
+          live_conversion_frozen_alert_diffs_.push_back(std::move(cur));
+        }
+        cur = {};
+        in_run = false;
+      };
+      for (size_t i = old_reviewed;
+           i < review_segments.conversion_segments_size(); ++i) {
+        const Segment& conv_seg = review_segments.conversion_segment(i);
+        const bool is_flagged =
+            (i < new_flagged.size() && new_flagged[i]);
+        if (!is_flagged || conv_seg.candidates_size() < 2) {
+          flush();
+          continue;
+        }
+        const std::string& c0 = conv_seg.candidate(0).value;
+        const std::string& c1 = conv_seg.candidate(1).value;
+        if (c0.empty() || c1.empty() || c0 == c1) {
+          flush();
+          continue;
+        }
+        cur.reading.append(conv_seg.key());
+        cur.zenzai_value.append(zenzai_priority ? c0 : c1);
+        cur.gru_value.append(zenzai_priority ? c1 : c0);
+        in_run = true;
+      }
+      flush();
+    }
+  }
+  live_conversion_reviewed_count_ = live_conversion_frozen_segments_.size();
+  return any_new_flagged;
+}
+
 bool EngineConverter::PopPendingAutoCommit(
     const composer::Composer& composer,
     const commands::Context& context,
@@ -2901,75 +3338,13 @@ bool EngineConverter::PopPendingAutoCommit(
     return false;
   }
 
-  // Run Zenzai verification once on the newly frozen segments right before
-  // committing. If discrepancies are found, pause auto-commit and highlight
-  // the suspicious segment(s) in live conversion preedit.
-  if (live_conversion_reviewed_count_ <
-      live_conversion_frozen_segments_.size()) {
-    Segments review_segments;
-    for (const Segment& hseg : segments_.history_segments()) {
-      Segment* copy = review_segments.add_segment();
-      *copy = hseg;
-    }
-    review_segments.set_preceding_text(segments_.preceding_text());
-    for (const Segment& fseg : live_conversion_frozen_segments_) {
-      Segment* copy = review_segments.add_segment();
-      *copy = fseg;
-    }
-
-    std::string active_right_context;
-    for (size_t i = 0; i < segments_.conversion_segments_size();
-         i += GetSegmentSpan(i)) {
-      if (segments_.conversion_segment(i).candidates_size() > 0) {
-        active_right_context.append(GetSelectedCandidateValue(i));
-      } else {
-        active_right_context.append(segments_.conversion_segment(i).key());
-      }
-    }
-    if (!live_conversion_tail_.empty()) {
-      active_right_context.append(
-          TextNormalizer::NormalizeText(live_conversion_tail_));
-    }
-
-    const commands::Context& effective_ctx =
-        (context.ByteSizeLong() > 0 || !last_context_.has_preceding_text())
-            ? context
-            : last_context_;
-    ConversionRequest::Options review_options;
-    review_options.enable_user_history_for_conversion =
-        conversion_preferences_.use_history;
-    review_options.request_type = ConversionRequest::CONVERSION;
-    const ConversionRequest review_request =
-        ConversionRequestBuilder()
-            .SetComposer(composer)
-            .SetRequestView(*request_)
-            .SetContextView(effective_ctx)
-            .SetConfigView(*config_)
-            .SetOptions(std::move(review_options))
-            .SetKey(live_conversion_frozen_key_)
-            .Build();
-
-    std::vector<bool> new_flagged;
-    if (converter_->ReviewLiveAutoCommit(
-            review_request, live_conversion_reviewed_count_,
-            active_right_context, &review_segments, &new_flagged)) {
-      const size_t old_reviewed = live_conversion_reviewed_count_;
-      std::vector<bool> old_flagged = std::move(live_conversion_frozen_flagged_);
-      live_conversion_frozen_segments_.clear();
-      live_conversion_frozen_flagged_.clear();
-      live_conversion_frozen_segments_.reserve(
-          review_segments.conversion_segments_size());
-      live_conversion_frozen_flagged_.reserve(
-          review_segments.conversion_segments_size());
-      for (size_t i = 0; i < review_segments.conversion_segments_size(); ++i) {
-        live_conversion_frozen_segments_.push_back(
-            review_segments.conversion_segment(i));
-        const bool was_flagged =
-            (i < old_reviewed && i < old_flagged.size() && old_flagged[i]);
-        const bool is_flagged = (i < new_flagged.size() && new_flagged[i]);
-        live_conversion_frozen_flagged_.push_back(was_flagged || is_flagged);
-      }
-      live_conversion_reviewed_count_ = live_conversion_frozen_segments_.size();
+  // Fallback review guard in case segments were not reviewed at freeze time.
+  {
+    std::optional<composer::Composer> effective_composer_storage;
+    const composer::Composer* effective_composer = ApplyRawSplitOffsetsIfAny(
+        composer, live_conversion_frozen_split_offsets_,
+        &effective_composer_storage);
+    if (ReviewNewlyFrozenLiveSegments(*effective_composer, context)) {
       auto_commit_pending_ = false;
       return false;
     }
@@ -3000,15 +3375,41 @@ bool EngineConverter::PopPendingAutoCommit(
 
   // Submit to converter_ for user history and online learning
   Segments commit_segments;
+  commit_segments.set_max_history_segments_size(
+      std::max<size_t>(4, segments_.max_history_segments_size()));
+  for (const Segment& hseg : segments_.history_segments()) {
+    Segment* s = commit_segments.add_segment();
+    *s = hseg;
+  }
+  commit_segments.set_preceding_text(segments_.preceding_text());
   for (const Segment& seg : live_conversion_frozen_segments_) {
     Segment* s = commit_segments.add_segment();
     *s = seg;
-    s->set_segment_type(Segment::SUBMITTED);
+    if (s->segment_type() == Segment::HISTORY ||
+        s->segment_type() == Segment::SUBMITTED) {
+      s->set_segment_type(Segment::FIXED_VALUE);
+    }
+    if (s->candidates_size() > 0) {
+      s->mutable_candidate(0)->attributes |=
+          (converter::Attribute::NO_HISTORY_LEARNING |
+           converter::Attribute::NO_SUGGEST_LEARNING);
+    }
   }
   std::vector<size_t> cand_indices(commit_segments.conversion_segments_size(), 0);
   converter_->CommitSegments(&commit_segments, cand_indices);
+  // Keep in-session Segment::HISTORY context via FinishConversion while
+  // blocking persistent model/history updates from unconfirmed auto-commits.
+  for (Segment& seg : commit_segments.conversion_segments()) {
+    if (seg.candidates_size() > 0) {
+      seg.mutable_candidate(0)->attributes |=
+          (converter::Attribute::NO_HISTORY_LEARNING |
+           converter::Attribute::NO_SUGGEST_LEARNING);
+    }
+  }
 
   ConversionRequest::Options finish_options;
+  finish_options.enable_user_history_for_conversion =
+      conversion_preferences_.use_history;
   ConversionRequest finish_request =
       ConversionRequestBuilder()
           .SetRequestView(*request_)
@@ -3018,6 +3419,24 @@ bool EngineConverter::PopPendingAutoCommit(
           .Build();
   const size_t total_segs = live_conversion_frozen_segments_.size();
   converter_->FinishConversion(finish_request, &commit_segments);
+  if (commit_segments.conversion_segments_size() == 0 &&
+      commit_segments.history_segments_size() > 0) {
+    bool all_history_type = true;
+    for (size_t i = 0; i < commit_segments.history_segments_size(); ++i) {
+      if (commit_segments.history_segment(i).segment_type() !=
+          Segment::HISTORY) {
+        all_history_type = false;
+        break;
+      }
+    }
+    if (all_history_type) {
+      segments_.clear_history_segments();
+      for (size_t i = 0; i < commit_segments.history_segments_size(); ++i) {
+        Segment* s = segments_.insert_segment(i);
+        *s = commit_segments.history_segment(i);
+      }
+    }
+  }
 
   if (config::GruConfigManager::IsConversionStatsEnabled(true)) {
     const size_t total_chars = Util::CharsLen(committed_value);
@@ -3030,8 +3449,10 @@ bool EngineConverter::PopPendingAutoCommit(
   if (out_split_raw_offsets) {
     *out_split_raw_offsets = std::move(live_conversion_frozen_split_offsets_);
   }
+  AppendToSessionPrecedingText(committed_value);
   live_conversion_frozen_segments_.clear();
   live_conversion_frozen_flagged_.clear();
+  live_conversion_frozen_alert_diffs_.clear();
   live_conversion_reviewed_count_ = 0;
   live_conversion_frozen_key_.clear();
   live_conversion_frozen_split_offsets_.clear();
@@ -3042,6 +3463,15 @@ bool EngineConverter::PopPendingAutoCommit(
 
 void EngineConverter::UpdateLastContext(const commands::Context& context,
                                           bool preserve_preceding_text) {
+  if (context.has_preceding_text()) {
+    if (context.preceding_text().empty()) {
+      live_session_preceding_text_.clear();
+    } else {
+      live_session_preceding_text_.assign(context.preceding_text().data(),
+                                          context.preceding_text().size());
+      TrimSessionPrecedingText();
+    }
+  }
   if (&context == &last_context_) {
     return;
   }
@@ -3058,6 +3488,45 @@ void EngineConverter::UpdateLastContext(const commands::Context& context,
   if (context.ByteSizeLong() > 0 || !preserve_preceding_text) {
     last_context_ = context;
   }
+}
+
+void EngineConverter::TrimSessionPrecedingText() {
+  constexpr size_t kMaxSessionPrecedingChars = 128;
+  const size_t char_len = Util::CharsLen(live_session_preceding_text_);
+  if (char_len > kMaxSessionPrecedingChars) {
+    live_session_preceding_text_ = std::string(Util::Utf8SubString(
+        live_session_preceding_text_, char_len - kMaxSessionPrecedingChars,
+        kMaxSessionPrecedingChars));
+  }
+}
+
+void EngineConverter::AppendToSessionPrecedingText(absl::string_view text) {
+  if (text.empty()) {
+    return;
+  }
+  live_session_preceding_text_.append(text.data(), text.size());
+  TrimSessionPrecedingText();
+  if (last_context_.has_preceding_text()) {
+    last_context_.set_preceding_text(live_session_preceding_text_);
+  }
+}
+
+const commands::Context& EngineConverter::ResolveContextWithPrecedingText(
+    const commands::Context& context, commands::Context* storage) const {
+  if (context.has_preceding_text() || storage == nullptr) {
+    return context;
+  }
+  if (last_context_.has_preceding_text()) {
+    *storage = context;
+    storage->set_preceding_text(last_context_.preceding_text());
+    return *storage;
+  }
+  if (!live_session_preceding_text_.empty()) {
+    *storage = context;
+    storage->set_preceding_text(live_session_preceding_text_);
+    return *storage;
+  }
+  return context;
 }
 
 // Sets request type and update the engine_converter's state

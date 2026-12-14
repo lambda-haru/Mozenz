@@ -908,10 +908,10 @@ void ConfigDialog::SetupMogruUi() {
   const bool is_ja = (QLocale::system().language() == QLocale::Japanese);
   if (is_ja) {
     neuralEngineModeComboBox->addItem(
-        QString::fromUtf8("自動適応 (auto : LiveはGRU＋自動確定前Zenzai検証 / 通常変換はZenzai)"),
+        QString::fromUtf8("自動適応 (auto : LiveはGRU＋文節固定時Zenzai検証 / 通常変換はZenzai)"),
         QString::fromUtf8("auto"));
     neuralEngineModeComboBox->addItem(
-        QString::fromUtf8("常に Zenzai (zenzai : Live・通常変換ともZenzai＋自動確定前検証)"),
+        QString::fromUtf8("常に Zenzai (zenzai : Live・通常変換ともZenzai＋文節固定時検証)"),
         QString::fromUtf8("zenzai"));
     neuralEngineModeComboBox->addItem(
         QString::fromUtf8("GRU のみ (gru : 軽量・超低遅延)"),
@@ -970,7 +970,7 @@ void ConfigDialog::SetupMogruUi() {
     zenzaiLiveTimeoutLabel->setText(
         QString::fromUtf8("ライブ変換 タイムアウト (zenzaiモード時, ms):"));
     zenzaiConversionTimeoutLabel->setText(
-        QString::fromUtf8("通常変換・自動確定前検証 タイムアウト (ms):"));
+        QString::fromUtf8("通常変換・固定時Zenzai検証 タイムアウト (ms):"));
     zenzaiMaxLeftContextCharsLabel->setText(
         QString::fromUtf8("左文脈 最大文字数 (chars):"));
     zenzaiMaxRightContextCharsLabel->setText(
@@ -1001,11 +1001,11 @@ void ConfigDialog::SetupMogruUi() {
     showSegmentSeparatorInLiveConversionCheckBox->setText(
         QString::fromUtf8("ライブ変換時にも文節区切り「/」を表示する"));
     enableLiveConversionPrefixFreezingCheckBox->setText(
-        QString::fromUtf8("指定文字数以上で前文節を固定（計算量抑制／自動確定ON時は自動有効）"));
+        QString::fromUtf8("指定文字数以上で前文節を固定（Zenzai有効時は固定時に検証・ハイライト／自動確定ON時は自動有効）"));
     enableLiveConversionAutoCommitCheckBox->setText(
-        QString::fromUtf8("前文節固定の次の更新タイミングで自動確定する（Zenzai有効時は直前検証あり）"));
+        QString::fromUtf8("前文節固定の次の更新タイミングで自動確定する（直前の固定時検証で問題があれば一時停止）"));
     liveConversionAutoCommitPriorityLabel->setText(
-        QString::fromUtf8("自動確定直前 Zenzai 検証時の優先方針:"));
+        QString::fromUtf8("前文節固定・自動確定前 Zenzai 検証時の優先方針:"));
     enableShiftImmediateJapaneseReturnCheckBox->setText(
         QString::fromUtf8("Shift大文字入力後の記号・スペースで即座に日本語入力へ戻す"));
     liveConversionLengthThresholdLabel->setText(
@@ -1053,7 +1053,7 @@ void ConfigDialog::SetupMogruUi() {
         QString::fromUtf8("複数文節のビームパス上限数 (zenzai_max_beam_candidates):"));
 
     zenzaiGenFallbackGroupBox->setTitle(
-        QString::fromUtf8("Zenzai 未知語・条件付き生成フォールバック (Phase 2 / 案B)"));
+        QString::fromUtf8("Zenzai 未知語・条件付き生成フォールバック"));
     enableZenzaiGenFallbackCheckBox->setText(QString::fromUtf8(
         "辞書候補が不十分な場合に Zenzai 条件付き生成フォールバックを有効にする"));
     enableZenzaiLiveGenFallbackCheckBox->setText(QString::fromUtf8(
@@ -1168,10 +1168,10 @@ void ConfigDialog::SetupMogruUi() {
         QString::fromUtf8("統計をリセット"));
   } else {
     neuralEngineModeComboBox->addItem(
-        QString::fromUtf8("Adaptive Auto (auto: GRU Live + Pre-Commit Zenzai Review / Zenzai Space)"),
+        QString::fromUtf8("Adaptive Auto (auto: GRU Live + Freeze-Time Zenzai Review / Zenzai Space)"),
         QString::fromUtf8("auto"));
     neuralEngineModeComboBox->addItem(
-        QString::fromUtf8("Always Zenzai (zenzai: Zenzai Live & Space + Pre-Commit Review)"),
+        QString::fromUtf8("Always Zenzai (zenzai: Zenzai Live & Space + Freeze-Time Review)"),
         QString::fromUtf8("zenzai"));
     neuralEngineModeComboBox->addItem(
         QString::fromUtf8("GRU Only (gru)"),
@@ -1329,7 +1329,7 @@ void ConfigDialog::UpdateZenzaiAndLiveUiStates() {
   enableLiveConversionPrefixFreezingCheckBox->setEnabled(live_enabled);
   enableLiveConversionAutoCommitCheckBox->setEnabled(live_enabled);
   liveConversionAutoCommitPriorityComboBox->setEnabled(
-      live_enabled && auto_commit_on && zenz_active);
+      live_enabled && (prefix_freezing_on || auto_commit_on) && zenz_active);
   liveConversionLengthThresholdSpinBox->setEnabled(
       live_enabled && (prefix_freezing_on || auto_commit_on));
   liveConversionExcludedHiraganaCharactersSpinBox->setEnabled(live_enabled);

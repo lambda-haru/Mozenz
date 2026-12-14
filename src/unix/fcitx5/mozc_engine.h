@@ -164,6 +164,9 @@ class MozcEngine final : public InputMethodEngineV2 {
   std::string ResolveApplicationName(const InputContext* ic) const;
   std::string ResolveWindowId(const InputContext* ic) const;
   void NotifyWindowClosed(const std::string& window_id);
+  bool IsPreeditOverlayAvailable() const;
+  void UpdatePreeditOverlay(const GnomeAppTracker::PreeditOverlayPayload& payload);
+  void ClearPreeditOverlay();
 
   const Configuration* getConfig() const override;
   void setConfig(const RawConfig& config) override;

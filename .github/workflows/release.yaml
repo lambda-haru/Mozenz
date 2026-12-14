@@ -123,6 +123,7 @@ jobs:
           cp -f src/unix/gnome_extension/metadata.json package_linux/gnome_extension/
           cp -f src/unix/gnome_extension/extension.js package_linux/gnome_extension/
           cp -f src/unix/gnome_extension/app_resolver.js package_linux/gnome_extension/
+          cp -f src/unix/gnome_extension/preedit_overlay_helper.js package_linux/gnome_extension/
 
           # zip アーカイブ作成
           mv package_linux Mozenz-linux

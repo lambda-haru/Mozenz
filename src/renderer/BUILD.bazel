@@ -285,6 +285,7 @@ mozc_cc_test(
 swift_library(
     name = "mozc_candidate_ui_macos",
     srcs = [
+        "mac/MoGRUAlertView.swift",
         "mac/MoGRUCandidateView.swift",
         "mac/MoGRUInfolistView.swift",
     ],
@@ -326,6 +327,7 @@ mozc_objc_library(
         "mac/CandidateController.mm",
         "mac/CandidateWindow.mm",
         "mac/InfolistWindow.mm",
+        "mac/LiveAlertWindow.mm",
         "mac/RendererBaseWindow.mm",
         "mac/mac_server.mm",
         "mac/mac_server_send_command.mm",
@@ -335,6 +337,7 @@ mozc_objc_library(
         "mac/CandidateController.h",
         "mac/CandidateWindow.h",
         "mac/InfolistWindow.h",
+        "mac/LiveAlertWindow.h",
         "mac/RendererBaseWindow.h",
         "mac/mac_server.h",
         "mac/mac_server_send_command.h",

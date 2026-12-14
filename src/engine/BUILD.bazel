@@ -440,6 +440,7 @@ mozc_cc_library(
         "//request:conversion_request",
         "//rewriter:english_fallback_rewriter",
         "//transliteration",
+        "//zenzai:segment_aligner",
         "@com_google_absl//absl/flags:flag",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/log:check",

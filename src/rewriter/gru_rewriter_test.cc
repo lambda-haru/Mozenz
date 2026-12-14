@@ -3259,6 +3259,103 @@ TEST(GruRewriterResegmentTest, DoesNotSplitAtomicRomajiSpans) {
   EXPECT_TRUE(saw_atomic_span);
 }
 
+TEST(GruRewriterResegmentTest,
+     EvaluateResegmentationPreservesHistoryTypeForHistorySegments) {
+  absl::SetFlag(&FLAGS_enable_gru_rewriter, true);
+  absl::SetFlag(&FLAGS_enable_gru_resegmentation, true);
+
+  bool saw_segments = false;
+  Segment::SegmentType seen_hist_type = Segment::FREE;
+  Segment::SegmentType seen_conv_type = Segment::HISTORY;
+  StubImmutableConverter stub_converter;
+  stub_converter.convert_fn_ = [&](const ConversionOptions& options,
+                                   Segments* segments) {
+    saw_segments = (segments->segments_size() == 2);
+    if (saw_segments) {
+      seen_hist_type = segments->segment(0).segment_type();
+      seen_conv_type = segments->segment(1).segment_type();
+    }
+    return false;
+  };
+
+  GruRewriter rewriter(&stub_converter);
+  rewriter.Reload();
+
+  ConversionRequest request;
+  Segments segments;
+  Segment* h0 = segments.add_segment();
+  h0->set_key("きょうは");
+  h0->set_segment_type(Segment::HISTORY);
+  AddCandidate("きょうは", "今日は", 1000, h0);
+
+  Segment* s0 = segments.add_segment();
+  s0->set_key("てんき");
+  s0->set_segment_type(Segment::FREE);
+  AddCandidate("てんき", "天気", 1000, s0);
+
+  Segment* s1 = segments.add_segment();
+  s1->set_key("です");
+  s1->set_segment_type(Segment::FREE);
+  AddCandidate("です", "です", 1000, s1);
+
+  EXPECT_FALSE(
+      rewriter.CheckResizeSegmentsRequest(request, segments).has_value());
+  EXPECT_TRUE(saw_segments);
+  EXPECT_EQ(seen_hist_type, Segment::HISTORY);
+  EXPECT_EQ(seen_conv_type, Segment::FREE);
+}
+
+TEST_F(GruRewriterTest,
+       PreservesUserSegmentHistoryCandidateInSingleAndMultiSegment) {
+  GruPenaltyConfig cfg;
+  cfg.enable_gru_rewriter = true;
+  cfg.enable_auto_alpha = false;
+  cfg.gru_score_weight = 800.0;
+  const std::string test_cfg = FileUtil::JoinPath(
+      std::filesystem::temp_directory_path().string(), "gru_hist_pref_test.ini");
+  ASSERT_TRUE(config::GruConfigManager::SaveConfig(cfg, test_cfg));
+  absl::SetFlag(&FLAGS_gru_config_path, test_cfg);
+  ASSERT_TRUE(rewriter_->Reload());
+
+  ConversionRequest req;
+
+  // 1. Single-segment: USER_SEGMENT_HISTORY_REWRITER candidate stays at index 0
+  // even when normal candidate has lower Viterbi cost and better GRU score.
+  {
+    Segments segs;
+    Segment* seg = segs.add_segment();
+    seg->set_key("はし");
+    AddCandidate("はし", "箸", 2500, seg);
+    seg->mutable_candidate(0)->attributes |=
+        converter::Attribute::USER_SEGMENT_HISTORY_REWRITER;
+    AddCandidate("はし", "橋", 500, seg);
+    rewriter_->Rewrite(req, &segs);
+    EXPECT_EQ(segs.conversion_segment(0).candidate(0).value, "箸");
+  }
+
+  // 2. Multi-segment beam search preserves USER_SEGMENT_HISTORY_REWRITER.
+  {
+    Segments segs;
+    Segment* s0 = segs.add_segment();
+    s0->set_key("きょうは");
+    AddCandidate("きょうは", "今日は", 500, s0);
+
+    Segment* s1 = segs.add_segment();
+    s1->set_key("はしを");
+    AddCandidate("はしを", "箸を", 2500, s1);
+    s1->mutable_candidate(0)->attributes |=
+        converter::Attribute::USER_SEGMENT_HISTORY_REWRITER;
+    AddCandidate("はしを", "橋を", 500, s1);
+
+    rewriter_->Rewrite(req, &segs);
+    EXPECT_EQ(segs.conversion_segment(1).candidate(0).value, "箸を");
+  }
+
+  std::error_code ec;
+  std::filesystem::remove(test_cfg, ec);
+  absl::SetFlag(&FLAGS_gru_config_path, "");
+}
+
 }  // namespace
 }  // namespace mozc
 

@@ -1391,6 +1391,7 @@ TEST_F(ZenzaiRewriterTest, ReviewLiveAutoCommitSpeculativeHitAndPriorities) {
     ASSERT_EQ(flagged.size(), 2);
     EXPECT_FALSE(flagged[0]);
     EXPECT_FALSE(flagged[1]);
+    EXPECT_TRUE(segs.live_alert_diffs().empty());
   }
 
   // 2. Discrepancy in GRU priority -> pauses, keeps GRU text, flags only seg 1.
@@ -1409,6 +1410,10 @@ TEST_F(ZenzaiRewriterTest, ReviewLiveAutoCommitSpeculativeHitAndPriorities) {
     ASSERT_EQ(flagged.size(), 2);
     EXPECT_FALSE(flagged[0]);
     EXPECT_TRUE(flagged[1]);
+    ASSERT_EQ(segs.live_alert_diffs().size(), 1);
+    EXPECT_EQ(segs.live_alert_diffs()[0].reading, "はしを");
+    EXPECT_EQ(segs.live_alert_diffs()[0].zenzai_value, "端を");
+    EXPECT_EQ(segs.live_alert_diffs()[0].gru_value, "橋を");
   }
 
   // 3. Discrepancy in Zenzai priority -> replaces seg 1 with Zenzai & flags.
@@ -1428,6 +1433,10 @@ TEST_F(ZenzaiRewriterTest, ReviewLiveAutoCommitSpeculativeHitAndPriorities) {
     ASSERT_EQ(flagged.size(), 2);
     EXPECT_FALSE(flagged[0]);
     EXPECT_TRUE(flagged[1]);
+    ASSERT_EQ(segs.live_alert_diffs().size(), 1);
+    EXPECT_EQ(segs.live_alert_diffs()[0].reading, "はしを");
+    EXPECT_EQ(segs.live_alert_diffs()[0].zenzai_value, "端を");
+    EXPECT_EQ(segs.live_alert_diffs()[0].gru_value, "橋を");
   }
 }
 
@@ -1525,6 +1534,504 @@ TEST_F(ZenzaiRewriterTest, ReviewLiveAutoCommitUnalignedDiffAndModes) {
         MakeRequest(/*live_conversion=*/false), 0, "", &segs, &flagged));
     EXPECT_EQ(mock_engine_->convert_calls(), 0);
   }
+}
+
+TEST_F(ZenzaiRewriterTest,
+       ReviewLiveAutoCommitIsolatesNonAdjacentDiffsAndPreservesMiddle) {
+  GruPenaltyConfig cfg;
+  cfg.enable_gru_rewriter = true;
+  cfg.enable_zenzai_rewriter = true;
+  cfg.neural_engine_mode = "auto";
+  cfg.live_conversion_auto_commit_priority = "zenzai";
+  WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
+
+  mock_engine_->SetOutput("きょうわてんきだね", "今日は天気ですね");
+
+  Segments segs;
+  AddSegment(&segs, "きょう", {"今日"});
+  AddSegment(&segs, "わ", {"わ"});
+  AddSegment(&segs, "てんき", {"天気"});
+  AddSegment(&segs, "だ", {"だ"});
+  AddSegment(&segs, "ね", {"ね"});
+
+  std::vector<bool> flagged;
+  EXPECT_TRUE(rewriter_->ReviewLiveAutoCommit(
+      MakeRequest(/*live_conversion=*/false), 0, "", &segs, &flagged));
+  ASSERT_EQ(segs.conversion_segments_size(), 5);
+  ASSERT_EQ(flagged.size(), 5);
+  EXPECT_FALSE(flagged[0]);
+  EXPECT_TRUE(flagged[1]);
+  EXPECT_FALSE(flagged[2]);  // Unchanged middle segment stays unflagged.
+  EXPECT_TRUE(flagged[3]);
+  EXPECT_FALSE(flagged[4]);
+  EXPECT_EQ(segs.conversion_segment(1).candidate(0).value, "は");
+  EXPECT_EQ(segs.conversion_segment(2).candidate(0).value, "天気");
+  EXPECT_EQ(segs.conversion_segment(3).candidate(0).value, "です");
+  ASSERT_EQ(segs.live_alert_diffs().size(), 2);
+  EXPECT_EQ(segs.live_alert_diffs()[0].reading, "わ");
+  EXPECT_EQ(segs.live_alert_diffs()[0].zenzai_value, "は");
+  EXPECT_EQ(segs.live_alert_diffs()[0].gru_value, "わ");
+  EXPECT_EQ(segs.live_alert_diffs()[1].reading, "だ");
+  EXPECT_EQ(segs.live_alert_diffs()[1].zenzai_value, "です");
+  EXPECT_EQ(segs.live_alert_diffs()[1].gru_value, "だ");
+}
+
+class LocalSplitImmutableConverter : public ImmutableConverterInterface {
+ public:
+  bool Convert(const ConversionOptions& options,
+               Segments* segments) const override {
+    last_history_size = segments->history_segments_size();
+    last_conv_size = segments->conversion_segments_size();
+    if (segments->conversion_segments_size() != 1) {
+      return false;
+    }
+    Segment* seg = segments->mutable_conversion_segment(0);
+    if (seg->key() == "きょうきょういく") {
+      Segment::Candidate* c = seg->add_candidate();
+      c->key = "きょうきょういく";
+      c->value = "今日教育";
+      c->content_key = c->key;
+      c->content_value = c->value;
+      c->cost = 2000;
+      c->wcost = 2000;
+      converter::InnerSegmentBoundaryBuilder builder;
+      builder.Add(absl::string_view("きょう").size(),
+                  absl::string_view("今日").size(),
+                  absl::string_view("きょう").size(),
+                  absl::string_view("今日").size());
+      builder.Add(absl::string_view("きょういく").size(),
+                  absl::string_view("教育").size(),
+                  absl::string_view("きょういく").size(),
+                  absl::string_view("教育").size());
+      c->inner_segment_boundary = builder.Build(c->key, c->value);
+      return true;
+    }
+    return false;
+  }
+
+  mutable size_t last_history_size = 0;
+  mutable size_t last_conv_size = 0;
+};
+
+TEST_F(ZenzaiRewriterTest,
+       ReviewLiveAutoCommitZenzaiPriorityResizesCleanlyBeforeMerging) {
+  LocalSplitImmutableConverter split_converter;
+  auto local_engine = std::make_unique<MockZenzaiEngine>();
+  MockZenzaiEngine* eng_ptr = local_engine.get();
+  ZenzaiRewriter local_rewriter(&split_converter, nullptr,
+                                std::move(local_engine));
+
+  GruPenaltyConfig cfg;
+  cfg.enable_gru_rewriter = true;
+  cfg.enable_zenzai_rewriter = true;
+  cfg.neural_engine_mode = "auto";
+  cfg.live_conversion_auto_commit_priority = "zenzai";
+  WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
+
+  // Unaligned 2-seg boundary mismatch that ImmutableConverter can split into
+  // clean dictionary segments {"今日", "教育"} without merging into 1 segment.
+  eng_ptr->SetOutput("きょうきょういく", "今日教育");
+
+  Segments segs;
+  AddSegment(&segs, "きょうき", {"狂気"});
+  AddSegment(&segs, "ょういく", {"養育"});
+
+  std::vector<bool> flagged;
+  EXPECT_TRUE(local_rewriter.ReviewLiveAutoCommit(
+      MakeRequest(/*live_conversion=*/false), 0, "", &segs, &flagged));
+  EXPECT_EQ(split_converter.last_conv_size, 1);
+  ASSERT_EQ(segs.conversion_segments_size(), 2);
+  EXPECT_EQ(segs.conversion_segment(0).key(), "きょう");
+  EXPECT_EQ(segs.conversion_segment(0).candidate(0).value, "今日");
+  EXPECT_EQ(segs.conversion_segment(1).key(), "きょういく");
+  EXPECT_EQ(segs.conversion_segment(1).candidate(0).value, "教育");
+  EXPECT_EQ(flagged, (std::vector<bool>{true, true}));
+  ASSERT_EQ(segs.live_alert_diffs().size(), 1);
+  EXPECT_EQ(segs.live_alert_diffs()[0].reading, "きょうきょういく");
+  EXPECT_EQ(segs.live_alert_diffs()[0].zenzai_value, "今日教育");
+  EXPECT_EQ(segs.live_alert_diffs()[0].gru_value, "狂気養育");
+}
+
+TEST_F(ZenzaiRewriterTest,
+       CheckResizeUsesHistoryForSpanStartAboveZeroAndZenzaiProposal) {
+  LocalSplitImmutableConverter split_converter;
+  auto local_engine = std::make_unique<MockZenzaiEngine>();
+  MockZenzaiEngine* eng_ptr = local_engine.get();
+  ZenzaiRewriter local_rewriter(&split_converter, nullptr,
+                                std::move(local_engine));
+
+  GruPenaltyConfig cfg;
+  cfg.enable_gru_rewriter = true;
+  cfg.enable_zenzai_rewriter = true;
+  cfg.neural_engine_mode = "zenzai";
+  cfg.enable_resegmentation = true;
+  cfg.resegment_threshold = 400.0;
+  cfg.zenzai_score_weight = 100.0;
+  WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
+
+  eng_ptr->SetOutput("きょうきょういく", "今日教育");
+  eng_ptr->SetScore("きょうきょういく", "狂気養育", -20.0f);
+  eng_ptr->SetScore("きょうきょういく", "今日教育", -1.0f);
+
+  // Prefix ASCII segment sits at span index 0 -> target Japanese span starts
+  // at span.start == 1 (> 0).
+  Segments segs;
+  AddSegment(&segs, "abc", {"abc"});
+  AddSegment(&segs, "きょうき", {"狂気"});
+  AddSegment(&segs, "ょういく", {"養育"});
+
+  auto resize_req = local_rewriter.CheckResizeSegmentsRequest(
+      MakeRequest(/*live_conversion=*/false), segs);
+  EXPECT_EQ(split_converter.last_history_size, 1);
+  EXPECT_EQ(split_converter.last_conv_size, 1);
+  ASSERT_TRUE(resize_req.has_value());
+  EXPECT_EQ(resize_req->segment_index, 1);
+  EXPECT_EQ(resize_req->segment_sizes,
+            (RewriterInterface::ResizeSegmentsRequest::SegmentSizes{
+                3, 5, 0, 0, 0, 0, 0, 0}));
+}
+
+TEST_F(ZenzaiRewriterTest, MultiSegmentPropagatesDescriptionsToSecondSegment) {
+  GruPenaltyConfig cfg;
+  cfg.enable_gru_rewriter = true;
+  cfg.enable_zenzai_rewriter = true;
+  cfg.neural_engine_mode = "zenzai";
+  cfg.show_gru_score = true;
+  cfg.enable_zenzai_generation_fallback = true;
+  cfg.zenzai_gen_trigger_log_prob_per_char = -1.0;
+  cfg.zenzai_gen_promotion_cost_penalty = 0.0;
+  cfg.zenzai_score_weight = 500.0;
+  WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
+
+  // Part 1: Option A multi-segment beam rerank propagates ZENZ: onto 2nd seg.
+  {
+    mock_engine_->SetScore("わたしのだいがく", "私の大学", -1.0f);
+    mock_engine_->SetScore("わたしのだいがく", "私のだい額", -8.0f);
+    Segments segs;
+    AddSegment(&segs, "わたしの", {"私の"});
+    AddSegment(&segs, "だいがく", {"だい額", "大学"});
+    segs.mutable_conversion_segment(1)->mutable_candidate(0)->cost = 1000;
+    segs.mutable_conversion_segment(1)->mutable_candidate(1)->cost = 1200;
+
+    EXPECT_TRUE(
+        rewriter_->Rewrite(MakeRequest(/*live_conversion=*/false), &segs));
+    EXPECT_EQ(segs.conversion_segment(1).candidate(0).value, "大学");
+    EXPECT_TRUE(absl::StrContains(
+        segs.conversion_segment(1).candidate(0).description, "ZENZ:"));
+    EXPECT_TRUE(absl::StrContains(
+        segs.conversion_segment(1).candidate(1).description, "ZENZ:"));
+    EXPECT_LE(mock_engine_->last_score_request().candidates.size(), 6);
+  }
+
+  // Part 2: Option B OOV generation tags ZENZ-GEN: on 2nd segment too.
+  {
+    mock_engine_->SetScore("わたしのずんだ", "私の順だ", -20.0f);
+    mock_engine_->SetOutput("わたしのずんだ", "私のズンダ", -1.0f);
+
+    Segments segs;
+    AddSegment(&segs, "わたしの", {"私の"});
+    AddSegment(&segs, "ずんだ", {"順だ"});
+    segs.mutable_conversion_segment(0)->mutable_candidate(0)->cost = 3000;
+    segs.mutable_conversion_segment(1)->mutable_candidate(0)->cost = 3000;
+
+    EXPECT_TRUE(
+        rewriter_->Rewrite(MakeRequest(/*live_conversion=*/false), &segs));
+    EXPECT_EQ(segs.conversion_segment(1).candidate(0).value, "ズンダ");
+    EXPECT_TRUE(absl::StrContains(
+        segs.conversion_segment(1).candidate(0).description, "ZENZ-GEN:"));
+    EXPECT_LE(mock_engine_->last_score_request().candidates.size(), 6);
+  }
+}
+
+TEST_F(ZenzaiRewriterTest,
+       CheckResizeNormalizesConversionVsPredictionScaleAndNeverCollapses) {
+  class MultiScaleImmutableConverter : public ImmutableConverterInterface {
+   public:
+    bool Convert(const ConversionOptions& /*options*/,
+                 Segments* segments) const override {
+      if (segments == nullptr || segments->conversion_segments_size() != 1) {
+        return false;
+      }
+      Segment* seg = segments->mutable_conversion_segment(0);
+      if (seg->key() != "ばいたこうしき") {
+        return false;
+      }
+      {
+        Segment::Candidate* c0 = seg->add_candidate();
+        c0->key = "ばいたこうしき";
+        c0->value = "バイ多項式";
+        c0->content_key = c0->key;
+        c0->content_value = c0->value;
+        c0->cost = 41800;
+        converter::InnerSegmentBoundaryBuilder b;
+        b.Add(absl::string_view("ばい").size(),
+              absl::string_view("バイ").size(),
+              absl::string_view("ばい").size(),
+              absl::string_view("バイ").size());
+        b.Add(absl::string_view("たこうしき").size(),
+              absl::string_view("多項式").size(),
+              absl::string_view("たこうしき").size(),
+              absl::string_view("多項式").size());
+        c0->inner_segment_boundary = b.Build(c0->key, c0->value);
+      }
+      {
+        Segment::Candidate* c1 = seg->add_candidate();
+        c1->key = "ばいたこうしき";
+        c1->value = "売女公式";
+        c1->content_key = c1->key;
+        c1->content_value = c1->value;
+        c1->cost = 42500;
+        converter::InnerSegmentBoundaryBuilder b;
+        b.Add(absl::string_view("ばいた").size(),
+              absl::string_view("売女").size(),
+              absl::string_view("ばいた").size(),
+              absl::string_view("売女").size());
+        b.Add(absl::string_view("こうしき").size(),
+              absl::string_view("公式").size(),
+              absl::string_view("こうしき").size(),
+              absl::string_view("公式").size());
+        c1->inner_segment_boundary = b.Build(c1->key, c1->value);
+      }
+      return true;
+    }
+  };
+
+  MultiScaleImmutableConverter scale_converter;
+  auto local_engine = std::make_unique<MockZenzaiEngine>();
+  MockZenzaiEngine* eng_ptr = local_engine.get();
+  ZenzaiRewriter local_rewriter(&scale_converter, nullptr,
+                                std::move(local_engine));
+
+  GruPenaltyConfig cfg;
+  cfg.enable_gru_rewriter = true;
+  cfg.enable_zenzai_rewriter = true;
+  cfg.neural_engine_mode = "zenzai";
+  cfg.enable_resegmentation = true;
+  cfg.resegment_threshold = 400.0;
+  cfg.zenzai_score_weight = 1200.0;
+  cfg.zenzai_gen_promotion_cost_penalty = 1000.0;
+  WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
+
+  // Part 1: High CONVERSION segment sum (25000+26000=51000) vs lower
+  // PREDICTION cost (42500) must normalize via default_sizes PREDICTION cost
+  // (41800) so worse Zenzai candidate "売女公式" never overrides "倍多項式".
+  eng_ptr->SetScore("ばいたこうしき", "倍多項式", -5.0f);
+  eng_ptr->SetScore("ばいたこうしき", "バイ多項式", -12.0f);
+  eng_ptr->SetScore("ばいたこうしき", "売女公式", -10.0f);
+
+  Segments segs;
+  Segment* s0 = AddSegment(&segs, "ばい", {"倍"});
+  s0->mutable_candidate(0)->cost = 25000;
+  Segment* s1 = AddSegment(&segs, "たこうしき", {"多項式"});
+  s1->mutable_candidate(0)->cost = 26000;
+
+  EXPECT_FALSE(local_rewriter
+                   .CheckResizeSegmentsRequest(
+                       MakeRequest(/*live_conversion=*/false), segs)
+                   .has_value());
+
+  // Part 2: Even when Zenzai Convert() generates unaligned output that
+  // ProposeResizeDetailed cannot split into >= 2 dictionary segments,
+  // CheckResizeSegmentsRequest must never propose a 1-segment collapse.
+  eng_ptr->SetOutput("あいうえおかきく", "ラゲールだよ", -0.5f);
+  eng_ptr->SetScore("あいうえおかきく", "愛上尾書きく", -20.0f);
+  eng_ptr->SetScore("あいうえおかきく", "ラゲールだよ", -0.5f);
+
+  Segments collapse_segs;
+  AddSegment(&collapse_segs, "あいうえ", {"愛上尾"});
+  AddSegment(&collapse_segs, "おかきく", {"書きく"});
+
+  EXPECT_FALSE(local_rewriter
+                   .CheckResizeSegmentsRequest(
+                       MakeRequest(/*live_conversion=*/false), collapse_segs)
+                   .has_value());
+}
+
+TEST_F(ZenzaiRewriterTest,
+       SkipZenzaiRewriterOptionAndReviewLiveRespectsUserSegmentHistory) {
+  GruPenaltyConfig cfg;
+  cfg.enable_zenzai_rewriter = true;
+  cfg.neural_engine_mode = "zenzai";
+  cfg.enable_resegmentation = true;
+  cfg.live_conversion_auto_commit_priority = "gru";
+  WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
+
+  mock_engine_->SetOutput("きょうははしを", "今日は橋を", -0.4f);
+
+  // 1. skip_zenzai_rewriter prevents ShouldHandle, CheckResize, and Rewrite.
+  ConversionRequest::Options skip_opts;
+  skip_opts.skip_zenzai_rewriter = true;
+  const ConversionRequest skip_req =
+      ConversionRequestBuilder().SetOptions(skip_opts).Build();
+  Segments skip_segs;
+  AddSegment(&skip_segs, "きょうは", {"今日は"});
+  AddSegment(&skip_segs, "はしを", {"箸を", "橋を"});
+  EXPECT_FALSE(rewriter_->ShouldHandle(skip_req, skip_segs));
+  EXPECT_FALSE(
+      rewriter_->CheckResizeSegmentsRequest(skip_req, skip_segs).has_value());
+  EXPECT_FALSE(rewriter_->Rewrite(skip_req, &skip_segs));
+  EXPECT_EQ(mock_engine_->convert_calls(), 0);
+  EXPECT_EQ(mock_engine_->score_calls(), 0);
+
+  // 2. ReviewLiveAutoCommit does not flag or clobber a segment already chosen
+  // by USER_SEGMENT_HISTORY_REWRITER.
+  skip_segs.mutable_conversion_segment(1)->mutable_candidate(0)->attributes |=
+      converter::Attribute::USER_SEGMENT_HISTORY_REWRITER;
+  std::vector<bool> flagged;
+  EXPECT_FALSE(rewriter_->ReviewLiveAutoCommit(
+      MakeRequest(/*live_conversion=*/false), 0, "", &skip_segs, &flagged));
+  ASSERT_EQ(flagged.size(), 2);
+  EXPECT_FALSE(flagged[0]);
+  EXPECT_FALSE(flagged[1]);
+  EXPECT_EQ(skip_segs.conversion_segment(1).candidate(0).value, "箸を");
+}
+
+TEST_F(ZenzaiRewriterTest, ReviewLiveAutoCommitDoesNotApplyPersonalNgramBias) {
+  GruPenaltyConfig cfg;
+  cfg.enable_zenzai_rewriter = true;
+  cfg.neural_engine_mode = "auto";
+  cfg.enable_zenzai_personalization = true;
+  cfg.zenzai_personalization_scale = 2.0;
+  cfg.zenzai_personalization_learning_rate = 1.0;
+  cfg.live_conversion_auto_commit_priority = "gru";
+  WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
+
+  // Even after Finish() trains PersonalNgramModel, ReviewLiveAutoCommit must
+  // verify the frozen draft using only the unbiased base Zenzai model so
+  // stale reading n-grams cannot suppress homophone warnings.
+  mock_engine_->SetOutput("せいどはひやくてきに", "精度は飛躍的に", -0.2f);
+  Segments trained_segs;
+  AddSegment(&trained_segs, "せいどは", {"制度は"}, 0, Segment::FIXED_VALUE);
+  AddSegment(&trained_segs, "ひやくてきに", {"飛躍的に"}, 0, Segment::FIXED_VALUE);
+  trained_segs.set_revert_id(123);
+  rewriter_->Finish(MakeRequest(/*live_conversion=*/false), trained_segs);
+
+  Segments review_segs;
+  AddSegment(&review_segs, "せいどは", {"制度は", "精度は"});
+  AddSegment(&review_segs, "ひやくてきに", {"飛躍的に"});
+  std::vector<bool> flagged;
+  EXPECT_TRUE(rewriter_->ReviewLiveAutoCommit(
+      MakeRequest(/*live_conversion=*/false), 0, "向上した", &review_segs,
+      &flagged));
+  ASSERT_EQ(flagged.size(), 2);
+  EXPECT_TRUE(flagged[0]);
+  EXPECT_FALSE(flagged[1]);
+  EXPECT_EQ(mock_engine_->last_request().personal_ngram, nullptr);
+  EXPECT_FLOAT_EQ(mock_engine_->last_request().personalization_scale, 0.0f);
+}
+
+TEST_F(ZenzaiRewriterTest,
+       BuildInitialLeftContextPrefersLongerConsistentPrecedingText) {
+  mock_engine_->SetOutput("かかえていた", "抱えていた");
+
+  Segments review_segs;
+  Segment* hist = review_segs.add_segment();
+  hist->set_segment_type(Segment::HISTORY);
+  hist->set_key("ねっとわーくが");
+  AddCandidate(hist, "ねっとわーくが", "ネットワークが", 1000);
+  AddSegment(&review_segs, "かかえていた", {"抱えていた"});
+
+  commands::Context ctx;
+  ctx.set_preceding_text(
+      "自然言語処理の精度は飛躍的に向上した。特に、自己注意機構は系列データ内の"
+      "長距離依存関係を効率的に捉えることが可能であり、従来の再帰型ニューラル"
+      "ネットワークが");
+
+  ConversionRequest::Options opts;
+  opts.request_type = ConversionRequest::CONVERSION;
+  opts.composer_key_selection = ConversionRequest::CONVERSION_KEY;
+  config::Config cfg;
+  const ConversionRequest req = ConversionRequestBuilder()
+                                    .SetOptions(std::move(opts))
+                                    .SetContextView(ctx)
+                                    .SetConfigView(cfg)
+                                    .Build();
+
+  std::vector<bool> flagged;
+  EXPECT_FALSE(
+      rewriter_->ReviewLiveAutoCommit(req, 0, "", &review_segs, &flagged));
+  EXPECT_EQ(mock_engine_->last_request().prompt.left_context,
+            ctx.preceding_text());
+  EXPECT_GT(Util::CharsLen(mock_engine_->last_request().prompt.left_context),
+            64);
+
+  // Inconsistent/stale preceding text that does not end with history_value()
+  // must fall back to history_value().
+  commands::Context stale_ctx;
+  stale_ctx.set_preceding_text(
+      "まったく別の古い文脈で歴史セグメントと一致しない文字列です。");
+  ConversionRequest::Options stale_opts;
+  stale_opts.request_type = ConversionRequest::CONVERSION;
+  stale_opts.composer_key_selection = ConversionRequest::CONVERSION_KEY;
+  const ConversionRequest stale_req = ConversionRequestBuilder()
+                                          .SetOptions(std::move(stale_opts))
+                                          .SetContextView(stale_ctx)
+                                          .SetConfigView(cfg)
+                                          .Build();
+  EXPECT_FALSE(rewriter_->ReviewLiveAutoCommit(stale_req, 0, "", &review_segs,
+                                               &flagged));
+  EXPECT_EQ(mock_engine_->last_request().prompt.left_context, "ネットワークが");
+}
+
+TEST_F(ZenzaiRewriterTest,
+       ReviewLiveAutoCommitSuppressesDraftPreferredCombinedScore) {
+  mock_engine_->SetOutput("とらえることが", "とらえることが");
+  mock_engine_->SetScore("とらえることが", "捉えることが", -0.87f);
+  mock_engine_->SetScore("とらえることが", "とらえることが", -0.70f);
+
+  Segments review_segs;
+  Segment* s0 = review_segs.add_segment();
+  s0->set_key("とらえる");
+  s0->set_segment_type(Segment::FREE);
+  AddCandidate(s0, "とらえる", "捉える", 3000);
+  AddCandidate(s0, "とらえる", "とらえる", 5500);
+  Segment* s1 = review_segs.add_segment();
+  s1->set_key("ことが");
+  s1->set_segment_type(Segment::FREE);
+  AddCandidate(s1, "ことが", "ことが", 3000);
+
+  std::vector<bool> flagged;
+  EXPECT_FALSE(rewriter_->ReviewLiveAutoCommit(
+      MakeRequest(/*live_conversion=*/false), 0, "", &review_segs, &flagged));
+  ASSERT_EQ(flagged.size(), 2);
+  EXPECT_FALSE(flagged[0]);
+  EXPECT_FALSE(flagged[1]);
+  EXPECT_EQ(review_segs.conversion_segment(0).candidate(0).value, "捉える");
+}
+
+TEST_F(ZenzaiRewriterTest,
+       ReviewLiveAutoCommitSuppressesWeakUnalignedOovOnWellFittingDraft) {
+  mock_engine_->SetOutput("じこちゅういきこうは", "自己中イキ行は");
+  mock_engine_->SetScore("じこちゅういきこうは", "自己注意機構は", -2.2f);
+  mock_engine_->SetScore("じこちゅういきこうは", "自己中イキ行は", -1.2f);
+
+  Segments review_segs;
+  AddSegment(&review_segs, "じこちゅうい", {"自己注意"});
+  AddSegment(&review_segs, "きこうは", {"機構は"});
+
+  std::vector<bool> flagged;
+  EXPECT_FALSE(rewriter_->ReviewLiveAutoCommit(
+      MakeRequest(/*live_conversion=*/false), 0, "", &review_segs, &flagged));
+  ASSERT_EQ(flagged.size(), 2);
+  EXPECT_FALSE(flagged[0]);
+  EXPECT_FALSE(flagged[1]);
+}
+
+TEST_F(ZenzaiRewriterTest,
+       ReviewLiveAutoCommitStillFlagsHomophoneWithLowerCombinedCost) {
+  mock_engine_->SetOutput("せいどは", "精度は");
+  mock_engine_->SetScore("せいどは", "制度は", -3.5f);
+  mock_engine_->SetScore("せいどは", "精度は", -0.1f);
+
+  Segments review_segs;
+  AddSegment(&review_segs, "せいどは", {"制度は", "精度は"});
+
+  std::vector<bool> flagged;
+  EXPECT_TRUE(rewriter_->ReviewLiveAutoCommit(
+      MakeRequest(/*live_conversion=*/false), 0, "向上した", &review_segs,
+      &flagged));
+  ASSERT_EQ(flagged.size(), 1);
+  EXPECT_TRUE(flagged[0]);
 }
 
 }  // namespace

@@ -32,6 +32,7 @@
 #include "renderer/mac/CandidateController.h"
 #include "renderer/mac/CandidateWindow.h"
 #include "renderer/mac/InfolistWindow.h"
+#include "renderer/mac/LiveAlertWindow.h"
 #include "renderer/mac/mac_view_util.h"
 #include "renderer/window_util.h"
 
@@ -104,18 +105,21 @@ int GetBaseScreenHeight() {
 CandidateController::CandidateController()
     : candidate_window_(new mac::CandidateWindow),
       cascading_window_(new mac::CandidateWindow),
-      infolist_window_(new mac::InfolistWindow) {
+      infolist_window_(new mac::InfolistWindow),
+      live_alert_window_(new mac::LiveAlertWindow) {
   candidate_window_->SetWindowLevel(NSPopUpMenuWindowLevel);
   // Cascading window should be over the normal candidate window.
   cascading_window_->SetWindowLevel(NSPopUpMenuWindowLevel + 1);
   // Infolist window should be under the normal candidate window.
   infolist_window_->SetWindowLevel(NSPopUpMenuWindowLevel - 1);
+  live_alert_window_->SetWindowLevel(NSPopUpMenuWindowLevel);
 }
 
 CandidateController::~CandidateController() {
   delete candidate_window_;
   delete cascading_window_;
   delete infolist_window_;
+  delete live_alert_window_;
 }
 
 bool CandidateController::Activate() {
@@ -141,8 +145,26 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
     candidate_window_->Hide();
     cascading_window_->Hide();
     infolist_window_->Hide();
+    live_alert_window_->Hide();
     return true;
   }
+
+  const bool has_candidates =
+      command_.output().has_candidate_window() &&
+      command_.output().candidate_window().candidate_size() > 0;
+  const bool is_live_alert =
+      !has_candidates && command_.output().has_preedit() &&
+      command_.output().preedit().is_live_alert();
+  if (is_live_alert) {
+    candidate_window_->Hide();
+    cascading_window_->Hide();
+    infolist_window_->Hide();
+    live_alert_window_->SetPreedit(command_.output().preedit());
+    AlignWindows();
+    live_alert_window_->Show();
+    return true;
+  }
+  live_alert_window_->Hide();
 
   candidate_window_->SetCandidateWindow(command_.output().candidate_window());
 
@@ -224,6 +246,20 @@ void CandidateController::AlignWindows() {
 
   // Find out the nearest display.
   const mozc::Rect display_rect = GetNearestDisplayRect(preedit_rect);
+
+  const bool has_candidates =
+      command_.output().has_candidate_window() &&
+      command_.output().candidate_window().candidate_size() > 0;
+  if (!has_candidates && command_.output().has_preedit() &&
+      command_.output().preedit().is_live_alert()) {
+    const mozc::Point target_point(preedit_rect.Left(), preedit_rect.Bottom());
+    const mozc::Rect alert_rect =
+        WindowUtil::GetWindowRectForMainWindowFromTargetPointAndPreedit(
+            target_point, preedit_rect, live_alert_window_->GetWindowSize(),
+            mozc::Point(0, 0), display_rect, is_vertical);
+    live_alert_window_->MoveWindow(OriginPointInCocoaCoord(alert_rect));
+    return;
+  }
 
   // Align candidate window.
   // Initialize the position.  We use (left, bottom) of preedit as

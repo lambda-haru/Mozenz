@@ -255,7 +255,10 @@ MozcEngine::MozcEngine(Instance* instance, std::string addonName)
   InitGnomeAppTracker();
 }
 
-MozcEngine::~MozcEngine() { gnomeAppTracker_.reset(); }
+MozcEngine::~MozcEngine() {
+  ClearPreeditOverlay();
+  gnomeAppTracker_.reset();
+}
 
 void MozcEngine::InitGnomeAppTracker() {
   try {
@@ -310,6 +313,23 @@ void MozcEngine::NotifyWindowClosed(const std::string& window_id) {
         std::string("close_window:") + window_id);
     mozc::commands::Output output;
     client_->SendCommandWithContext(command, context, &output);
+  }
+}
+
+bool MozcEngine::IsPreeditOverlayAvailable() const {
+  return gnomeAppTracker_ != nullptr && gnomeAppTracker_->is_service_available();
+}
+
+void MozcEngine::UpdatePreeditOverlay(
+    const GnomeAppTracker::PreeditOverlayPayload& payload) {
+  if (gnomeAppTracker_ != nullptr) {
+    gnomeAppTracker_->SetPreeditOverlay(payload);
+  }
+}
+
+void MozcEngine::ClearPreeditOverlay() {
+  if (gnomeAppTracker_ != nullptr) {
+    gnomeAppTracker_->ClearPreeditOverlay();
   }
 }
  

@@ -36,6 +36,34 @@ TEST(GnomeAppTrackerTest, NullBusIsSafeNoOp) {
   EXPECT_EQ(tracker.focused_window_id(), "");
   EXPECT_FALSE(tracker.is_service_available());
   EXPECT_FALSE(called);
+
+  GnomeAppTracker::PreeditOverlayPayload payload;
+  payload.segments.push_back(
+      {"橋を", GnomeAppTracker::kPreeditFlagHighlight});
+  payload.is_live_alert = true;
+  tracker.SetPreeditOverlay(payload);
+  tracker.ClearPreeditOverlay();
+}
+
+TEST(GnomeAppTrackerTest, OverlayPayloadEqualityChecksFields) {
+  GnomeAppTracker::PreeditOverlayPayload a;
+  a.segments.push_back({"今日は", GnomeAppTracker::kPreeditFlagUnderline});
+  a.segments.push_back({"橋を", GnomeAppTracker::kPreeditFlagHighlight});
+  a.is_live_alert = true;
+  a.hint_text = "⚠ 確認";
+
+  GnomeAppTracker::PreeditOverlayPayload b = a;
+  EXPECT_EQ(a, b);
+  b.segments[1].flags = GnomeAppTracker::kPreeditFlagUnderline;
+  EXPECT_NE(a, b);
+
+  a.alert_diffs.push_back({"橋を", "橋を", "端を"});
+  EXPECT_NE(a, b);
+  b.segments[1].flags = GnomeAppTracker::kPreeditFlagHighlight;
+  b.alert_diffs.push_back({"橋を", "橋を", "端を"});
+  EXPECT_EQ(a, b);
+  b.alert_diffs[0].gru_value = "箸を";
+  EXPECT_NE(a, b);
 }
 
 TEST(GnomeAppTrackerTest, DeduplicatesAndNotifiesOnSameAppWindowChange) {

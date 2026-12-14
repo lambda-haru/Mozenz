@@ -24,6 +24,10 @@ GNOME + Wayland 環境において、現在フォーカス中のアプリケー�
     - `pid` (`i`): クライアント PID
     - `window_id` (`t`): ルートウィンドウ ID（`transient_for` を辿った `Meta.Window.get_id()`）
     - `is_wayland` (`b`): Wayland ネイティブクライアントか否か
+- `SetPreeditOverlay(a(su) segments, a{sv} meta)`
+  - Wayland 等でインラインハイライトが表示できない環境向けに、ハイライト対象文節を含むプリエディットをカーソル付近にフローティング表示します（`flags`: bit 0 = 下線, bit 1 = ハイライト）。
+- `ClearPreeditOverlay()`
+  - フローティング表示を非表示にします。
 
 ### シグナル
 
@@ -37,6 +41,7 @@ GNOME + Wayland 環境において、現在フォーカス中のアプリケー�
 ```bash
 # 単体テスト (GJS)
 gjs -m src/unix/gnome_extension/app_resolver_test.js
+gjs -m src/unix/gnome_extension/preedit_overlay_test.js
 
 # 稼働中の GNOME Shell での D-Bus 確認
 gdbus call --session \

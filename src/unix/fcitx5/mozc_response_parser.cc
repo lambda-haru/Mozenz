@@ -505,7 +505,20 @@ void MozcResponseParser::ParsePreedit(const mozc::commands::Preedit& preedit,
   }
   preedit_text.setCursor(cursor);
 
-  mozc_state->SetPreeditInfo(std::move(preedit_text));
+  std::vector<GnomeAppTracker::LiveAlertDiff> alert_diffs;
+  alert_diffs.reserve(preedit.live_alert_diffs_size());
+  for (const auto& diff : preedit.live_alert_diffs()) {
+    alert_diffs.push_back(GnomeAppTracker::LiveAlertDiff{
+        diff.has_reading() ? diff.reading() : "",
+        diff.has_zenzai_value() ? diff.zenzai_value() : "",
+        diff.has_gru_value() ? diff.gru_value() : "",
+    });
+  }
+
+  mozc_state->SetPreeditInfo(
+      std::move(preedit_text),
+      preedit.has_is_live_alert() && preedit.is_live_alert(),
+      std::move(alert_diffs));
 }
 
 }  // namespace fcitx

@@ -20,6 +20,7 @@ namespace fcitx {
 namespace {
 
 constexpr uint64_t kGetFocusedAppTimeoutUsec = 2000000;  // 2 seconds.
+constexpr uint64_t kOverlayMethodTimeoutUsec = 500000;  // 0.5 seconds.
 
 void RegisterDBusVariantTypesOnce() {
   static std::once_flag once;
@@ -31,6 +32,7 @@ void RegisterDBusVariantTypesOnce() {
     dbus::registerVariantType<uint64_t>();
     dbus::registerVariantType<bool>();
     dbus::registerVariantType<double>();
+    dbus::registerVariantType<std::vector<std::string>>();
   });
 }
 
@@ -103,6 +105,8 @@ GnomeAppTracker::GnomeAppTracker(dbus::Bus* bus,
 }
 
 GnomeAppTracker::~GnomeAppTracker() {
+  ClearPreeditOverlay();
+  pending_overlay_slot_.reset();
   pending_get_slot_.reset();
   signal_match_slot_.reset();
   window_closed_match_slot_.reset();
@@ -111,12 +115,15 @@ GnomeAppTracker::~GnomeAppTracker() {
 }
 
 void GnomeAppTracker::HandleServiceOwnerChanged(const std::string& new_owner) {
+  pending_overlay_slot_.reset();
   pending_get_slot_.reset();
   signal_match_slot_.reset();
   window_closed_match_slot_.reset();
   current_owner_ = new_owner;
   ++generation_;
   signal_seen_in_generation_ = false;
+  overlay_visible_ = false;
+  last_overlay_payload_ = {};
 
   if (new_owner.empty() || bus_ == nullptr || !bus_->isOpen()) {
     UpdateFocusedState("", 0);
@@ -212,6 +219,74 @@ void GnomeAppTracker::UpdateFocusedState(const std::string& raw_app_name,
   if (on_changed_) {
     on_changed_(focused_app_, focused_window_id_);
   }
+}
+
+void GnomeAppTracker::SetPreeditOverlay(const PreeditOverlayPayload& payload) {
+  if (payload.segments.empty() || !is_service_available() ||
+      bus_ == nullptr || !bus_->isOpen()) {
+    return;
+  }
+  if (overlay_visible_ && last_overlay_payload_ == payload) {
+    return;
+  }
+
+  std::vector<dbus::DBusStruct<std::string, uint32_t>> dbus_segments;
+  dbus_segments.reserve(payload.segments.size());
+  for (const auto& seg : payload.segments) {
+    dbus_segments.emplace_back(seg.text, seg.flags);
+  }
+
+  std::vector<dbus::DictEntry<std::string, dbus::Variant>> meta;
+  meta.reserve(12);
+  meta.emplace_back("cursor_bytes", dbus::Variant(payload.cursor_bytes));
+  meta.emplace_back("has_candidate_window",
+                    dbus::Variant(payload.has_candidate_window));
+  meta.emplace_back("is_live_alert", dbus::Variant(payload.is_live_alert));
+  meta.emplace_back("hint_text", dbus::Variant(payload.hint_text));
+  if (!payload.alert_diffs.empty()) {
+    std::vector<std::string> packed_diffs;
+    packed_diffs.reserve(payload.alert_diffs.size() * 3);
+    for (const auto& diff : payload.alert_diffs) {
+      packed_diffs.push_back(diff.reading);
+      packed_diffs.push_back(diff.zenzai_value);
+      packed_diffs.push_back(diff.gru_value);
+    }
+    meta.emplace_back("alert_diffs", dbus::Variant(std::move(packed_diffs)));
+  }
+  meta.emplace_back("cursor_x", dbus::Variant(payload.cursor_x));
+  meta.emplace_back("cursor_y", dbus::Variant(payload.cursor_y));
+  meta.emplace_back("cursor_w", dbus::Variant(payload.cursor_w));
+  meta.emplace_back("cursor_h", dbus::Variant(payload.cursor_h));
+  meta.emplace_back("cursor_relative", dbus::Variant(payload.cursor_relative));
+  meta.emplace_back("cursor_scale", dbus::Variant(payload.cursor_scale));
+  meta.emplace_back("use_shell_cursor",
+                    dbus::Variant(payload.use_shell_cursor));
+
+  auto call = bus_->createMethodCall(current_owner_.c_str(), kObjectPath,
+                                     kInterface, kMethodSetPreeditOverlay);
+  call << dbus_segments << meta;
+  if (!call) {
+    return;
+  }
+  pending_overlay_slot_ = call.callAsync(
+      kOverlayMethodTimeoutUsec, [](dbus::Message&) { return true; });
+  overlay_visible_ = true;
+  last_overlay_payload_ = payload;
+}
+
+void GnomeAppTracker::ClearPreeditOverlay() {
+  if (!overlay_visible_) {
+    return;
+  }
+  overlay_visible_ = false;
+  last_overlay_payload_ = {};
+  if (!is_service_available() || bus_ == nullptr || !bus_->isOpen()) {
+    return;
+  }
+  auto call = bus_->createMethodCall(current_owner_.c_str(), kObjectPath,
+                                     kInterface, kMethodClearPreeditOverlay);
+  pending_overlay_slot_ = call.callAsync(
+      kOverlayMethodTimeoutUsec, [](dbus::Message&) { return true; });
 }
 
 }  // namespace fcitx

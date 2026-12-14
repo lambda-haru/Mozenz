@@ -38,9 +38,11 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
+#include "unix/fcitx5/gnome_app_tracker.h"
 #include "unix/fcitx5/mozc_client_interface.h"
 
 namespace fcitx {
@@ -75,7 +77,9 @@ class MozcState : public InputContextProperty {
   // Displays a 'preedit' string on FCITX UI. This function takes ownership
   // of preedit_info. If the parameter is NULL, hides the string currently
   // displayed.
-  void SetPreeditInfo(Text preedit_info);
+  void SetPreeditInfo(
+      Text preedit_info, bool is_live_alert = false,
+      std::vector<GnomeAppTracker::LiveAlertDiff> alert_diffs = {});
   // Displays an auxiliary message (e.g., an error message, a title of
   // candidate window). If the string is empty (""), hides the message
   // currently being displayed.
@@ -143,6 +147,7 @@ class MozcState : public InputContextProperty {
   void ClearAll();
   void DrawPreeditInfo();
   void DrawAux();
+  void SyncPreeditOverlay();
 
   // Open url_ with a default browser.
   void OpenUrl();
@@ -157,6 +162,9 @@ class MozcState : public InputContextProperty {
   const std::unique_ptr<KeyEventHandler> handler_;
 
   bool displayUsage_ = false;
+  bool is_live_alert_ = false;
+  bool overlay_visible_ = false;
+  std::vector<GnomeAppTracker::LiveAlertDiff> live_alert_diffs_;
   Text preedit_;
   std::string aux_;  // error tooltip, or candidate window title.
   std::string url_;  // URL to be opened by a browser.

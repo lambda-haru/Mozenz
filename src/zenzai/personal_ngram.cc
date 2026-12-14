@@ -111,7 +111,8 @@ uint64_t PersonalNgramModel::ComputeReadingHash(
 
 void PersonalNgramModel::ApplyLogitBias(int32_t prev2, int32_t prev1,
                                         uint64_t reading_hash, float* logits,
-                                        int32_t vocab_size, float scale) const {
+                                        int32_t vocab_size, float scale,
+                                        bool reading_only) const {
   if (logits == nullptr || vocab_size <= 0 || scale <= 0.0f) {
     return;
   }
@@ -127,14 +128,17 @@ void PersonalNgramModel::ApplyLogitBias(int32_t prev2, int32_t prev1,
   };
 
   if (prev1 >= 0) {
-    if (auto it = bigram_.find(prev1); it != bigram_.end()) {
-      apply_vec(it->second, kBigramScale);
-    }
-    if (prev2 >= 0) {
-      const PairKey tri_key{static_cast<uint64_t>(static_cast<uint32_t>(prev2)),
-                            static_cast<uint64_t>(static_cast<uint32_t>(prev1))};
-      if (auto it = trigram_.find(tri_key); it != trigram_.end()) {
-        apply_vec(it->second, kTrigramScale);
+    if (!reading_only) {
+      if (auto it = bigram_.find(prev1); it != bigram_.end()) {
+        apply_vec(it->second, kBigramScale);
+      }
+      if (prev2 >= 0) {
+        const PairKey tri_key{
+            static_cast<uint64_t>(static_cast<uint32_t>(prev2)),
+            static_cast<uint64_t>(static_cast<uint32_t>(prev1))};
+        if (auto it = trigram_.find(tri_key); it != trigram_.end()) {
+          apply_vec(it->second, kTrigramScale);
+        }
       }
     }
     if (reading_hash != 0) {

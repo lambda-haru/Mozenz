@@ -1,0 +1,177 @@
+// Copyright 2026 Haruhiro Obora
+// SPDX-License-Identifier: BSD-3-Clause
+
+import {
+  PREEDIT_FLAG_HIGHLIGHT,
+  PREEDIT_FLAG_UNDERLINE,
+  buildAlertDiffPangoMarkup,
+  buildPreeditPangoMarkup,
+  computeOverlayPosition,
+  escapeMarkupText,
+  normalizeOverlayPayload,
+  unwrapVariant,
+} from './preedit_overlay_helper.js';
+
+function assertEqual(actual, expected, label) {
+  if (actual !== expected) {
+    throw new Error(
+      `Assertion failed [${label}]: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`
+    );
+  }
+}
+
+function assertTrue(cond, label) {
+  if (!cond) {
+    throw new Error(`Assertion failed [${label}]: expected truthy`);
+  }
+}
+
+function assertFalse(cond, label) {
+  if (cond) {
+    throw new Error(`Assertion failed [${label}]: expected falsy`);
+  }
+}
+
+function testEscapeAndMarkup() {
+  assertEqual(
+    escapeMarkupText('<test & "quote">'),
+    '&lt;test &amp; &quot;quote&quot;&gt;',
+    'escape XML entities'
+  );
+
+  const liveMarkup = buildPreeditPangoMarkup(
+    [
+      {text: '今日は', flags: PREEDIT_FLAG_UNDERLINE},
+      {text: '橋を', flags: PREEDIT_FLAG_HIGHLIGHT},
+      {text: '／', flags: 0},
+      {text: '渡る', flags: PREEDIT_FLAG_UNDERLINE},
+    ],
+    {isLiveAlert: true}
+  );
+  assertTrue(
+    liveMarkup.includes('<span underline="single">今日は</span>'),
+    'underline span'
+  );
+  assertTrue(
+    liveMarkup.includes(
+      '<span background="#F59E0B" foreground="#111827" weight="bold">橋を</span>'
+    ),
+    'amber highlight span in live alert'
+  );
+  assertTrue(
+    liveMarkup.includes('<span foreground="#9CA3AF">／</span>'),
+    'separator muted span'
+  );
+
+  const spaceMarkup = buildPreeditPangoMarkup(
+    [{text: '箸を', flags: PREEDIT_FLAG_HIGHLIGHT}],
+    {isLiveAlert: false}
+  );
+  assertTrue(
+    spaceMarkup.includes(
+      '<span background="#3B82F6" foreground="#FFFFFF" weight="bold">箸を</span>'
+    ),
+    'blue highlight span in space conversion'
+  );
+
+  const diffMarkup = buildAlertDiffPangoMarkup([
+    {reading: 'せいど', zenzai: '精度&<1>', gru: '制度'},
+    {reading: 'こうばい', zenzai: '購買', gru: '勾配'},
+  ]);
+  assertTrue(diffMarkup.includes('Zenz'), 'Zenz label included');
+  assertTrue(diffMarkup.includes('GRU'), 'GRU label included');
+  assertTrue(diffMarkup.includes('精度&amp;&lt;1&gt;'), 'escaped zenzai value');
+  assertTrue(diffMarkup.includes('勾配'), 'second gru value');
+}
+
+function testNormalizePayload() {
+  const fakeVariant = (val) => ({recursiveUnpack: () => val});
+  assertEqual(unwrapVariant(fakeVariant('abc')), 'abc', 'unwrapVariant');
+
+  const noHighlight = normalizeOverlayPayload(
+    [['今日は', PREEDIT_FLAG_UNDERLINE]],
+    {has_candidate_window: fakeVariant(false)}
+  );
+  assertFalse(noHighlight.visible, 'hidden when no highlight segment');
+
+  const liveAlert = normalizeOverlayPayload(
+    [
+      ['今日は', PREEDIT_FLAG_UNDERLINE],
+      ['橋を', PREEDIT_FLAG_HIGHLIGHT],
+    ],
+    {
+      has_candidate_window: fakeVariant(false),
+      is_live_alert: fakeVariant(true),
+      hint_text: fakeVariant('⚠ 確認'),
+      alert_diffs: fakeVariant(['はしを', '箸を', '橋を']),
+      cursor_x: fakeVariant(100),
+      cursor_y: fakeVariant(200),
+      cursor_w: fakeVariant(2),
+      cursor_h: fakeVariant(24),
+      use_shell_cursor: fakeVariant(true),
+    }
+  );
+  assertTrue(liveAlert.visible, 'visible when highlight exists');
+  assertTrue(liveAlert.isLiveAlert, 'isLiveAlert preserved');
+  assertEqual(liveAlert.hintText, '⚠ 確認', 'hintText unpacked');
+  assertEqual(liveAlert.alertDiffs.length, 1, 'alertDiffs length');
+  assertEqual(liveAlert.alertDiffs[0].zenzai, '箸を', 'alertDiffs zenzai');
+  assertEqual(liveAlert.alertDiffs[0].gru, '橋を', 'alertDiffs gru');
+  assertEqual(liveAlert.cursorX, 100, 'cursorX unpacked');
+  assertEqual(liveAlert.cursorH, 24, 'cursorH unpacked');
+  assertTrue(liveAlert.useShellCursor, 'useShellCursor unpacked');
+}
+
+function testComputeOverlayPosition() {
+  const monitor = {x: 0, y: 0, width: 1920, height: 1080};
+  const overlay = {width: 240, height: 48};
+
+  // Live alert opens below cursor when space permits.
+  const belowPos = computeOverlayPosition(
+    {x: 300, y: 400, width: 2, height: 22},
+    overlay,
+    monitor,
+    {preferAbove: false}
+  );
+  assertEqual(belowPos.x, 300, 'below x');
+  assertEqual(belowPos.y, 428, 'below y');
+  assertFalse(belowPos.placedAbove, 'placed below');
+
+  // Space conversion opens above cursor to avoid kimpanel below cursor.
+  const abovePos = computeOverlayPosition(
+    {x: 300, y: 400, width: 2, height: 22},
+    overlay,
+    monitor,
+    {preferAbove: true}
+  );
+  assertEqual(abovePos.y, 346, 'above y');
+  assertTrue(abovePos.placedAbove, 'placed above');
+
+  // Near bottom flips above even when preferAbove is false.
+  const flippedAbove = computeOverlayPosition(
+    {x: 1850, y: 1050, width: 2, height: 22},
+    overlay,
+    monitor,
+    {preferAbove: false}
+  );
+  assertTrue(flippedAbove.placedAbove, 'flipped above near bottom');
+  assertEqual(flippedAbove.x, 1920 - 240 - 4, 'clamped right edge');
+
+  // Missing cursor does not land at (0,0).
+  const fallbackPos = computeOverlayPosition(
+    {x: 0, y: 0, width: 0, height: 0},
+    overlay,
+    monitor,
+    {preferAbove: false}
+  );
+  assertTrue(fallbackPos.x > 0 && fallbackPos.y > 0, 'fallback centered on monitor');
+}
+
+function main() {
+  testEscapeAndMarkup();
+  testNormalizePayload();
+  testComputeOverlayPosition();
+  print('ALL preedit_overlay_helper tests PASSED');
+}
+
+main();
