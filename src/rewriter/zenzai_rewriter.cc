@@ -2643,8 +2643,7 @@ bool ZenzaiRewriter::ReviewLiveAutoCommit(
       zenzai::ZenzaiScoreRequest clean_sreq;
       clean_sreq.prompt = prompt;
       clean_sreq.candidates = {draft_text, res.output_text};
-      clean_sreq.timeout_ms =
-          std::min<int32_t>(300, snap.config.zenzai_conversion_timeout_ms);
+      clean_sreq.timeout_ms = snap.config.zenzai_conversion_timeout_ms;
       clean_sreq.personal_ngram = nullptr;
       clean_sreq.personalization_scale = 0.0f;
       const zenzai::ZenzaiScoreResult clean_sres =

@@ -78,6 +78,7 @@ class GruRewriterTest : public mozc::testing::TestWithTempUserProfile {
     absl::SetFlag(&FLAGS_enable_gru_rewriter, true);
     absl::SetFlag(&FLAGS_enable_gru_auto_alpha, true);
     absl::SetFlag(&FLAGS_gru_score_weight, 800.0);
+    absl::SetFlag(&FLAGS_show_gru_score, true);
     for (const char* prof : {"default", "business", "coding", "casual", "creative", "instant"}) {
       config::GruConfigManager::ResetAlphaState(prof);
     }
@@ -90,6 +91,7 @@ class GruRewriterTest : public mozc::testing::TestWithTempUserProfile {
     }
     absl::SetFlag(&FLAGS_gru_config_path, "");
     absl::SetFlag(&FLAGS_enable_gru_auto_alpha, true);
+    absl::SetFlag(&FLAGS_show_gru_score, false);
     config::GruConfigManager::InvalidateConfigCache();
     config::GruConfigManager::ClearAllWindowProfileOverrides();
     TestWithTempUserProfile::TearDown();
@@ -2349,6 +2351,7 @@ TEST_F(GruRewriterTest, AutoAlphaOnlineUpdateDirectionRevertAndPersistence) {
   auto write_cfg = [&](double weight, bool instant) {
     GruPenaltyConfig cfg;
     cfg.enable_gru_rewriter = true;
+    cfg.show_gru_score = true;
     cfg.gru_score_weight = weight;
     cfg.enable_auto_alpha = true;
     cfg.enable_online_learning = false;  // Verify independence from GRU weight training

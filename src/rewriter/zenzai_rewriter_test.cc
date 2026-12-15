@@ -324,6 +324,11 @@ class ZenzaiRewriterTest : public mozc::testing::TestWithTempUserProfile {
 };
 
 TEST_F(ZenzaiRewriterTest, SingleSegmentRerankingTop1AndTop2Plus) {
+  {
+    GruPenaltyConfig cfg;
+    cfg.show_gru_score = true;
+    WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
+  }
   mock_engine_->SetScore("はし", "端", -10.0f);
   mock_engine_->SetScore("はし", "橋", -1.5f);
   mock_engine_->SetScore("はし", "箸", -0.5f);
@@ -792,6 +797,7 @@ TEST_F(ZenzaiRewriterTest, DisableResegmentationSuppressesZenzaiResize) {
 
 TEST_F(ZenzaiRewriterTest, AlwaysZenzaiModeYieldsLiveShouldHandleOnly) {
   GruPenaltyConfig cfg;
+  cfg.show_gru_score = true;
   cfg.neural_engine_mode = "zenzai";
   cfg.zenzai_score_weight = 600.0;
   cfg.zenzai_gen_promotion_cost_penalty = 1200.0;
@@ -880,6 +886,11 @@ TEST_F(ZenzaiRewriterTest, OptionBDoesNotTriggerOnGoodMozcCandidates) {
 
 TEST_F(ZenzaiRewriterTest,
        OptionBPromotesSingleSegmentOovCandidateIncludingSingleCandSpan) {
+  {
+    GruPenaltyConfig cfg;
+    cfg.show_gru_score = true;
+    WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
+  }
   // 1. Poor log-prob per char triggers Option B and promotes Top-1 on normal cost.
   mock_engine_->SetScore("ずんだもん", "頭陀門", -8.0f);
   mock_engine_->SetScore("ずんだもん", "順打問", -8.5f);
@@ -898,6 +909,7 @@ TEST_F(ZenzaiRewriterTest,
   // 2. High Viterbi cost triggers Option B even on a 1-candidate segment
   //    when poor-fit threshold is disabled.
   GruPenaltyConfig cfg;
+  cfg.show_gru_score = true;
   cfg.zenzai_gen_trigger_log_prob_per_char = -5.0;  // Disable poor-fit trigger.
   cfg.zenzai_gen_trigger_viterbi_cost = 9000;
   WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
@@ -925,6 +937,7 @@ TEST_F(ZenzaiRewriterTest,
   mock_engine_->SetOutput("ずんだもん", "ずんだもん", -2.0f);
 
   GruPenaltyConfig cfg;
+  cfg.show_gru_score = true;
   cfg.neural_engine_mode = "zenzai";
   cfg.zenzai_score_weight = 600.0;
   cfg.zenzai_gen_promotion_cost_penalty = 1200.0;
@@ -954,6 +967,11 @@ TEST_F(ZenzaiRewriterTest,
 
 TEST_F(ZenzaiRewriterTest,
        OptionBMultiSegmentAlignsWithoutMergingAndSkipsUnalignable) {
+  {
+    GruPenaltyConfig cfg;
+    cfg.show_gru_score = true;
+    WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
+  }
   // 1. Alignable multi-segment output splits cleanly along kana anchor ('しの').
   mock_engine_->SetScore("わたしのいおり", "私的医療理", -8.0f);
   mock_engine_->SetScore("わたしのいおり", "渡し野医療理", -8.5f);

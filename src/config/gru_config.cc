@@ -791,7 +791,7 @@ std::map<std::string, GruPenaltyConfig> GruConfigManager::GetBuiltinDefaultProfi
   GruPenaltyConfig creative = base_config;
   creative.current_profile = "creative";
   creative.gru_score_weight = 1200.0;
-  creative.resegment_threshold = 400.0;
+  creative.resegment_threshold = 300.0;
   creative.katakana_multiplier = 1.20;
   creative.zenzai_style = "小説・文芸";
   map["creative"] = creative;
@@ -1474,9 +1474,9 @@ int64_t GruConfigManager::GetFileMtime(const std::string& path) {
 std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
   const std::string base_ini = absl::StrFormat(
       "# ==============================================================================\n"
-      "# Mozc GRU 言語モデル リライター 設定ファイル\n"
+      "# Mozenz 言語モデル リライター 設定ファイル\n"
       "# ==============================================================================\n"
-      "# このファイルの設定値を変更・保存すると、Fcitx5 や Mozc の再起動なしで\n"
+      "# このファイルの設定値を変更・保存すると、Fcitx5 や Mozenz の再起動なしで\n"
       "# 次の日本語変換から自動的に反映されます（ホットリロードおよびGUI設定画面と双方向同期）。\n"
       "# ==============================================================================\n"
       "\n"
@@ -1545,8 +1545,8 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
       "# - 確定フィードバックから基準 α を学習し、文脈・確信度に応じて文節ごとに動的微調整します。\n"
       "enable_auto_alpha = %s\n"
       "\n"
-      "# 【変換候補の説明欄への GRU スコア表示】 (初期値: true)\n"
-      "# - true: 候補リストに GRU スコア (GRU:...) を表示, false: 非表示\n"
+      "# 【変換候補の説明欄へのニューラルスコア表示】 (初期値: false)\n"
+      "# - true: 候補リストにスコア内訳 (GRU:... / ZENZ:...) を表示, false: 非表示\n"
       "show_gru_score = %s\n"
       "\n"
       "# 【カタカナのみの候補に対するスコア乗数】 (初期値: 1.3)\n"
@@ -2119,13 +2119,28 @@ void GruConfigManager::EnsureConfigFileExists(const std::string& path) {
   }
   if (content.find("show_gru_score") == std::string::npos) {
     append_content +=
-        "\n# 【変換候補の説明欄への GRU スコア表示】 (初期値: true)\n"
-        "show_gru_score = true\n";
+        "\n# 【変換候補の説明欄へのニューラルスコア表示】 (初期値: false)\n"
+        "show_gru_score = false\n";
+  }
+  if (content.find("katakana_multiplier") == std::string::npos) {
+    append_content +=
+        "\n# 【カタカナのみの候補に対するスコア乗数】 (初期値: 1.3)\n"
+        "katakana_multiplier = 1.30\n";
+  }
+  if (content.find("hiragana_multiplier") == std::string::npos) {
+    append_content +=
+        "\n# 【平仮名のみの候補に対するスコア乗数】 (初期値: 1.1)\n"
+        "hiragana_multiplier = 1.10\n";
   }
   if (content.find("hiragana_length_power") == std::string::npos) {
     append_content +=
         "\n# 【平仮名ペナルティの文字数スケーリング指数】 (初期値: 1.0)\n"
         "hiragana_length_power = 1.0\n";
+  }
+  if (content.find("emoji_penalty") == std::string::npos) {
+    append_content +=
+        "\n# 【絵文字候補に対するペナルティ】 (初期値: 15000.0)\n"
+        "emoji_penalty = 15000.0\n";
   }
   if (content.find("alphabet_multiplier") == std::string::npos) {
     append_content +=
@@ -2270,10 +2285,46 @@ void GruConfigManager::EnsureConfigFileExists(const std::string& path) {
         "\n# 【Zenzai プロンプト形式バージョン】 (初期値: v3)\n"
         "zenzai_prompt_version = v3\n";
   }
+  if (content.find("zenzai_profile") == std::string::npos) {
+    append_content += "zenzai_profile = \n";
+  }
+  if (content.find("zenzai_topic") == std::string::npos) {
+    append_content += "zenzai_topic = \n";
+  }
+  if (content.find("zenzai_style") == std::string::npos) {
+    append_content += "zenzai_style = \n";
+  }
+  if (content.find("zenzai_preference") == std::string::npos) {
+    append_content += "zenzai_preference = \n";
+  }
+  if (content.find("zenzai_max_left_context_chars") == std::string::npos) {
+    append_content += "zenzai_max_left_context_chars = 64\n";
+  }
+  if (content.find("zenzai_max_right_context_chars") == std::string::npos) {
+    append_content += "zenzai_max_right_context_chars = 32\n";
+  }
+  if (content.find("zenzai_threads") == std::string::npos) {
+    append_content += "zenzai_threads = 0\n";
+  }
+  if (content.find("zenzai_gpu_layers") == std::string::npos) {
+    append_content += "zenzai_gpu_layers = -1\n";
+  }
   if (content.find("zenzai_live_latency_budget_ms") == std::string::npos) {
     append_content +=
         "\n# 【Zenzai ライブ変換レイテンシ予算 (ms)】 (初期値: 35)\n"
         "zenzai_live_latency_budget_ms = 35\n";
+  }
+  if (content.find("zenzai_live_timeout_ms") == std::string::npos) {
+    append_content += "zenzai_live_timeout_ms = 120\n";
+  }
+  if (content.find("zenzai_conversion_timeout_ms") == std::string::npos) {
+    append_content += "zenzai_conversion_timeout_ms = 500\n";
+  }
+  if (content.find("zenzai_live_escalation_min_chars") == std::string::npos) {
+    append_content += "zenzai_live_escalation_min_chars = 4\n";
+  }
+  if (content.find("zenzai_live_low_confidence_margin") == std::string::npos) {
+    append_content += "zenzai_live_low_confidence_margin = 250.0\n";
   }
   if (content.find("enable_zenzai_personalization") == std::string::npos) {
     append_content +=
@@ -2286,6 +2337,12 @@ void GruConfigManager::EnsureConfigFileExists(const std::string& path) {
   if (content.find("zenzai_personalization_learning_rate") ==
       std::string::npos) {
     append_content += "zenzai_personalization_learning_rate = 1.00\n";
+  }
+  if (content.find("zenzai_instant_boost") == std::string::npos) {
+    append_content += "zenzai_instant_boost = 4.00\n";
+  }
+  if (content.find("zenzai_user_ngram_path") == std::string::npos) {
+    append_content += "zenzai_user_ngram_path = \n";
   }
   if (content.find("zenzai_score_weight") == std::string::npos) {
     append_content +=
@@ -2438,7 +2495,7 @@ void ApplyConfigKeyValue(GruPenaltyConfig* config,
     return;
   }
   if (key == "show_gru_score") {
-    bool b = true;
+    bool b = false;
     if (absl::SimpleAtob(val, &b)) config->show_gru_score = b;
     return;
   }
@@ -2665,7 +2722,7 @@ void ApplyConfigKeyValue(GruPenaltyConfig* config,
     return;
   }
   if (key == "zenzai_conversion_timeout_ms") {
-    int32_t v = 300;
+    int32_t v = 500;
     if (absl::SimpleAtoi(val, &v) && v >= 1) config->zenzai_conversion_timeout_ms = v;
     return;
   }
@@ -2899,7 +2956,7 @@ void GruConfigManager::ApplyEnvOverrides(GruPenaltyConfig* config) {
     if (absl::SimpleAtob(e, &b)) config->enable_auto_alpha = b;
   }
   if (const char* e = std::getenv("MOZC_GRU_SHOW_SCORE")) {
-    bool b = true;
+    bool b = false;
     if (absl::SimpleAtob(e, &b)) config->show_gru_score = b;
   }
   if (const char* e = std::getenv("MOZC_GRU_KATAKANA_MULTIPLIER")) {

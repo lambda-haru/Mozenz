@@ -558,11 +558,20 @@ TEST_F(GruConfigModeIndicatorTest,
   EXPECT_DOUBLE_EQ(clamped2.zenzai_gen_promotion_cost_penalty, 0.0);
 
   GruPenaltyConfig defaults;
+  EXPECT_FALSE(defaults.show_gru_score);
+  EXPECT_EQ(defaults.zenzai_conversion_timeout_ms, 500);
   EXPECT_DOUBLE_EQ(defaults.resegment_threshold, 400.0);
   EXPECT_DOUBLE_EQ(defaults.zenzai_score_weight, 1200.0);
   EXPECT_DOUBLE_EQ(defaults.zenzai_gru_delta_weight, 400.0);
   EXPECT_EQ(defaults.zenzai_max_beam_candidates, 6);
   EXPECT_DOUBLE_EQ(defaults.zenzai_gen_promotion_cost_penalty, 1000.0);
+
+  const auto builtin_profiles =
+      GruConfigManager::GetBuiltinDefaultProfiles(defaults);
+  ASSERT_NE(builtin_profiles.find("creative"), builtin_profiles.end());
+  EXPECT_DOUBLE_EQ(builtin_profiles.at("creative").resegment_threshold, 300.0);
+  EXPECT_LT(builtin_profiles.at("creative").resegment_threshold,
+            defaults.resegment_threshold);
 }
 
 }  // namespace

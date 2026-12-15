@@ -59,7 +59,7 @@ struct GruPenaltyConfig {
   std::string gru_user_model_path = "";
   double gru_score_weight = 800.0;
   bool enable_auto_alpha = true;
-  bool show_gru_score = true;
+  bool show_gru_score = false;
   double katakana_multiplier = 1.3;
   double hiragana_multiplier = 1.1;
   double hiragana_length_power = 1.0;
@@ -111,7 +111,7 @@ struct GruPenaltyConfig {
   int32_t zenzai_gpu_layers = -1;  // -1 = auto
   int32_t zenzai_live_latency_budget_ms = 35;
   int32_t zenzai_live_timeout_ms = 120;
-  int32_t zenzai_conversion_timeout_ms = 300;
+  int32_t zenzai_conversion_timeout_ms = 500;
   int32_t zenzai_live_escalation_min_chars = 4;
   double zenzai_live_low_confidence_margin = 250.0;
   double zenzai_score_weight = 1200.0;

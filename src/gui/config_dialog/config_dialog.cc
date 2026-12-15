@@ -1061,7 +1061,7 @@ void ConfigDialog::SetupMogruUi() {
     zenzaiGenTriggerLogProbLabel->setText(QString::fromUtf8(
         "発動トリガー 平均対数尤度/文字 (zenzai_gen_trigger_log_prob_per_char):"));
     zenzaiGenTriggerViterbiCostLabel->setText(QString::fromUtf8(
-        "発動トリガー Mozc Viterbiコスト閾値 (zenzai_gen_trigger_viterbi_cost):"));
+        "発動トリガー Mozenz Viterbiコスト閾値 (zenzai_gen_trigger_viterbi_cost):"));
     zenzaiGenPromotionCostPenaltyLabel->setText(QString::fromUtf8(
         "未知語昇格コストオフセット (zenzai_gen_promotion_cost_penalty):"));
 

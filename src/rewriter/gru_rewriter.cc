@@ -67,9 +67,9 @@ ABSL_FLAG(bool, enable_gru_resegmentation, true,
           "Enable GRU-based segment boundary resegmentation.");
 ABSL_FLAG(bool, enable_gru_online_learning, true,
           "Enable in-process online learning from committed user history.");
-ABSL_FLAG(int32_t, gru_resegment_cost_threshold, 600,
+ABSL_FLAG(int32_t, gru_resegment_cost_threshold, 400,
           "Minimum cost improvement required to trigger resegmentation.");
-ABSL_FLAG(bool, show_gru_score, true,
+ABSL_FLAG(bool, show_gru_score, false,
           "Show GRU score in candidate description.");
 ABSL_FLAG(double, gru_score_weight, 800.0,
           "Weight for GRU score combining with Viterbi cost.");

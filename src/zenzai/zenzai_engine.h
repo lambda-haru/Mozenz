@@ -59,8 +59,8 @@ struct ZenzaiRequest {
   PromptInput prompt;
   std::string draft_text;
   const PersonalNgramModel* personal_ngram = nullptr;
-  float personalization_scale = 1.5f;
-  int32_t timeout_ms = 300;
+  float personalization_scale = 2.0f;
+  int32_t timeout_ms = 500;
   int32_t max_new_tokens = 96;
 };
 
@@ -78,8 +78,8 @@ struct ZenzaiScoreRequest {
   PromptInput prompt;
   std::vector<std::string> candidates;
   const PersonalNgramModel* personal_ngram = nullptr;
-  float personalization_scale = 1.5f;
-  int32_t timeout_ms = 120;
+  float personalization_scale = 2.0f;
+  int32_t timeout_ms = 500;
 };
 
 struct ZenzaiScoreResult {

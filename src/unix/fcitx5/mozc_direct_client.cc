@@ -35,7 +35,7 @@ namespace {
 
 std::unique_ptr<mozc::SessionHandler> CreateSessionHandler() {
   absl::SetFlag(&FLAGS_enable_gru_rewriter, true);
-  absl::SetFlag(&FLAGS_show_gru_score, true);
+  absl::SetFlag(&FLAGS_show_gru_score, false);
   absl::SetFlag(&FLAGS_enable_live_conversion, true);
   absl::SetFlag(&FLAGS_enable_zenzai_rewriter, true);
   auto engine =
