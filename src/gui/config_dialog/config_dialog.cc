@@ -1,4 +1,5 @@
 // Copyright 2010-2021, Google Inc.
+// Copyright 2026, Haruhiro Obora.
 // All rights reserved.
 //
 // Redistribution and use in source and binary forms, with or without
@@ -27,551 +28,83 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-// Qt component of configure dialog for Mozc
 #include "gui/config_dialog/config_dialog.h"
 
-#include <QFileDialog>
-#include <QInputDialog>
-#include <QLineEdit>
+#include <QApplication>
+#include <QFont>
+#include <QFrame>
+#include <QGridLayout>
+#include <QGuiApplication>
+#include <QHBoxLayout>
+#include <QHeaderView>
 #include <QLocale>
 #include <QMessageBox>
-#include <QPlainTextEdit>
+#include <QScrollArea>
+#include <QStyle>
+#include <QStyleHints>
+#include <QTableWidgetItem>
+#include <QVBoxLayout>
 #include <algorithm>
-#include <cmath>
-#include <cstdint>
-#include <istream>
-#include <map>
-#include <memory>
-#include <set>
-#include <sstream>
 #include <string>
+#include <vector>
 
-#include "absl/log/check.h"
-#include "absl/log/log.h"
-#include "absl/strings/ascii.h"
-#include "absl/strings/str_join.h"
-#include "absl/strings/str_split.h"
-#include "absl/strings/string_view.h"
-#include "base/config_file_stream.h"
-#include "base/file_util.h"
 #include "client/client.h"
-#include "config/config_handler.h"
 #include "config/conversion_stats.h"
 #include "config/gru_config.h"
-#include "gui/base/stats_config_util.h"
 #include "gui/base/util.h"
-#include "gui/config_dialog/keymap_editor.h"
-#include "gui/config_dialog/roman_table_editor.h"
+#include "gui/config_dialog/advanced_config_dialog.h"
+#include "gui/config_dialog/config_dialog_common.h"
+#include "gui/config_dialog/modern_widgets.h"
+#include "gui/config_dialog/settings_model.h"
 #include "protocol/config.pb.h"
-#include "session/keymap.h"
 
 #if defined(__ANDROID__) || defined(__wasm__)
 #error "This platform is not supported."
 #endif  // __ANDROID__ || __wasm__
 
-#ifdef _WIN32
-// clang-format off
-#include <windows.h>
-#include <QGuiApplication>
-// clang-format on
-
-#include "base/run_level.h"
-#include "gui/base/win_util.h"
-#endif  // _WIN32
-
-#ifdef __APPLE__
-#include "base/mac/mac_util.h"
-#endif  // __APPLE__
-
-namespace {
-template <typename T>
-void Connect(const QList<T*>& objects, const char* signal,
-             const QObject* receiver, const char* slot) {
-  for (typename QList<T*>::const_iterator itr = objects.begin();
-       itr != objects.end(); ++itr) {
-    QObject::connect(*itr, signal, receiver, slot);
-  }
-}
-}  // namespace
-
 namespace mozc {
 namespace gui {
-
-// Qt Style sheet for the config dialog.
-// https://doc.qt.io/qt-6/stylesheet-reference.html
-constexpr absl::string_view kQss = R"(
-QFrame[class="setting-group-layout"] {
-  padding: 0em 1em;
-}
-QFrame[class="setting-group-header"] {
-}
-QFrame[class="setting-group-line"] {
-}
-)";
-
-ConfigDialog::ConfigDialog()
-    : client_(client::ClientFactory::NewClient()),
-      initial_preedit_method_(0),
-      initial_use_keyboard_to_change_preedit_method_(false),
-      initial_use_mode_indicator_(true) {
-  setupUi(this);
-  setStyleSheet(QString::fromUtf8(kQss.data(), kQss.size()));
-
-  // Remove the context help button (question mark button) from the window.
-  Qt::WindowFlags flags = windowFlags();
-  flags &= ~Qt::WindowContextHelpButtonHint;
-  setWindowFlags(flags);
-
-  setWindowModality(Qt::NonModal);
-
-#ifdef _WIN32
-  miscStartupWidget->setVisible(false);
-#endif  // _WIN32
-
-#ifdef __APPLE__
-  miscDefaultIMEWidget->setVisible(false);
-  miscAdministrationWidget->setVisible(false);
-  setWindowTitle(tr("%1 Preferences").arg(GuiUtil::ProductName()));
-#endif  // __APPLE__
-
-#if defined(__linux__)
-  miscDefaultIMEWidget->setVisible(false);
-  miscAdministrationWidget->setVisible(false);
-  miscStartupWidget->setVisible(false);
-#endif  // __linux__
-
-#ifdef NDEBUG
-  // disable logging options
-  miscLoggingWidget->setVisible(false);
-
-#if defined(__linux__)
-  // The "misc" tab has no valid configs on Linux
-  const int misc_tab_index = configDialogTabWidget->indexOf(miscTab);
-  if (misc_tab_index >= 0) {
-    configDialogTabWidget->removeTab(misc_tab_index);
-  }
-#endif  // __linux__
-#endif  // NDEBUG
-
-  suggestionsSizeSpinBox->setRange(1, 9);
-
-  punctuationsSettingComboBox->addItem(QString::fromUtf8("、。"));
-  punctuationsSettingComboBox->addItem(QString::fromUtf8("，．"));
-  punctuationsSettingComboBox->addItem(QString::fromUtf8("、．"));
-  punctuationsSettingComboBox->addItem(QString::fromUtf8("，。"));
-
-  symbolsSettingComboBox->addItem(QString::fromUtf8("「」・"));
-  symbolsSettingComboBox->addItem(QString::fromUtf8("[]／"));
-  symbolsSettingComboBox->addItem(QString::fromUtf8("「」／"));
-  symbolsSettingComboBox->addItem(QString::fromUtf8("[]・"));
-
-  keymapSettingComboBox->addItem(tr("Custom keymap"));
-  keymapSettingComboBox->addItem(tr("ATOK"));
-  keymapSettingComboBox->addItem(tr("MS-IME"));
-  keymapSettingComboBox->addItem(tr("Kotoeri"));
-
-  keymapname_sessionkeymap_map_[tr("ATOK")] = config::Config::ATOK;
-  keymapname_sessionkeymap_map_[tr("MS-IME")] = config::Config::MSIME;
-  keymapname_sessionkeymap_map_[tr("Kotoeri")] = config::Config::KOTOERI;
-
-  inputModeComboBox->addItem(tr("Romaji"));
-  inputModeComboBox->addItem(tr("Kana"));
-#ifdef _WIN32
-  // These options changing the preedit method by a hot key are only
-  // supported by Windows.
-  inputModeComboBox->addItem(tr("Romaji (switchable)"));
-  inputModeComboBox->addItem(tr("Kana (switchable)"));
-#endif  // _WIN32
-
-  spaceCharacterFormComboBox->addItem(tr("Follow input mode"));
-  spaceCharacterFormComboBox->addItem(tr("Fullwidth"));
-  spaceCharacterFormComboBox->addItem(tr("Halfwidth"));
-
-  selectionShortcutModeComboBox->addItem(tr("No shortcut"));
-  selectionShortcutModeComboBox->addItem(tr("1 -- 9"));
-  selectionShortcutModeComboBox->addItem(tr("A -- L"));
-
-  historyLearningLevelComboBox->addItem(tr("Yes"));
-  historyLearningLevelComboBox->addItem(tr("Yes (don't record new data)"));
-  historyLearningLevelComboBox->addItem(tr("No"));
-
-  shiftKeyModeSwitchComboBox->addItem(tr("Off"));
-  shiftKeyModeSwitchComboBox->addItem(tr("Alphanumeric"));
-  shiftKeyModeSwitchComboBox->addItem(tr("Katakana"));
-
-  numpadCharacterFormComboBox->addItem(tr("Follow input mode"));
-  numpadCharacterFormComboBox->addItem(tr("Fullwidth"));
-  numpadCharacterFormComboBox->addItem(tr("Halfwidth"));
-  numpadCharacterFormComboBox->addItem(tr("Direct input"));
-
-  verboseLevelComboBox->addItem(tr("0"));
-  verboseLevelComboBox->addItem(tr("1"));
-  verboseLevelComboBox->addItem(tr("2"));
-
-  yenSignComboBox->addItem(tr("Yen Sign ¥"));
-  yenSignComboBox->addItem(tr("Backslash \\"));
-
-#ifndef __APPLE__
-  // On Windows/Linux, yenSignCombBox can be hidden.
-  yenSignLabel->hide();
-  yenSignComboBox->hide();
-  // On Windows/Linux, useJapaneseLayout checkbox should be invisible.
-  useJapaneseLayout->hide();
-#endif  // !__APPLE__
-
-#ifndef _WIN32
-  // Mode indicator is available only on Windows.
-  useModeIndicator->hide();
-#endif  // !_WIN32
-
-  // Reset texts explicitly for translations.
-  configDialogButtonBox->button(QDialogButtonBox::Ok)->setText(tr("  Ok  "));
-  configDialogButtonBox->button(QDialogButtonBox::Cancel)
-      ->setText(tr("Cancel"));
-  configDialogButtonBox->button(QDialogButtonBox::Apply)->setText(tr("Apply"));
-
-  // signal/slot
-  QObject::connect(configDialogButtonBox, SIGNAL(clicked(QAbstractButton*)),
-                   this, SLOT(clicked(QAbstractButton*)));
-  QObject::connect(clearUserHistoryButton, SIGNAL(clicked()), this,
-                   SLOT(ClearUserHistory()));
-  QObject::connect(editUserDictionaryButton, SIGNAL(clicked()), this,
-                   SLOT(EditUserDictionary()));
-  QObject::connect(editKeymapButton, SIGNAL(clicked()), this,
-                   SLOT(EditKeymap()));
-  QObject::connect(resetToDefaultsButton, SIGNAL(clicked()), this,
-                   SLOT(ResetToDefaults()));
-  QObject::connect(editRomanTableButton, SIGNAL(clicked()), this,
-                   SLOT(EditRomanTable()));
-  QObject::connect(inputModeComboBox, SIGNAL(currentIndexChanged(int)), this,
-                   SLOT(SelectInputModeSetting(int)));
-  QObject::connect(useAutoConversion, SIGNAL(stateChanged(int)), this,
-                   SLOT(SelectAutoConversionSetting(int)));
-  QObject::connect(historySuggestCheckBox, SIGNAL(stateChanged(int)), this,
-                   SLOT(SelectSuggestionSetting(int)));
-  QObject::connect(dictionarySuggestCheckBox, SIGNAL(stateChanged(int)), this,
-                   SLOT(SelectSuggestionSetting(int)));
-  QObject::connect(realtimeConversionCheckBox, SIGNAL(stateChanged(int)), this,
-                   SLOT(SelectSuggestionSetting(int)));
-  QObject::connect(launchAdministrationDialogButton, SIGNAL(clicked()), this,
-                   SLOT(LaunchAdministrationDialog()));
-  QObject::connect(launchAdministrationDialogButtonForUsageStats,
-                   SIGNAL(clicked()), this, SLOT(LaunchAdministrationDialog()));
-  QObject::connect(browseGruModelPathButton, SIGNAL(clicked()), this,
-                   SLOT(BrowseGruModelPath()));
-  QObject::connect(browseGruChardataPathButton, SIGNAL(clicked()), this,
-                   SLOT(BrowseGruChardataPath()));
-  QObject::connect(browseGruUserModelPathButton, SIGNAL(clicked()), this,
-                   SLOT(BrowseGruUserModelPath()));
-  QObject::connect(resetGruUserModelButton, SIGNAL(clicked()), this,
-                   SLOT(ResetGruUserModel()));
-  QObject::connect(browseZenzaiModelPathButton, SIGNAL(clicked()), this,
-                   SLOT(BrowseZenzaiModelPath()));
-  QObject::connect(browseZenzaiUserNgramPathButton, SIGNAL(clicked()), this,
-                   SLOT(BrowseZenzaiUserNgramPath()));
-  QObject::connect(resetZenzaiNgramButton, SIGNAL(clicked()), this,
-                   SLOT(ResetZenzaiUserNgram()));
-  QObject::connect(reloadGruConfigButton, SIGNAL(clicked()), this,
-                   SLOT(ReloadGruConfigFromDisk()));
-
-  SetupMogruUi();
-
-  // Event handlers to enable 'Apply' button.
-  Connect(findChildren<QPushButton*>(), SIGNAL(clicked()), this,
-          SLOT(EnableApplyButton()));
-  Connect(findChildren<QCheckBox*>(), SIGNAL(clicked()), this,
-          SLOT(EnableApplyButton()));
-  Connect(findChildren<QComboBox*>(), SIGNAL(activated(int)), this,
-          SLOT(EnableApplyButton()));
-  Connect(findChildren<QSpinBox*>(), SIGNAL(editingFinished()), this,
-          SLOT(EnableApplyButton()));
-  Connect(findChildren<QSpinBox*>(), SIGNAL(valueChanged(int)), this,
-          SLOT(EnableApplyButton()));
-  Connect(findChildren<QDoubleSpinBox*>(), SIGNAL(editingFinished()), this,
-          SLOT(EnableApplyButton()));
-  Connect(findChildren<QDoubleSpinBox*>(), SIGNAL(valueChanged(double)), this,
-          SLOT(EnableApplyButton()));
-  Connect(findChildren<QLineEdit*>(), SIGNAL(textEdited(QString)), this,
-          SLOT(EnableApplyButton()));
-  Connect(findChildren<QPlainTextEdit*>(), SIGNAL(textChanged()), this,
-          SLOT(EnableApplyButton()));
-  // 'Apply' button is disabled on launching.
-  configDialogButtonBox->button(QDialogButtonBox::Apply)->setEnabled(false);
-
-  // When clicking these messages, CheckBoxs corresponding
-  // to them should be toggled.
-  // We cannot use connect/slot as QLabel doesn't define
-  // clicked slot by default.
-  usageStatsMessage->installEventFilter(this);
-  incognitoModeMessage->installEventFilter(this);
-
-#ifndef _WIN32
-  checkDefaultCheckBox->setVisible(false);
-  checkDefaultLine->setVisible(false);
-  checkDefaultLabel->setVisible(false);
-#endif  // !_WIN32
-
-#ifdef _WIN32
-  launchAdministrationDialogButton->setEnabled(true);
-  // if the current application is not elevated by UAC,
-  // add a shield icon
-  if (!mozc::RunLevel::IsElevatedByUAC()) {
-    const QIcon& vista_shield_icon =
-        QApplication::style()->standardIcon(QStyle::SP_VistaShield);
-    launchAdministrationDialogButton->setIcon(vista_shield_icon);
-    launchAdministrationDialogButtonForUsageStats->setIcon(vista_shield_icon);
-  }
-
-  usageStatsCheckBox->setDisabled(true);
-  usageStatsCheckBox->setVisible(false);
-  usageStatsMessage->setDisabled(true);
-  usageStatsMessage->setVisible(false);
-#else   // _WIN32
-  launchAdministrationDialogButton->setEnabled(false);
-  launchAdministrationDialogButton->setVisible(false);
-  launchAdministrationDialogButtonForUsageStats->setEnabled(false);
-  launchAdministrationDialogButtonForUsageStats->setVisible(false);
-  administrationLine->setVisible(false);
-  administrationLabel->setVisible(false);
-  dictionaryPreloadingAndUACLabel->setVisible(false);
-#endif  // _WIN32
-
-#ifdef __linux__
-  // On Linux, disable all fields for UsageStats
-  usageStatsLabel->setEnabled(false);
-  usageStatsLabel->setVisible(false);
-  usageStatsLine->setEnabled(false);
-  usageStatsLine->setVisible(false);
-  usageStatsMessage->setEnabled(false);
-  usageStatsMessage->setVisible(false);
-  usageStatsCheckBox->setEnabled(false);
-  usageStatsCheckBox->setVisible(false);
-#endif  // __linux__
-
-  GuiUtil::ReplaceWidgetLabels(this);
-
-  Reload();
-
-  gru_config_watch_timer_ = new QTimer(this);
-  QObject::connect(gru_config_watch_timer_, SIGNAL(timeout()), this,
-                   SLOT(CheckGruConfigFileModified()));
-  gru_config_watch_timer_->start(1000);
-
-#ifdef _WIN32
-  IMEHotKeyDisabledCheckBox->setChecked(WinUtil::GetIMEHotKeyDisabled());
-#else   // _WIN32
-  IMEHotKeyDisabledCheckBox->setVisible(false);
-#endif  // _WIN32
-
-#ifdef CHANNEL_DEV
-  usageStatsCheckBox->setEnabled(false);
-#endif  // CHANNEL_DEV
-}
-
-bool ConfigDialog::SetConfig(const config::Config& config) {
-#ifdef __linux__
-  // On Linux, fcitx5-mogru.so runs in-process (use_server=False), so write
-  // config1.db directly via ConfigHandler first to avoid spawning/mismatching
-  // against a system-wide /usr/lib/mozc/mozc_server.
-  config::ConfigHandler::SetConfig(config);
-  return true;
-#else
-  if (!client_->CheckVersionOrRestartServer()) {
-    LOG(WARNING) << "CheckVersionOrRestartServer failed; falling back to "
-                    "direct ConfigHandler::SetConfig";
-    config::ConfigHandler::SetConfig(config);
-    return true;
-  }
-
-  if (!client_->SetConfig(config)) {
-    LOG(WARNING) << "client_->SetConfig failed; falling back to "
-                    "direct ConfigHandler::SetConfig";
-    config::ConfigHandler::SetConfig(config);
-    return true;
-  }
-
-  return true;
-#endif
-}
-
-bool ConfigDialog::GetConfig(config::Config* config) {
-#ifdef __linux__
-  config::ConfigHandler::Reload();
-  *config = config::ConfigHandler::GetCopiedConfig();
-  return true;
-#else
-  if (!client_->CheckVersionOrRestartServer()) {
-    LOG(WARNING) << "CheckVersionOrRestartServer failed; falling back to "
-                    "direct ConfigHandler::GetConfig";
-    config::ConfigHandler::Reload();
-    *config = config::ConfigHandler::GetCopiedConfig();
-    return true;
-  }
-
-  if (!client_->GetConfig(config)) {
-    LOG(WARNING) << "client_->GetConfig failed; falling back to "
-                    "direct ConfigHandler::GetConfig";
-    config::ConfigHandler::Reload();
-    *config = config::ConfigHandler::GetCopiedConfig();
-    return true;
-  }
-
-  return true;
-#endif
-}
-
-void ConfigDialog::Reload() {
-  config::Config config;
-  if (!GetConfig(&config)) {
-    QMessageBox::critical(this, windowTitle(),
-                          tr("Failed to get current config values."));
-  }
-  ConvertFromProto(config);
-  ReloadGruConfigFromDisk();
-
-  SelectAutoConversionSetting(static_cast<int>(config.use_auto_conversion()));
-
-  initial_preedit_method_ = static_cast<int>(config.preedit_method());
-  initial_use_keyboard_to_change_preedit_method_ =
-      config.use_keyboard_to_change_preedit_method();
-  initial_use_mode_indicator_ = config.use_mode_indicator();
-}
-
-bool ConfigDialog::Update() {
-  config::Config config;
-  ConvertToProto(&config);
-
-  if (config.session_keymap() == config::Config::CUSTOM &&
-      config.custom_keymap_table().empty()) {
-    QMessageBox::warning(this, windowTitle(),
-                         tr("The current custom keymap table is empty. "
-                            "When custom keymap is selected, "
-                            "you must customize it."));
-    return false;
-  }
-
-#if defined(_WIN32)
-  if ((initial_preedit_method_ != static_cast<int>(config.preedit_method())) ||
-      (initial_use_keyboard_to_change_preedit_method_ !=
-       config.use_keyboard_to_change_preedit_method())) {
-    QMessageBox::information(this, windowTitle(),
-                             tr("Romaji/Kana setting is enabled from"
-                                " new applications."));
-    initial_preedit_method_ = static_cast<int>(config.preedit_method());
-    initial_use_keyboard_to_change_preedit_method_ =
-        config.use_keyboard_to_change_preedit_method();
-  }
-#endif  // _WIN32
-
-#ifdef _WIN32
-  if (initial_use_mode_indicator_ != config.use_mode_indicator()) {
-    QMessageBox::information(this, windowTitle(),
-                             tr("Input mode indicator setting is enabled from"
-                                " new applications."));
-    initial_use_mode_indicator_ = config.use_mode_indicator();
-  }
-#endif  // _WIN32
-
-  if (!SetConfig(config)) {
-    QMessageBox::critical(this, windowTitle(), tr("Failed to update config"));
-  }
-
-  if (!SaveGruConfigFromUi()) {
-    QMessageBox::warning(this, windowTitle(),
-                         tr("Failed to save Mozenz configuration to "
-                            "mozenz_config.ini."));
-  }
-
-#ifndef __linux__
-  if (client_->CheckVersionOrRestartServer()) {
-    client_->Reload();
-  }
-#endif
-
-#ifdef _WIN32
-  if (!WinUtil::SetIMEHotKeyDisabled(IMEHotKeyDisabledCheckBox->isChecked())) {
-    // Do not show any dialog here, since this operation will not fail
-    // in almost all cases.
-    // TODO(taku): better to show dialog?
-    LOG(ERROR) << "Failed to update IME HotKey status";
-  }
-#endif  // _WIN32
-
-#ifdef __APPLE__
-  if (startupCheckBox->isChecked()) {
-    if (!MacUtil::CheckPrelauncherLoginItemStatus()) {
-      MacUtil::AddPrelauncherLoginItem();
-    }
-  } else {
-    if (MacUtil::CheckPrelauncherLoginItemStatus()) {
-      MacUtil::RemovePrelauncherLoginItem();
-    }
-  }
-#endif  // __APPLE__
-
-  configDialogButtonBox->button(QDialogButtonBox::Apply)->setEnabled(false);
-  return true;
-}
-
-void ConfigDialog::SetSendStatsCheckBox() {
-  // On windows, usage_stats flag is managed by
-  // administration_dialog. http://b/2889759
-#ifndef _WIN32
-  const bool val = StatsConfigUtil::IsEnabled();
-  usageStatsCheckBox->setChecked(val);
-#endif  // _WIN32
-}
-
-void ConfigDialog::GetSendStatsCheckBox() const {
-  // On windows, usage_stats flag is managed by
-  // administration_dialog. http://b/2889759
-#ifndef _WIN32
-  const bool val = usageStatsCheckBox->isChecked();
-  StatsConfigUtil::SetEnabled(val);
-#endif  // _WIN32
-}
-
-#define SET_COMBOBOX(combobox, enumname, field)                    \
-  do {                                                             \
-    (combobox)->setCurrentIndex(static_cast<int>(config.field())); \
-  } while (0)
-
-#define SET_CHECKBOX(checkbox, field)       \
-  do {                                      \
-    (checkbox)->setChecked(config.field()); \
-  } while (0)
-
-#define GET_COMBOBOX(combobox, enumname, field)                              \
-  do {                                                                       \
-    config->set_##field(                                                     \
-        static_cast<config::Config_##enumname>((combobox)->currentIndex())); \
-  } while (0)
-
-#define GET_CHECKBOX(checkbox, field)             \
-  do {                                            \
-    config->set_##field((checkbox)->isChecked()); \
-  } while (0)
-
 namespace {
-static constexpr int kPreeditMethodSize = 2;
 
-void SetComboboxForPreeditMethod(const config::Config& config,
-                                 QComboBox* combobox) {
+constexpr int kPreeditMethodSize = 2;
+
+bool DetectJapaneseUi() {
+  return QLocale::system().language() == QLocale::Japanese ||
+         QLocale().language() == QLocale::Japanese;
+}
+
+QString LText(bool is_ja, const char* ja, const char* en) {
+  return QString::fromUtf8(is_ja ? ja : en);
+}
+
+void UpdateBundledBadgeAndToggle(ToggleSwitch* toggle, QLabel* badge,
+                                 BundledSettingState st, bool is_ja) {
+  if (toggle != nullptr) {
+    toggle->SetCheckedImmediate(st != BundledSettingState::kOff);
+  }
+  if (badge == nullptr) return;
+  if (st == BundledSettingState::kPartialCustom) {
+    badge->setText(LText(is_ja, "一部カスタム", "Partial"));
+    SetBadgeTone(badge, "warning");
+    badge->setVisible(true);
+  } else {
+    badge->setVisible(false);
+  }
+}
+
+void SetPreeditComboFromProto(const config::Config& config, QComboBox* combo) {
   int index = static_cast<int>(config.preedit_method());
 #ifdef _WIN32
   if (config.use_keyboard_to_change_preedit_method()) {
     index += kPreeditMethodSize;
   }
 #endif  // _WIN32
-  combobox->setCurrentIndex(index);
+  combo->setCurrentIndex(index);
 }
 
-void GetComboboxForPreeditMethod(const QComboBox* combobox,
-                                 config::Config* config) {
-  int index = combobox->currentIndex();
+void ApplyPreeditComboToProto(const QComboBox* combo, config::Config* config) {
+  const int index = combo->currentIndex();
   if (index >= kPreeditMethodSize) {
-    // |use_keyboard_to_change_preedit_method| should be true and
-    // |index| should be adjusted to smaller than kPreeditMethodSize.
     config->set_preedit_method(
         static_cast<config::Config_PreeditMethod>(index - kPreeditMethodSize));
     config->set_use_keyboard_to_change_preedit_method(true);
@@ -581,1936 +114,1587 @@ void GetComboboxForPreeditMethod(const QComboBox* combobox,
     config->set_use_keyboard_to_change_preedit_method(false);
   }
 }
+
 }  // namespace
 
-// TODO(taku)
-// Actually ConvertFromProto and ConvertToProto are almost the same.
-// The difference only SET_ and GET_. We would like to unify the twos.
-void ConfigDialog::ConvertFromProto(const config::Config& config) {
-  base_config_ = config;
-  // tab1
-  SetComboboxForPreeditMethod(config, inputModeComboBox);
-  SET_COMBOBOX(punctuationsSettingComboBox, PunctuationMethod,
-               punctuation_method);
-  SET_COMBOBOX(symbolsSettingComboBox, SymbolMethod, symbol_method);
-  SET_COMBOBOX(spaceCharacterFormComboBox, FundamentalCharacterForm,
-               space_character_form);
-  SET_COMBOBOX(selectionShortcutModeComboBox, SelectionShortcut,
-               selection_shortcut);
-  SET_COMBOBOX(numpadCharacterFormComboBox, NumpadCharacterForm,
-               numpad_character_form);
-  SET_COMBOBOX(keymapSettingComboBox, SessionKeymap, session_keymap);
+ConfigDialog::ConfigDialog()
+    : ConfigDialog(client::ClientFactory::NewClient()) {}
 
-  custom_keymap_table_ = config.custom_keymap_table();
-  custom_roman_table_ = config.custom_roman_table();
+ConfigDialog::ConfigDialog(std::unique_ptr<client::ClientInterface> client)
+    : client_(std::move(client)),
+      model_avail_(DetectLocalComputeTierModelAvailability()),
+      is_ja_(DetectJapaneseUi()) {
+  setObjectName(QStringLiteral("MainSettingsDialog"));
+  Qt::WindowFlags flags = windowFlags();
+  flags &= ~Qt::WindowContextHelpButtonHint;
+  setWindowFlags(flags);
+  setWindowModality(Qt::NonModal);
 
-  // tab2
-  SET_COMBOBOX(historyLearningLevelComboBox, HistoryLearningLevel,
-               history_learning_level);
-  SET_CHECKBOX(singleKanjiConversionCheckBox, use_single_kanji_conversion);
-  SET_CHECKBOX(symbolConversionCheckBox, use_symbol_conversion);
-  SET_CHECKBOX(emoticonConversionCheckBox, use_emoticon_conversion);
-  SET_CHECKBOX(dateConversionCheckBox, use_date_conversion);
-  SET_CHECKBOX(emojiConversionCheckBox, use_emoji_conversion);
-  SET_CHECKBOX(numberConversionCheckBox, use_number_conversion);
-  SET_CHECKBOX(calculatorCheckBox, use_calculator);
-  SET_CHECKBOX(t13nConversionCheckBox, use_t13n_conversion);
-  SET_CHECKBOX(zipcodeConversionCheckBox, use_zip_code_conversion);
-  SET_CHECKBOX(spellingCorrectionCheckBox, use_spelling_correction);
-
-  // InfoListConfig
-  localUsageDictionaryCheckBox->setChecked(
-      config.information_list_config().use_local_usage_dictionary());
-
-  // tab3
-  SET_CHECKBOX(autoSwitchCompositionMode, auto_switch_composition_mode);
-
-  SET_CHECKBOX(useAutoConversion, use_auto_conversion);
-  kutenCheckBox->setChecked(config.auto_conversion_key() &
-                            config::Config::AUTO_CONVERSION_KUTEN);
-  toutenCheckBox->setChecked(config.auto_conversion_key() &
-                             config::Config::AUTO_CONVERSION_TOUTEN);
-  questionMarkCheckBox->setChecked(
-      config.auto_conversion_key() &
-      config::Config::AUTO_CONVERSION_QUESTION_MARK);
-  exclamationMarkCheckBox->setChecked(
-      config.auto_conversion_key() &
-      config::Config::AUTO_CONVERSION_EXCLAMATION_MARK);
-
-  SET_COMBOBOX(shiftKeyModeSwitchComboBox, ShiftKeyModeSwitch,
-               shift_key_mode_switch);
-
-  SET_CHECKBOX(useJapaneseLayout, use_japanese_layout);
-
-  SET_CHECKBOX(useModeIndicator, use_mode_indicator);
-
-  // tab4
-  SET_CHECKBOX(historySuggestCheckBox, use_history_suggest);
-  SET_CHECKBOX(dictionarySuggestCheckBox, use_dictionary_suggest);
-  SET_CHECKBOX(realtimeConversionCheckBox, use_realtime_conversion);
-
-  suggestionsSizeSpinBox->setValue(
-      std::clamp<int>(config.suggestions_size(), 1, 9));
-
-  // tab5
-  SetSendStatsCheckBox();
-  SET_CHECKBOX(incognitoModeCheckBox, incognito_mode);
-  SET_CHECKBOX(presentationModeCheckBox, presentation_mode);
-
-  // tab6
-  SET_COMBOBOX(verboseLevelComboBox, int, verbose_level);
-  SET_CHECKBOX(checkDefaultCheckBox, check_default);
-  SET_COMBOBOX(yenSignComboBox, YenSignCharacter, yen_sign_character);
-
-  characterFormEditor->Load(config);
+  resize(860, 700);
+  setMinimumSize(700, 520);
 
 #ifdef __APPLE__
-  startupCheckBox->setChecked(MacUtil::CheckPrelauncherLoginItemStatus());
-#endif  // __APPLE__
+  setWindowTitle(
+      is_ja_ ? QString::fromUtf8("%1 環境設定").arg(GuiUtil::ProductName())
+             : tr("%1 Preferences").arg(GuiUtil::ProductName()));
+#else
+  setWindowTitle(
+      is_ja_ ? QString::fromUtf8("%1 設定").arg(GuiUtil::ProductName())
+             : tr("%1 Settings").arg(GuiUtil::ProductName()));
+#endif
+
+  BuildUi();
+  ApplyTheme();
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+  if (QStyleHints* hints = QGuiApplication::styleHints()) {
+    QObject::connect(hints, &QStyleHints::colorSchemeChanged, this,
+                     [this](Qt::ColorScheme) { ApplyTheme(); });
+  }
+#endif
+
+  ReloadFromDisk();
+
+  config_watch_timer_ = new QTimer(this);
+  QObject::connect(config_watch_timer_, &QTimer::timeout, this,
+                   &ConfigDialog::OnCheckConfigModified);
+  config_watch_timer_->start(1000);
 }
 
-void ConfigDialog::ConvertToProto(config::Config* config) const {
-  *config = base_config_;
-
-  // tab1
-  GetComboboxForPreeditMethod(inputModeComboBox, config);
-  GET_COMBOBOX(punctuationsSettingComboBox, PunctuationMethod,
-               punctuation_method);
-  GET_COMBOBOX(symbolsSettingComboBox, SymbolMethod, symbol_method);
-  GET_COMBOBOX(spaceCharacterFormComboBox, FundamentalCharacterForm,
-               space_character_form);
-  GET_COMBOBOX(selectionShortcutModeComboBox, SelectionShortcut,
-               selection_shortcut);
-  GET_COMBOBOX(numpadCharacterFormComboBox, NumpadCharacterForm,
-               numpad_character_form);
-  GET_COMBOBOX(keymapSettingComboBox, SessionKeymap, session_keymap);
-
-  config->set_custom_keymap_table(custom_keymap_table_);
-
-  config->clear_custom_roman_table();
-  if (!custom_roman_table_.empty()) {
-    config->set_custom_roman_table(custom_roman_table_);
+void ConfigDialog::changeEvent(QEvent* event) {
+  QDialog::changeEvent(event);
+  if (!is_applying_theme_ &&
+      (event->type() == QEvent::ApplicationPaletteChange ||
+       event->type() == QEvent::ThemeChange ||
+       event->type() == QEvent::PaletteChange)) {
+    ApplyTheme();
   }
-
-  // tab2
-  GET_COMBOBOX(historyLearningLevelComboBox, HistoryLearningLevel,
-               history_learning_level);
-  GET_CHECKBOX(singleKanjiConversionCheckBox, use_single_kanji_conversion);
-  GET_CHECKBOX(symbolConversionCheckBox, use_symbol_conversion);
-  GET_CHECKBOX(emoticonConversionCheckBox, use_emoticon_conversion);
-  GET_CHECKBOX(dateConversionCheckBox, use_date_conversion);
-  GET_CHECKBOX(emojiConversionCheckBox, use_emoji_conversion);
-  GET_CHECKBOX(numberConversionCheckBox, use_number_conversion);
-  GET_CHECKBOX(calculatorCheckBox, use_calculator);
-  GET_CHECKBOX(t13nConversionCheckBox, use_t13n_conversion);
-  GET_CHECKBOX(zipcodeConversionCheckBox, use_zip_code_conversion);
-  GET_CHECKBOX(spellingCorrectionCheckBox, use_spelling_correction);
-
-  // InformationListConfig
-  config->mutable_information_list_config()->set_use_local_usage_dictionary(
-      localUsageDictionaryCheckBox->isChecked());
-
-  // tab3
-  GET_CHECKBOX(autoSwitchCompositionMode, auto_switch_composition_mode);
-
-  GET_CHECKBOX(useAutoConversion, use_auto_conversion);
-
-  GET_CHECKBOX(useJapaneseLayout, use_japanese_layout);
-
-  GET_CHECKBOX(useModeIndicator, use_mode_indicator);
-
-  uint32_t auto_conversion_key = 0;
-  if (kutenCheckBox->isChecked()) {
-    auto_conversion_key |= config::Config::AUTO_CONVERSION_KUTEN;
-  }
-  if (toutenCheckBox->isChecked()) {
-    auto_conversion_key |= config::Config::AUTO_CONVERSION_TOUTEN;
-  }
-  if (questionMarkCheckBox->isChecked()) {
-    auto_conversion_key |= config::Config::AUTO_CONVERSION_QUESTION_MARK;
-  }
-  if (exclamationMarkCheckBox->isChecked()) {
-    auto_conversion_key |= config::Config::AUTO_CONVERSION_EXCLAMATION_MARK;
-  }
-  config->set_auto_conversion_key(auto_conversion_key);
-
-  GET_COMBOBOX(shiftKeyModeSwitchComboBox, ShiftKeyModeSwitch,
-               shift_key_mode_switch);
-
-  // tab4
-  GET_CHECKBOX(historySuggestCheckBox, use_history_suggest);
-  GET_CHECKBOX(dictionarySuggestCheckBox, use_dictionary_suggest);
-  GET_CHECKBOX(realtimeConversionCheckBox, use_realtime_conversion);
-
-  config->set_suggestions_size(
-      static_cast<uint32_t>(suggestionsSizeSpinBox->value()));
-
-  // tab5
-  GetSendStatsCheckBox();
-  GET_CHECKBOX(incognitoModeCheckBox, incognito_mode);
-  GET_CHECKBOX(presentationModeCheckBox, presentation_mode);
-
-  // tab6
-  config->set_verbose_level(verboseLevelComboBox->currentIndex());
-  GET_CHECKBOX(checkDefaultCheckBox, check_default);
-  GET_COMBOBOX(yenSignComboBox, YenSignCharacter, yen_sign_character);
-
-  characterFormEditor->Save(config);
 }
 
-#undef SET_COMBOBOX
-#undef SET_CHECKBOX
-#undef GET_COMBOBOX
-#undef GET_CHECKBOX
+void ConfigDialog::ApplyTheme() {
+  if (is_applying_theme_) return;
+  is_applying_theme_ = true;
+  const QString qss = BuildSettingsDialogStyleSheet(QApplication::palette());
+  if (styleSheet() != qss) {
+    setStyleSheet(qss);
+  }
+  is_applying_theme_ = false;
+}
 
-void ConfigDialog::clicked(QAbstractButton* button) {
-  switch (configDialogButtonBox->buttonRole(button)) {
+void ConfigDialog::BuildUi() {
+  auto* root_layout = new QVBoxLayout(this);
+  root_layout->setContentsMargins(0, 0, 0, 0);
+  root_layout->setSpacing(0);
+
+  auto* body_layout = new QHBoxLayout();
+  body_layout->setContentsMargins(0, 0, 0, 0);
+  body_layout->setSpacing(0);
+
+  // Left sidebar
+  auto* sidebar_pane = new QWidget(this);
+  sidebar_pane->setObjectName(QStringLiteral("SidebarPane"));
+  sidebar_pane->setFixedWidth(210);
+  auto* sidebar_layout = new QVBoxLayout(sidebar_pane);
+  sidebar_layout->setContentsMargins(14, 18, 14, 14);
+  sidebar_layout->setSpacing(10);
+
+  auto* brand_box = new QVBoxLayout();
+  brand_box->setContentsMargins(6, 0, 6, 6);
+  brand_box->setSpacing(2);
+  auto* brand_title = new QLabel(GuiUtil::ProductName(), sidebar_pane);
+  brand_title->setObjectName(QStringLiteral("SidebarBrandTitle"));
+  QFont btf = brand_title->font();
+  btf.setPointSizeF(btf.pointSizeF() + 4.0);
+  brand_title->setFont(btf);
+  auto* brand_sub = new QLabel(
+      LText(is_ja_, "日本語入力システム", "Japanese Input"), sidebar_pane);
+  brand_sub->setObjectName(QStringLiteral("SidebarBrandSubtitle"));
+  QFont bsf = brand_sub->font();
+  bsf.setPointSizeF(std::max(8.5, bsf.pointSizeF() - 1.5));
+  brand_sub->setFont(bsf);
+  brand_box->addWidget(brand_title);
+  brand_box->addWidget(brand_sub);
+  sidebar_layout->addLayout(brand_box);
+
+  sidebar_nav_ = new QListWidget(sidebar_pane);
+  sidebar_nav_->setObjectName(QStringLiteral("SidebarNav"));
+  sidebar_nav_->setSpacing(2);
+  sidebar_nav_->addItem(LText(is_ja_, "基本・入力", "Basics & Input"));
+  sidebar_nav_->addItem(LText(is_ja_, "AI・ライブ変換", "AI & Live"));
+  sidebar_nav_->addItem(LText(is_ja_, "プロファイル", "Profiles"));
+  sidebar_nav_->addItem(LText(is_ja_, "辞書・学習", "Dictionary & Learning"));
+  sidebar_layout->addWidget(sidebar_nav_, 1);
+
+  auto* sidebar_divider = new QFrame(sidebar_pane);
+  sidebar_divider->setObjectName(QStringLiteral("SettingDivider"));
+  sidebar_divider->setFixedHeight(1);
+  sidebar_layout->addWidget(sidebar_divider);
+
+  advanced_settings_button_ = new QPushButton(
+      LText(is_ja_, "詳細設定...", "Advanced Settings..."), sidebar_pane);
+  advanced_settings_button_->setToolTip(
+      LText(is_ja_,
+            "すべての専門パラメータや従来の9タブ設定画面を開きます",
+            "Open the full 9-tab configuration dialog with all expert options"));
+  sidebar_layout->addWidget(advanced_settings_button_);
+  QObject::connect(advanced_settings_button_, &QPushButton::clicked, this,
+                   &ConfigDialog::OnOpenAdvancedSettings);
+
+  body_layout->addWidget(sidebar_pane);
+
+  // Right page stack
+  page_stack_ = new QStackedWidget(this);
+  page_stack_->addWidget(BuildBasicsPage());
+  page_stack_->addWidget(BuildAiLivePage());
+  page_stack_->addWidget(BuildProfilesPage());
+  page_stack_->addWidget(BuildDictionaryLearningPage());
+  body_layout->addWidget(page_stack_, 1);
+
+  QObject::connect(sidebar_nav_, &QListWidget::currentRowChanged,
+                   page_stack_, &QStackedWidget::setCurrentIndex);
+  sidebar_nav_->setCurrentRow(0);
+
+  root_layout->addLayout(body_layout, 1);
+
+  // Bottom footer
+  auto* footer_widget = new QWidget(this);
+  footer_widget->setObjectName(QStringLiteral("FooterBar"));
+  auto* footer_layout = new QHBoxLayout(footer_widget);
+  footer_layout->setContentsMargins(16, 10, 16, 10);
+  footer_layout->setSpacing(10);
+
+  reset_defaults_button_ = new QPushButton(
+      LText(is_ja_, "初期値に戻す", "Reset to defaults"), footer_widget);
+  QObject::connect(reset_defaults_button_, &QPushButton::clicked, this,
+                   &ConfigDialog::OnResetToDefaults);
+  footer_layout->addWidget(reset_defaults_button_);
+  footer_layout->addStretch(1);
+
+  button_box_ = new QDialogButtonBox(
+      QDialogButtonBox::Ok | QDialogButtonBox::Cancel | QDialogButtonBox::Apply,
+      footer_widget);
+  if (QPushButton* ok_btn = button_box_->button(QDialogButtonBox::Ok)) {
+    ok_btn->setObjectName(QStringLiteral("PrimaryButton"));
+    ok_btn->setText(LText(is_ja_, "OK", "OK"));
+  }
+  if (QPushButton* cancel_btn = button_box_->button(QDialogButtonBox::Cancel)) {
+    cancel_btn->setText(LText(is_ja_, "キャンセル", "Cancel"));
+  }
+  if (QPushButton* apply_btn = button_box_->button(QDialogButtonBox::Apply)) {
+    apply_btn->setText(LText(is_ja_, "適用", "Apply"));
+    apply_btn->setEnabled(false);
+  }
+  QObject::connect(button_box_, &QDialogButtonBox::clicked, this,
+                   &ConfigDialog::OnButtonBoxClicked);
+  footer_layout->addWidget(button_box_);
+
+  root_layout->addWidget(footer_widget);
+}
+
+QWidget* ConfigDialog::WrapInScrollPage(const QString& title,
+                                        const QString& subtitle,
+                                        QWidget* body) {
+  auto* scroll = new QScrollArea(this);
+  scroll->setObjectName(QStringLiteral("PageScrollArea"));
+  scroll->setFrameShape(QFrame::NoFrame);
+  scroll->setWidgetResizable(true);
+
+  auto* contents = new QWidget(scroll);
+  contents->setObjectName(QStringLiteral("PageScrollContents"));
+  auto* layout = new QVBoxLayout(contents);
+  layout->setContentsMargins(24, 20, 24, 24);
+  layout->setSpacing(12);
+
+  auto* title_label = new QLabel(title, contents);
+  title_label->setObjectName(QStringLiteral("PageTitle"));
+  QFont tf = title_label->font();
+  tf.setPointSizeF(tf.pointSizeF() + 4.0);
+  tf.setWeight(QFont::Bold);
+  title_label->setFont(tf);
+  layout->addWidget(title_label);
+
+  auto* sub_label = new QLabel(subtitle, contents);
+  sub_label->setObjectName(QStringLiteral("PageSubtitle"));
+  sub_label->setWordWrap(true);
+  layout->addWidget(sub_label);
+
+  layout->addSpacing(4);
+  if (body != nullptr) {
+    body->setParent(contents);
+    layout->addWidget(body);
+  }
+  layout->addStretch(1);
+
+  scroll->setWidget(contents);
+  return scroll;
+}
+
+QWidget* ConfigDialog::BuildBasicsPage() {
+  auto* body = new QWidget();
+  auto* layout = new QVBoxLayout(body);
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(10);
+
+  // Section 1: Input & Keymap
+  layout->addWidget(CreateSectionTitleLabel(
+      LText(is_ja_, "入力方式とキー設定", "Input Method & Keymap"), body));
+  auto* input_card = new SettingCard(body);
+
+  auto* input_mode_wrap = new QWidget();
+  auto* input_mode_row = new QHBoxLayout(input_mode_wrap);
+  input_mode_row->setContentsMargins(0, 0, 0, 0);
+  input_mode_row->setSpacing(8);
+  input_mode_combo_ = new QComboBox();
+  input_mode_combo_->addItem(LText(is_ja_, "ローマ字入力", "Romaji"));
+  input_mode_combo_->addItem(LText(is_ja_, "かな入力", "Kana"));
+#ifdef _WIN32
+  input_mode_combo_->addItem(
+      LText(is_ja_, "ローマ字入力 (切替可)", "Romaji (switchable)"));
+  input_mode_combo_->addItem(
+      LText(is_ja_, "かな入力 (切替可)", "Kana (switchable)"));
+#endif  // _WIN32
+  edit_roman_table_button_ =
+      new QPushButton(LText(is_ja_, "編集...", "Edit..."));
+  input_mode_row->addWidget(input_mode_combo_);
+  input_mode_row->addWidget(edit_roman_table_button_);
+  input_card->AddControlRow(
+      LText(is_ja_, "入力方式", "Input mode"),
+      LText(is_ja_, "ローマ字入力とかな入力を切り替え、ローマ字配列を編集できます",
+            "Choose Romaji or Kana input and customize the Romaji table"),
+      input_mode_wrap);
+
+  auto* keymap_wrap = new QWidget();
+  auto* keymap_row = new QHBoxLayout(keymap_wrap);
+  keymap_row->setContentsMargins(0, 0, 0, 0);
+  keymap_row->setSpacing(8);
+  keymap_combo_ = new QComboBox();
+  keymap_combo_->addItem(LText(is_ja_, "カスタム", "Custom keymap"));
+  keymap_combo_->addItem(QStringLiteral("ATOK"));
+  keymap_combo_->addItem(QStringLiteral("MS-IME"));
+  keymap_combo_->addItem(LText(is_ja_, "ことえり", "Kotoeri"));
+  edit_keymap_button_ = new QPushButton(LText(is_ja_, "編集...", "Edit..."));
+  keymap_row->addWidget(keymap_combo_);
+  keymap_row->addWidget(edit_keymap_button_);
+  input_card->AddControlRow(
+      LText(is_ja_, "キー設定の選択", "Keymap style"),
+      LText(is_ja_, "変換・確定などのキー操作プリセットを選択します",
+            "Select keybinding preset (MS-IME, ATOK, Kotoeri, or Custom)"),
+      keymap_wrap);
+
+  layout->addWidget(input_card);
+
+  // Section 2: Punctuation, Symbols & Space
+  layout->addWidget(CreateSectionTitleLabel(
+      LText(is_ja_, "文字と記号のスタイル", "Characters & Punctuation"), body));
+  auto* style_card = new SettingCard(body);
+
+  punctuation_combo_ = new QComboBox();
+  punctuation_combo_->addItem(QString::fromUtf8("、。"));
+  punctuation_combo_->addItem(QString::fromUtf8("，．"));
+  punctuation_combo_->addItem(QString::fromUtf8("、．"));
+  punctuation_combo_->addItem(QString::fromUtf8("，。"));
+  style_card->AddControlRow(
+      LText(is_ja_, "句読点", "Punctuation style"),
+      LText(is_ja_, "全角読点・句点の組み合わせを選択します",
+            "Choose comma and period style"),
+      punctuation_combo_);
+
+  symbol_combo_ = new QComboBox();
+  symbol_combo_->addItem(QString::fromUtf8("「」・"));
+  symbol_combo_->addItem(QString::fromUtf8("[]／"));
+  symbol_combo_->addItem(QString::fromUtf8("「」／"));
+  symbol_combo_->addItem(QString::fromUtf8("[]・"));
+  style_card->AddControlRow(
+      LText(is_ja_, "記号", "Symbol style"),
+      LText(is_ja_, "括弧と中黒・スラッシュの組み合わせを選択します",
+            "Choose brackets and separator style"),
+      symbol_combo_);
+
+  space_form_combo_ = new QComboBox();
+  space_form_combo_->addItem(
+      LText(is_ja_, "入力モードに従う", "Follow input mode"));
+  space_form_combo_->addItem(LText(is_ja_, "全角", "Fullwidth"));
+  space_form_combo_->addItem(LText(is_ja_, "半角", "Halfwidth"));
+  style_card->AddControlRow(
+      LText(is_ja_, "スペースの入力", "Space input style"),
+      LText(is_ja_, "スペースキーを押したときに入力される空白の幅を設定します",
+            "Choose fullwidth or halfwidth space behavior"),
+      space_form_combo_);
+
+  layout->addWidget(style_card);
+
+  // Section 3: Shift key behavior
+  layout->addWidget(CreateSectionTitleLabel(
+      LText(is_ja_, "Shift キー動作", "Shift Key Behavior"), body));
+  auto* shift_card = new SettingCard(body);
+
+  shift_mode_combo_ = new QComboBox();
+  shift_mode_combo_->addItem(LText(is_ja_, "オフ", "Off"));
+  shift_mode_combo_->addItem(LText(is_ja_, "英数", "Alphanumeric"));
+  shift_mode_combo_->addItem(LText(is_ja_, "カタカナ", "Katakana"));
+  shift_card->AddControlRow(
+      LText(is_ja_, "Shift キーでの入力切替", "Shift key mode switch"),
+      LText(is_ja_, "Shift を押しながら入力した文字を英数やカタカナに切り替えます",
+            "Temporarily switch to Alphanumeric or Katakana while holding Shift"),
+      shift_mode_combo_);
+
+  shift_card->AddToggleRow(
+      LText(is_ja_, "大文字入力後の記号・空白で日本語へ即復帰",
+            "Immediately return to Japanese mode after Shift uppercase"),
+      LText(is_ja_,
+            "Shift+英字の入力後、次の記号やスペース入力ですぐにローマ字入力へ戻します",
+            "Return to Japanese input on space or symbol right after Shift ASCII input"),
+      &shift_immediate_return_toggle_);
+
+  layout->addWidget(shift_card);
+
+  // Section 4: Platform-specific items (macOS / Windows only)
+  os_section_title_ = CreateSectionTitleLabel(
+      LText(is_ja_, "システム連携", "System Integration"), body);
+  os_card_ = new SettingCard(body);
+
+#ifdef __APPLE__
+  yen_sign_combo_ = new QComboBox();
+  yen_sign_combo_->addItem(LText(is_ja_, "円記号 (¥)", "Yen Sign ¥"));
+  yen_sign_combo_->addItem(LText(is_ja_, "バックスラッシュ (\\)", "Backslash \\"));
+  os_card_->AddControlRow(
+      LText(is_ja_, "¥キーで入力する文字", "Input from ¥ or backslash key"),
+      LText(is_ja_, "JIS キーボードの ¥ キー押下時に入力する文字を選びます",
+            "Choose character produced by the ¥ key"),
+      yen_sign_combo_);
+  os_card_->AddToggleRow(
+      LText(is_ja_, "日本語入力では常に日本語キー配列を使う",
+            "Always use Japanese keyboard layout for Japanese input"),
+      LText(is_ja_, "他言語キーボード配列使用時も日本語配列で処理します",
+            "Force Japanese layout even when another OS layout is selected"),
+      &japanese_layout_toggle_);
+  os_card_->AddToggleRow(
+      LText(is_ja_, "ログイン時に変換エンジンを起動",
+            "Start conversion engine on login"),
+      LText(is_ja_, "macOS ログイン時に変換プロセスを先行起動します",
+            "Prelaunch Mozenz engine automatically on login"),
+      &startup_toggle_);
+#elif defined(_WIN32)
+  os_card_->AddToggleRow(
+      LText(is_ja_, "カーソル付近に入力モードを表示",
+            "Show input mode indicator near the cursor"),
+      LText(is_ja_, "「あ」「A」などのモード表示をカーソル近くに表示します",
+            "Display current input mode badge near the caret"),
+      &mode_indicator_toggle_);
+  os_card_->AddToggleRow(
+      LText(is_ja_, "起動時に既定の IME か確認する",
+            "Check if Mozenz is the default IME on startup"),
+      LText(is_ja_, "ログイン時に既定IMEに設定されているかチェックします",
+            "Prompt when Mozenz is not configured as the default IME"),
+      &check_default_toggle_);
+#else
+  os_section_title_->setVisible(false);
+  os_card_->setVisible(false);
+#endif
+
+  layout->addWidget(os_section_title_);
+  layout->addWidget(os_card_);
+
+  // Signals for Basics page
+  QObject::connect(input_mode_combo_,
+                   QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                   [this](int idx) {
+                     edit_roman_table_button_->setEnabled(idx == 0 || idx == 2);
+                     if (is_populating_ui_) return;
+                     ApplyPreeditComboToProto(input_mode_combo_,
+                                              &state_.proto_config);
+                     MarkDirty();
+                   });
+  QObject::connect(edit_roman_table_button_, &QPushButton::clicked, this,
+                   [this]() {
+                     if (EditRomanTableInteractive(this, &state_.proto_config)) {
+                       MarkDirty();
+                     }
+                   });
+  QObject::connect(keymap_combo_,
+                   QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                   [this](int idx) {
+                     if (is_populating_ui_) return;
+                     state_.proto_config.set_session_keymap(
+                         static_cast<config::Config::SessionKeymap>(idx));
+                     MarkDirty();
+                   });
+  QObject::connect(edit_keymap_button_, &QPushButton::clicked, this, [this]() {
+    if (EditKeymapInteractive(this, &state_.proto_config)) {
+      is_populating_ui_ = true;
+      keymap_combo_->setCurrentIndex(
+          static_cast<int>(state_.proto_config.session_keymap()));
+      is_populating_ui_ = false;
+      MarkDirty();
+    }
+  });
+  QObject::connect(punctuation_combo_,
+                   QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                   [this](int idx) {
+                     if (is_populating_ui_) return;
+                     state_.proto_config.set_punctuation_method(
+                         static_cast<config::Config::PunctuationMethod>(idx));
+                     MarkDirty();
+                   });
+  QObject::connect(symbol_combo_,
+                   QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                   [this](int idx) {
+                     if (is_populating_ui_) return;
+                     state_.proto_config.set_symbol_method(
+                         static_cast<config::Config::SymbolMethod>(idx));
+                     MarkDirty();
+                   });
+  QObject::connect(space_form_combo_,
+                   QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                   [this](int idx) {
+                     if (is_populating_ui_) return;
+                     state_.proto_config.set_space_character_form(
+                         static_cast<config::Config::FundamentalCharacterForm>(
+                             idx));
+                     MarkDirty();
+                   });
+  QObject::connect(shift_mode_combo_,
+                   QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                   [this](int idx) {
+                     if (is_populating_ui_) return;
+                     state_.proto_config.set_shift_key_mode_switch(
+                         static_cast<config::Config::ShiftKeyModeSwitch>(idx));
+                     MarkDirty();
+                   });
+  QObject::connect(
+      shift_immediate_return_toggle_, &ToggleSwitch::toggled, this,
+      [this](bool checked) {
+        if (is_populating_ui_) return;
+        state_.root_gru_config.enable_shift_immediate_japanese_return = checked;
+        MarkDirty();
+      });
+
+#ifdef __APPLE__
+  QObject::connect(yen_sign_combo_,
+                   QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                   [this](int idx) {
+                     if (is_populating_ui_) return;
+                     state_.proto_config.set_yen_sign_character(
+                         static_cast<config::Config::YenSignCharacter>(idx));
+                     MarkDirty();
+                   });
+  QObject::connect(japanese_layout_toggle_, &ToggleSwitch::toggled, this,
+                   [this](bool checked) {
+                     if (is_populating_ui_) return;
+                     state_.proto_config.set_use_japanese_layout(checked);
+                     MarkDirty();
+                   });
+  QObject::connect(startup_toggle_, &ToggleSwitch::toggled, this,
+                   [this](bool checked) {
+                     if (is_populating_ui_) return;
+                     state_.startup_enabled = checked;
+                     MarkDirty();
+                   });
+#elif defined(_WIN32)
+  QObject::connect(mode_indicator_toggle_, &ToggleSwitch::toggled, this,
+                   [this](bool checked) {
+                     if (is_populating_ui_) return;
+                     state_.proto_config.set_use_mode_indicator(checked);
+                     MarkDirty();
+                   });
+  QObject::connect(check_default_toggle_, &ToggleSwitch::toggled, this,
+                   [this](bool checked) {
+                     if (is_populating_ui_) return;
+                     state_.proto_config.set_check_default(checked);
+                     MarkDirty();
+                   });
+#endif
+
+  return WrapInScrollPage(
+      LText(is_ja_, "基本・入力", "Basics & Input"),
+      LText(is_ja_, "文字の打ち方や記号・キー操作などの基本設定を行います。",
+            "Configure typing style, punctuation, symbols, and keymap."),
+      body);
+}
+
+QWidget* ConfigDialog::BuildAiLivePage() {
+  auto* body = new QWidget();
+  auto* layout = new QVBoxLayout(body);
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(10);
+
+  // Section 1: 5-level Compute / Accuracy Balance Slider
+  layout->addWidget(CreateSectionTitleLabel(
+      LText(is_ja_, "AI 変換精度・計算量バランス",
+            "AI Conversion Quality & Compute Balance"),
+      body));
+  auto* tier_card = new SettingCard(body);
+
+  auto* tier_block = new QWidget();
+  auto* tier_layout = new QVBoxLayout(tier_block);
+  tier_layout->setContentsMargins(0, 0, 0, 0);
+  tier_layout->setSpacing(10);
+
+  auto* tier_header = new QHBoxLayout();
+  tier_header->setContentsMargins(0, 0, 0, 0);
+  tier_header->setSpacing(8);
+  auto* tier_title = new QLabel(
+      LText(is_ja_, "変換の精度と軽さのバランス", "Quality vs. Speed Level"),
+      tier_block);
+  tier_title->setObjectName(QStringLiteral("SettingTitle"));
+  QFont ttf = tier_title->font();
+  ttf.setWeight(QFont::DemiBold);
+  tier_title->setFont(ttf);
+  compute_tier_badge_ = CreateBadgeLabel(QString(), "neutral", tier_block);
+  tier_header->addWidget(tier_title);
+  tier_header->addWidget(compute_tier_badge_);
+  tier_header->addStretch(1);
+  tier_layout->addLayout(tier_header);
+
+  compute_tier_slider_ = new QSlider(Qt::Horizontal, tier_block);
+  compute_tier_slider_->setRange(1, 5);
+  compute_tier_slider_->setSingleStep(1);
+  compute_tier_slider_->setPageStep(1);
+  compute_tier_slider_->setTickPosition(QSlider::TicksBelow);
+  compute_tier_slider_->setTickInterval(1);
+  tier_layout->addWidget(compute_tier_slider_);
+
+  auto* ticks_row = new QHBoxLayout();
+  ticks_row->setContentsMargins(0, 0, 0, 0);
+  ticks_row->setSpacing(0);
+  const char* kJaTicks[5] = {"1 超軽量", "2 軽量", "3 バランス", "4 高品質",
+                             "5 高精度"};
+  const char* kEnTicks[5] = {"1 Ultra Light", "2 Light", "3 Balanced",
+                             "4 High Quality", "5 Max AI"};
+  for (int i = 0; i < 5; ++i) {
+    auto* btn = new QPushButton(LText(is_ja_, kJaTicks[i], kEnTicks[i]),
+                                tier_block);
+    btn->setObjectName(QStringLiteral("TierTickButton"));
+    btn->setCursor(Qt::PointingHandCursor);
+    btn->setProperty("activeTier", false);
+    const int tier_val = i + 1;
+    QObject::connect(btn, &QPushButton::clicked, this,
+                     [this, tier_val]() { OnComputeTierChosen(tier_val); });
+    tier_tick_buttons_[i] = btn;
+    if (i > 0) {
+      ticks_row->addStretch(1);
+    }
+    ticks_row->addWidget(btn);
+  }
+  tier_layout->addLayout(ticks_row);
+
+  auto* summary_box = new QFrame(tier_block);
+  summary_box->setObjectName(QStringLiteral("TierSummaryBox"));
+  auto* summary_layout = new QVBoxLayout(summary_box);
+  summary_layout->setContentsMargins(12, 10, 12, 10);
+  summary_layout->setSpacing(4);
+  compute_tier_summary_label_ = new QLabel(summary_box);
+  compute_tier_summary_label_->setWordWrap(true);
+  summary_layout->addWidget(compute_tier_summary_label_);
+  model_status_label_ = new QLabel(summary_box);
+  model_status_label_->setObjectName(QStringLiteral("MutedInfoLabel"));
+  model_status_label_->setWordWrap(true);
+  QFont msf = model_status_label_->font();
+  msf.setPointSizeF(std::max(8.5, msf.pointSizeF() - 1.0));
+  model_status_label_->setFont(msf);
+  summary_layout->addWidget(model_status_label_);
+  tier_layout->addWidget(summary_box);
+
+  tier_card->AddWidgetBlock(tier_block, 14, 14);
+  layout->addWidget(tier_card);
+
+  QObject::connect(compute_tier_slider_, &QSlider::valueChanged, this,
+                   [this](int val) {
+                     if (is_populating_ui_) return;
+                     OnComputeTierChosen(val);
+                   });
+
+  // Section 2: Live conversion
+  layout->addWidget(CreateSectionTitleLabel(
+      LText(is_ja_, "ライブ変換と表示", "Live Conversion & Display"), body));
+  auto* live_card = new SettingCard(body);
+
+  live_card->AddToggleRow(
+      LText(is_ja_, "ライブ変換を有効にする", "Enable Live Conversion"),
+      LText(is_ja_, "キー入力と同時に自動で漢字かな交じり文へ変換します",
+            "Automatically convert reading into kanji/kana while typing"),
+      &live_conversion_toggle_);
+
+  live_card->AddToggleRow(
+      LText(is_ja_, "長文を自動で確定していく",
+            "Auto-commit earlier segments in long sentences"),
+      LText(is_ja_,
+            "一定の長さになると前の文節から順に自動確定し、長文入力を快適にします",
+            "Automatically commit frozen leading segments as you keep typing"),
+      &live_auto_commit_toggle_);
+
+  live_card->AddToggleRow(
+      LText(is_ja_, "通常変換時に文節区切り「/」を表示",
+            "Show segment separator (/) during conversion"),
+      LText(is_ja_, "スペースキー等での変換中に文節の切れ目を分かりやすく表示します",
+            "Visually mark segment boundaries during Space conversion"),
+      &separator_conversion_toggle_);
+
+  live_card->AddToggleRow(
+      LText(is_ja_, "ライブ変換時にも文節区切り「/」を表示",
+            "Show segment separator (/) during Live Conversion"),
+      LText(is_ja_, "入力中のライブ変換テキストにも文節の切れ目を表示します",
+            "Visually mark segment boundaries while Live Conversion is active"),
+      &separator_live_toggle_);
+
+  layout->addWidget(live_card);
+
+  QObject::connect(live_conversion_toggle_, &ToggleSwitch::toggled, this,
+                   [this](bool checked) {
+                     if (is_populating_ui_) return;
+                     state_.root_gru_config.enable_live_conversion = checked;
+                     UpdateConditionalControlStates();
+                     MarkDirty();
+                   });
+  QObject::connect(
+      live_auto_commit_toggle_, &ToggleSwitch::toggled, this,
+      [this](bool checked) {
+        if (is_populating_ui_) return;
+        state_.root_gru_config.enable_live_conversion_auto_commit = checked;
+        if (checked) {
+          state_.root_gru_config.enable_live_conversion_prefix_freezing = true;
+        }
+        MarkDirty();
+      });
+  QObject::connect(
+      separator_conversion_toggle_, &ToggleSwitch::toggled, this,
+      [this](bool checked) {
+        if (is_populating_ui_) return;
+        state_.root_gru_config.show_segment_separator_in_conversion = checked;
+        MarkDirty();
+      });
+  QObject::connect(
+      separator_live_toggle_, &ToggleSwitch::toggled, this,
+      [this](bool checked) {
+        if (is_populating_ui_) return;
+        state_.root_gru_config.show_segment_separator_in_live_conversion =
+            checked;
+        MarkDirty();
+      });
+
+  // Section 3: English fallback & Suggestions
+  layout->addWidget(CreateSectionTitleLabel(
+      LText(is_ja_, "英語自動変換・入力予測",
+            "English Auto-Fallback & Suggestions"),
+      body));
+  auto* assist_card = new SettingCard(body);
+
+  assist_card->AddToggleRow(
+      LText(is_ja_, "日本語モードのまま英単語を自動変換",
+            "Automatically restore English words in Japanese mode"),
+      LText(is_ja_, "ローマ字のまま打った英単語（例: mergesuru）を英単語へ復元します",
+            "Detect English words typed in Romaji (e.g. mergesuru -> mergeする)"),
+      &english_fallback_toggle_, &english_fallback_badge_);
+
+  auto* words_block = new QWidget();
+  auto* words_layout = new QVBoxLayout(words_block);
+  words_layout->setContentsMargins(0, 0, 0, 0);
+  words_layout->setSpacing(6);
+  auto* words_title = new QLabel(
+      LText(is_ja_, "よく使う英単語を追加（1行に1単語、またはカンマ区切り）",
+            "Custom English words (one per line or comma-separated)"),
+      words_block);
+  words_title->setObjectName(QStringLiteral("SettingTitle"));
+  QFont wtf = words_title->font();
+  wtf.setWeight(QFont::DemiBold);
+  words_title->setFont(wtf);
+  user_english_words_edit_ = new QPlainTextEdit(words_block);
+  user_english_words_edit_->setFixedHeight(74);
+  user_english_words_edit_->setPlaceholderText(
+      QStringLiteral("kubernetes, terraform, rebase"));
+  words_layout->addWidget(words_title);
+  words_layout->addWidget(user_english_words_edit_);
+  assist_card->AddWidgetBlock(words_block, 10, 12);
+
+  assist_card->AddToggleRow(
+      LText(is_ja_, "入力予測（サジェスト）を表示",
+            "Show predictive suggestions while typing"),
+      LText(is_ja_, "入力履歴や辞書から変換候補の先読みを表示します",
+            "Show candidate suggestions from history and dictionaries"),
+      &suggest_toggle_, &suggest_badge_);
+
+  suggestions_size_spin_ = new QSpinBox();
+  suggestions_size_spin_->setRange(1, 9);
+  assist_card->AddControlRow(
+      LText(is_ja_, "入力予測の最大候補数", "Maximum suggestions"),
+      LText(is_ja_, "サジェストウィンドウに表示する最大件数（1〜9）",
+            "Maximum number of suggestion candidates (1-9)"),
+      suggestions_size_spin_);
+
+  layout->addWidget(assist_card);
+
+  QObject::connect(english_fallback_toggle_, &ToggleSwitch::toggled, this,
+                   [this](bool checked) {
+                     if (is_populating_ui_) return;
+                     ApplyEnglishFallbackEnabled(checked, &state_.root_gru_config,
+                                                 MutableActiveProfile(&state_));
+                     UpdateBundledBadgeAndToggle(
+                         english_fallback_toggle_, english_fallback_badge_,
+                         GetEnglishFallbackState(state_.root_gru_config,
+                                                 ActiveProfile(state_)),
+                         is_ja_);
+                     UpdateConditionalControlStates();
+                     MarkDirty();
+                   });
+  QObject::connect(
+      user_english_words_edit_, &QPlainTextEdit::textChanged, this, [this]() {
+        if (is_populating_ui_) return;
+        MutableActiveProfile(&state_)->user_english_words =
+            ParseUserEnglishWords(
+                user_english_words_edit_->toPlainText().toStdString());
+        MarkDirty();
+      });
+  QObject::connect(suggest_toggle_, &ToggleSwitch::toggled, this,
+                   [this](bool checked) {
+                     if (is_populating_ui_) return;
+                     ApplySuggestEnabled(checked, &state_.proto_config);
+                     UpdateBundledBadgeAndToggle(
+                         suggest_toggle_, suggest_badge_,
+                         GetSuggestState(state_.proto_config), is_ja_);
+                     UpdateConditionalControlStates();
+                     MarkDirty();
+                   });
+  QObject::connect(suggestions_size_spin_,
+                   QOverload<int>::of(&QSpinBox::valueChanged), this,
+                   [this](int val) {
+                     if (is_populating_ui_) return;
+                     state_.proto_config.set_suggestions_size(
+                         static_cast<uint32_t>(val));
+                     MarkDirty();
+                   });
+
+  return WrapInScrollPage(
+      LText(is_ja_, "AI・ライブ変換", "AI & Live Conversion"),
+      LText(is_ja_,
+            "変換精度と動作の軽さのバランスや、ライブ変換・英語補完を調整します。",
+            "Tune AI quality vs. speed balance, Live Conversion, and English fallback."),
+      body);
+}
+
+QWidget* ConfigDialog::BuildProfilesPage() {
+  auto* body = new QWidget();
+  auto* layout = new QVBoxLayout(body);
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(10);
+
+  // Section 1: Active profile
+  layout->addWidget(CreateSectionTitleLabel(
+      LText(is_ja_, "コンテキストプロファイル", "Context Profile"), body));
+  auto* prof_card = new SettingCard(body);
+
+  auto* prof_ctrl = new QWidget();
+  auto* prof_row = new QHBoxLayout(prof_ctrl);
+  prof_row->setContentsMargins(0, 0, 0, 0);
+  prof_row->setSpacing(6);
+  profile_combo_ = new QComboBox();
+  profile_combo_->setMinimumWidth(185);
+  add_profile_button_ = new QPushButton(LText(is_ja_, "追加...", "Add..."));
+  delete_profile_button_ = new QPushButton(LText(is_ja_, "削除", "Delete"));
+  prof_row->addWidget(profile_combo_);
+  prof_row->addWidget(add_profile_button_);
+  prof_row->addWidget(delete_profile_button_);
+
+  prof_card->AddControlRow(
+      LText(is_ja_, "現在のプロファイル", "Active profile"),
+      LText(is_ja_, "用途に合わせて変換傾向や学習データを切り替えます",
+            "Switch conversion tuning and isolated personalization by context"),
+      prof_ctrl);
+
+  auto* desc_box = new QFrame();
+  desc_box->setObjectName(QStringLiteral("TierSummaryBox"));
+  auto* desc_layout = new QVBoxLayout(desc_box);
+  desc_layout->setContentsMargins(12, 10, 12, 10);
+  desc_layout->setSpacing(4);
+  profile_desc_label_ = new QLabel(desc_box);
+  profile_desc_label_->setWordWrap(true);
+  auto* tip_label = new QLabel(
+      LText(is_ja_,
+            "ヒント: 入力中に「ぷろふぁいる」と変換すると、ウィンドウ単位で即座に切り替えられます。",
+            "Tip: Type 'profile' and convert to switch profiles inline without opening settings."),
+      desc_box);
+  tip_label->setObjectName(QStringLiteral("MutedInfoLabel"));
+  tip_label->setWordWrap(true);
+  QFont tlf = tip_label->font();
+  tlf.setPointSizeF(std::max(8.5, tlf.pointSizeF() - 1.0));
+  tip_label->setFont(tlf);
+  desc_layout->addWidget(profile_desc_label_);
+  desc_layout->addWidget(tip_label);
+  prof_card->AddWidgetBlock(desc_box, 10, 12);
+
+  layout->addWidget(prof_card);
+
+  QObject::connect(profile_combo_,
+                   QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                   [this](int idx) {
+                     if (is_populating_ui_ || idx < 0) return;
+                     const std::string chosen =
+                         profile_combo_->itemData(idx).toString().toStdString();
+                     if (chosen == state_.current_profile) return;
+                     if (state_.working_profiles.find(chosen) ==
+                         state_.working_profiles.end()) {
+                       state_.working_profiles[chosen] =
+                           config::GruConfigManager::GetEffectiveProfileConfig(
+                               state_.root_gru_config, chosen);
+                     }
+                     state_.current_profile = chosen;
+                     PopulateProfileRelatedUi();
+                     MarkDirty();
+                   });
+  QObject::connect(add_profile_button_, &QPushButton::clicked, this, [this]() {
+    if (!AddProfileInteractive(this, &state_)) {
+      return;
+    }
+    PopulateProfileRelatedUi();
+    RebuildAppProfileTable();
+    MarkDirty();
+  });
+  QObject::connect(delete_profile_button_, &QPushButton::clicked, this, [this]() {
+    const int idx = profile_combo_->currentIndex();
+    if (idx < 0) return;
+    const std::string target =
+        profile_combo_->itemData(idx).toString().toStdString();
+    if (!DeleteProfileInteractive(this, target, &state_)) {
+      return;
+    }
+    PopulateProfileRelatedUi();
+    RebuildAppProfileTable();
+    MarkDirty();
+  });
+
+  // Section 2: App-linked automatic switching
+  layout->addWidget(CreateSectionTitleLabel(
+      LText(is_ja_, "アプリ別自動切り替え", "App-Based Automatic Switching"),
+      body));
+  auto* app_card = new SettingCard(body);
+
+  app_card->AddToggleRow(
+      LText(is_ja_, "使用中のアプリに応じてプロファイルを自動切替",
+            "Automatically switch profile by active application"),
+      LText(is_ja_,
+            "エディタ・チャットなど登録したアプリへ切り替えると自動でプロファイルを変更します",
+            "Switch automatically when focusing registered apps (e.g. code, slack)"),
+      &app_profile_switch_toggle_);
+
+  auto* table_block = new QWidget();
+  auto* table_layout = new QVBoxLayout(table_block);
+  table_layout->setContentsMargins(0, 0, 0, 0);
+  table_layout->setSpacing(8);
+
+  app_profile_table_ = new QTableWidget(0, 2, table_block);
+  app_profile_table_->setHorizontalHeaderLabels(QStringList{
+      LText(is_ja_, "アプリ名 (例: code, slack)", "Application (e.g. code)"),
+      LText(is_ja_, "適用プロファイル", "Target Profile"),
+  });
+  app_profile_table_->horizontalHeader()->setSectionResizeMode(
+      0, QHeaderView::Stretch);
+  app_profile_table_->horizontalHeader()->setSectionResizeMode(
+      1, QHeaderView::Stretch);
+  app_profile_table_->verticalHeader()->setVisible(false);
+  app_profile_table_->setSelectionBehavior(QAbstractItemView::SelectRows);
+  app_profile_table_->setSelectionMode(QAbstractItemView::SingleSelection);
+  app_profile_table_->setMinimumHeight(150);
+  app_profile_table_->setMaximumHeight(220);
+  table_layout->addWidget(app_profile_table_);
+
+  auto* table_btn_row = new QHBoxLayout();
+  table_btn_row->setContentsMargins(0, 0, 0, 0);
+  table_btn_row->setSpacing(8);
+  add_app_rule_button_ =
+      new QPushButton(LText(is_ja_, "+ ルールを追加", "+ Add Rule"), table_block);
+  remove_app_rule_button_ = new QPushButton(
+      LText(is_ja_, "- 選択行を削除", "- Remove Selected"), table_block);
+  table_btn_row->addWidget(add_app_rule_button_);
+  table_btn_row->addWidget(remove_app_rule_button_);
+  table_btn_row->addStretch(1);
+  table_layout->addLayout(table_btn_row);
+
+  app_card->AddWidgetBlock(table_block, 12, 12);
+  layout->addWidget(app_card);
+
+  QObject::connect(
+      app_profile_switch_toggle_, &ToggleSwitch::toggled, this,
+      [this](bool checked) {
+        if (is_populating_ui_) return;
+        state_.root_gru_config.enable_app_profile_switching = checked;
+        UpdateConditionalControlStates();
+        MarkDirty();
+      });
+  QObject::connect(app_profile_table_, &QTableWidget::itemChanged, this,
+                   [this](QTableWidgetItem*) {
+                     if (is_populating_ui_) return;
+                     SyncAppProfileTableToState();
+                     MarkDirty();
+                   });
+  QObject::connect(add_app_rule_button_, &QPushButton::clicked, this, [this]() {
+    is_populating_ui_ = true;
+    const int row = app_profile_table_->rowCount();
+    app_profile_table_->insertRow(row);
+    auto* app_item = new QTableWidgetItem(QString());
+    app_profile_table_->setItem(row, 0, app_item);
+
+    auto* combo = new QComboBox(app_profile_table_);
+    for (const auto& kv : state_.working_profiles) {
+      combo->addItem(QString::fromUtf8(
+                         FormatProfileDisplayName(kv.first, is_ja_).c_str()),
+                     QString::fromUtf8(kv.first.c_str()));
+    }
+    const int def_idx =
+        combo->findData(QString::fromUtf8(state_.current_profile.c_str()));
+    combo->setCurrentIndex(def_idx >= 0 ? def_idx : 0);
+    QObject::connect(combo,
+                     QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                     [this](int) {
+                       if (is_populating_ui_) return;
+                       SyncAppProfileTableToState();
+                       MarkDirty();
+                     });
+    app_profile_table_->setCellWidget(row, 1, combo);
+    is_populating_ui_ = false;
+    app_profile_table_->setCurrentCell(row, 0);
+    app_profile_table_->editItem(app_item);
+  });
+  QObject::connect(
+      remove_app_rule_button_, &QPushButton::clicked, this, [this]() {
+        const int row = app_profile_table_->currentRow();
+        if (row < 0) return;
+        is_populating_ui_ = true;
+        app_profile_table_->removeRow(row);
+        is_populating_ui_ = false;
+        SyncAppProfileTableToState();
+        MarkDirty();
+      });
+
+  return WrapInScrollPage(
+      LText(is_ja_, "プロファイル", "Profiles"),
+      LText(is_ja_, "用途ごとの設定プロファイルと、アプリに応じた自動切り替えを管理します。",
+            "Manage context profiles and per-application auto-switching rules."),
+      body);
+}
+
+QWidget* ConfigDialog::BuildDictionaryLearningPage() {
+  auto* body = new QWidget();
+  auto* layout = new QVBoxLayout(body);
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(10);
+
+  // Section 1: Dictionary
+  layout->addWidget(CreateSectionTitleLabel(
+      LText(is_ja_, "ユーザー辞書・単語登録", "User Dictionary & Word Registration"),
+      body));
+  auto* dict_card = new SettingCard(body);
+
+  edit_user_dict_button_ =
+      new QPushButton(LText(is_ja_, "辞書ツールを開く...", "Edit Dictionary..."));
+  dict_card->AddControlRow(
+      LText(is_ja_, "ユーザー辞書を編集", "Edit user dictionary"),
+      LText(is_ja_, "登録済み単語の一覧管理やインポートを行います",
+            "Manage custom words, readings, and dictionary imports"),
+      edit_user_dict_button_);
+
+  word_register_button_ =
+      new QPushButton(LText(is_ja_, "単語を登録...", "Register Word..."));
+  dict_card->AddControlRow(
+      LText(is_ja_, "単語をすぐに登録", "Quick word registration"),
+      LText(is_ja_, "新しい読みと変換候補を1件すぐ追加できます",
+            "Quickly add a new word and reading to your user dictionary"),
+      word_register_button_);
+
+  layout->addWidget(dict_card);
+
+  QObject::connect(edit_user_dict_button_, &QPushButton::clicked, this,
+                   [this]() {
+                     if (client_ != nullptr) {
+                       client_->LaunchTool("dictionary_tool", "");
+                     }
+                   });
+  QObject::connect(word_register_button_, &QPushButton::clicked, this,
+                   [this]() {
+                     if (client_ != nullptr) {
+                       client_->LaunchTool("word_register_dialog", "");
+                     }
+                   });
+
+  // Section 2: Learning & Privacy
+  layout->addWidget(CreateSectionTitleLabel(
+      LText(is_ja_, "学習とプライバシー", "Learning & Privacy"), body));
+  auto* learn_card = new SettingCard(body);
+
+  learn_card->AddToggleRow(
+      LText(is_ja_, "入力内容から変換を学習する",
+            "Learn from your conversions"),
+      LText(is_ja_,
+            "確定した変換結果から入力履歴と AI モデル（GRU / Zenzai）を自動で賢くします",
+            "Adapt history and neural models (GRU & Zenzai) from your commits"),
+      &learning_toggle_, &learning_badge_);
+
+  learn_card->AddToggleRow(
+      LText(is_ja_, "インスタント速習モード（1回ですぐ覚える）",
+            "Instant learning mode (1-shot adaptation)"),
+      LText(is_ja_,
+            "1回確定しただけで次回から最上位候補に出やすくします（現プロファイル別設定）",
+            "Strongly boost committed conversions on the very next input"),
+      &instant_mode_toggle_);
+
+  learn_card->AddToggleRow(
+      LText(is_ja_, "シークレットモード（一時停止）",
+            "Secret mode (pause personalization)"),
+      LText(is_ja_,
+            "履歴学習・予測サジェスト・ユーザー辞書の参照を一時的に無効にします",
+            "Temporarily disable learning, history suggestions, and user dictionary"),
+      &incognito_mode_toggle_);
+
+  clear_learning_button_ = new QPushButton(
+      LText(is_ja_, "リセット...", "Reset..."));
+  clear_learning_button_->setObjectName(QStringLiteral("DangerButton"));
+  learn_card->AddControlRow(
+      LText(is_ja_, "学習データをリセット", "Reset personalization data"),
+      LText(is_ja_,
+            "選択中プロファイルの変換履歴と AI 個人学習データを初期化します",
+            "Clear input history and learned neural data for the active profile"),
+      clear_learning_button_);
+
+  layout->addWidget(learn_card);
+
+  QObject::connect(learning_toggle_, &ToggleSwitch::toggled, this,
+                   [this](bool checked) {
+                     if (is_populating_ui_) return;
+                     ApplyLearningEnabled(checked, &state_.proto_config,
+                                          MutableActiveProfile(&state_));
+                     UpdateBundledBadgeAndToggle(
+                         learning_toggle_, learning_badge_,
+                         GetLearningState(state_.proto_config,
+                                          ActiveProfile(state_)),
+                         is_ja_);
+                     MarkDirty();
+                   });
+  QObject::connect(instant_mode_toggle_, &ToggleSwitch::toggled, this,
+                   [this](bool checked) {
+                     if (is_populating_ui_) return;
+                     MutableActiveProfile(&state_)->enable_instant_mode =
+                         checked;
+                     MarkDirty();
+                   });
+  QObject::connect(incognito_mode_toggle_, &ToggleSwitch::toggled, this,
+                   [this](bool checked) {
+                     if (is_populating_ui_) return;
+                     state_.proto_config.set_incognito_mode(checked);
+                     MarkDirty();
+                   });
+  QObject::connect(clear_learning_button_, &QPushButton::clicked, this,
+                   [this]() {
+                     ClearPersonalizationDataInteractive(this, client_.get(),
+                                                         state_);
+                   });
+
+  // Section 3: Conversion Statistics Summary
+  layout->addWidget(CreateSectionTitleLabel(
+      LText(is_ja_, "変換正確率サマリー", "Conversion Accuracy Summary"), body));
+  auto* stats_card = new SettingCard(body);
+
+  auto* stats_block = new QWidget();
+  auto* stats_layout = new QVBoxLayout(stats_block);
+  stats_layout->setContentsMargins(0, 0, 0, 0);
+  stats_layout->setSpacing(8);
+
+  auto* grid = new QGridLayout();
+  grid->setContentsMargins(0, 0, 0, 0);
+  grid->setHorizontalSpacing(14);
+  grid->setVerticalSpacing(6);
+
+  auto make_key = [stats_block](const QString& text) {
+    auto* lbl = new QLabel(text, stats_block);
+    lbl->setObjectName(QStringLiteral("MutedInfoLabel"));
+    return lbl;
+  };
+  auto make_val = [stats_block]() {
+    auto* lbl = new QLabel(stats_block);
+    lbl->setWordWrap(true);
+    lbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    QFont vf = lbl->font();
+    vf.setWeight(QFont::DemiBold);
+    lbl->setFont(vf);
+    return lbl;
+  };
+
+  stats_live_value_ = make_val();
+  stats_space_value_ = make_val();
+  stats_overall_value_ = make_val();
+  stats_neural_value_ = make_val();
+
+  grid->addWidget(make_key(LText(is_ja_, "ライブ変換 正確率:",
+                                 "Live Conversion:")),
+                  0, 0);
+  grid->addWidget(stats_live_value_, 0, 1);
+  grid->addWidget(make_key(LText(is_ja_, "Space 変換 Top-1:",
+                                 "Space Top-1:")),
+                  1, 0);
+  grid->addWidget(stats_space_value_, 1, 1);
+  grid->addWidget(make_key(LText(is_ja_, "総確定数 / 文字数:",
+                                 "Total Commits:")),
+                  2, 0);
+  grid->addWidget(stats_overall_value_, 2, 1);
+  grid->addWidget(make_key(LText(is_ja_, "AI 稼働実績:",
+                                 "Engine Usage:")),
+                  3, 0);
+  grid->addWidget(stats_neural_value_, 3, 1);
+  grid->setColumnStretch(1, 1);
+  stats_layout->addLayout(grid);
+
+  auto* stats_btn_row = new QHBoxLayout();
+  stats_btn_row->setContentsMargins(0, 4, 0, 0);
+  stats_btn_row->setSpacing(8);
+  stats_btn_row->addStretch(1);
+  refresh_stats_button_ =
+      new QPushButton(LText(is_ja_, "最新に更新", "Refresh"), stats_block);
+  reset_stats_button_ =
+      new QPushButton(LText(is_ja_, "統計をリセット", "Reset Stats"), stats_block);
+  stats_btn_row->addWidget(refresh_stats_button_);
+  stats_btn_row->addWidget(reset_stats_button_);
+  stats_layout->addLayout(stats_btn_row);
+
+  stats_card->AddWidgetBlock(stats_block, 12, 12);
+  layout->addWidget(stats_card);
+
+  QObject::connect(refresh_stats_button_, &QPushButton::clicked, this,
+                   &ConfigDialog::RefreshStatsSummary);
+  QObject::connect(reset_stats_button_, &QPushButton::clicked, this, [this]() {
+    const QString prompt = LText(
+        is_ja_, "変換正確率の統計を初期化（リセット）しますか？",
+        "Are you sure you want to reset conversion accuracy statistics?");
+    if (QMessageBox::Ok !=
+        QMessageBox::question(this, windowTitle(), prompt,
+                              QMessageBox::Ok | QMessageBox::Cancel,
+                              QMessageBox::Cancel)) {
+      return;
+    }
+    config::ConversionStatsManager::ResetStats();
+    RefreshStatsSummary();
+  });
+
+  return WrapInScrollPage(
+      LText(is_ja_, "辞書・学習", "Dictionary & Learning"),
+      LText(is_ja_, "ユーザー辞書の管理や AI 学習の挙動、変換正確率を確認できます。",
+            "Manage user dictionary, AI learning, privacy mode, and accuracy stats."),
+      body);
+}
+
+void ConfigDialog::ReloadFromDisk() {
+  if (!ReloadAllStateFromDisk(client_.get(), &state_)) {
+    QMessageBox::critical(this, windowTitle(),
+                          tr("Failed to get current config values."));
+  }
+  PopulateAllUiFromState();
+  if (QPushButton* apply_btn = button_box_->button(QDialogButtonBox::Apply)) {
+    apply_btn->setEnabled(false);
+  }
+  has_unapplied_edits_ = false;
+}
+
+void ConfigDialog::PopulateAllUiFromState() {
+  is_populating_ui_ = true;
+
+  SetPreeditComboFromProto(state_.proto_config, input_mode_combo_);
+  edit_roman_table_button_->setEnabled(
+      input_mode_combo_->currentIndex() == 0 ||
+      input_mode_combo_->currentIndex() == 2);
+  keymap_combo_->setCurrentIndex(
+      static_cast<int>(state_.proto_config.session_keymap()));
+  punctuation_combo_->setCurrentIndex(
+      static_cast<int>(state_.proto_config.punctuation_method()));
+  symbol_combo_->setCurrentIndex(
+      static_cast<int>(state_.proto_config.symbol_method()));
+  space_form_combo_->setCurrentIndex(
+      static_cast<int>(state_.proto_config.space_character_form()));
+  shift_mode_combo_->setCurrentIndex(
+      static_cast<int>(state_.proto_config.shift_key_mode_switch()));
+  shift_immediate_return_toggle_->SetCheckedImmediate(
+      state_.root_gru_config.enable_shift_immediate_japanese_return);
+
+#ifdef __APPLE__
+  yen_sign_combo_->setCurrentIndex(
+      static_cast<int>(state_.proto_config.yen_sign_character()));
+  japanese_layout_toggle_->SetCheckedImmediate(
+      state_.proto_config.use_japanese_layout());
+  startup_toggle_->SetCheckedImmediate(state_.startup_enabled);
+#elif defined(_WIN32)
+  mode_indicator_toggle_->SetCheckedImmediate(
+      state_.proto_config.use_mode_indicator());
+  check_default_toggle_->SetCheckedImmediate(
+      state_.proto_config.check_default());
+#endif
+
+  // Live conversion & display
+  live_conversion_toggle_->SetCheckedImmediate(
+      state_.root_gru_config.enable_live_conversion);
+  live_auto_commit_toggle_->SetCheckedImmediate(
+      state_.root_gru_config.enable_live_conversion_auto_commit);
+  separator_conversion_toggle_->SetCheckedImmediate(
+      state_.root_gru_config.show_segment_separator_in_conversion);
+  separator_live_toggle_->SetCheckedImmediate(
+      state_.root_gru_config.show_segment_separator_in_live_conversion);
+
+  // Suggest & incognito
+  UpdateBundledBadgeAndToggle(suggest_toggle_, suggest_badge_,
+                              GetSuggestState(state_.proto_config), is_ja_);
+  suggestions_size_spin_->setValue(
+      std::clamp<int>(state_.proto_config.suggestions_size(), 1, 9));
+  incognito_mode_toggle_->SetCheckedImmediate(
+      state_.proto_config.incognito_mode());
+
+  // App profile switching
+  app_profile_switch_toggle_->SetCheckedImmediate(
+      state_.root_gru_config.enable_app_profile_switching);
+
+  is_populating_ui_ = false;
+
+  PopulateProfileRelatedUi();
+  RebuildAppProfileTable();
+  RefreshModelAvailabilityStatus();
+  RefreshStatsSummary();
+}
+
+void ConfigDialog::PopulateProfileRelatedUi() {
+  is_populating_ui_ = true;
+
+  profile_combo_->clear();
+  int selected_idx = 0;
+  int idx = 0;
+  for (const auto& kv : state_.working_profiles) {
+    profile_combo_->addItem(
+        QString::fromUtf8(
+            FormatProfileDisplayName(kv.first, is_ja_).c_str()),
+        QString::fromUtf8(kv.first.c_str()));
+    if (kv.first == state_.current_profile) {
+      selected_idx = idx;
+    }
+    ++idx;
+  }
+  profile_combo_->setCurrentIndex(selected_idx);
+  delete_profile_button_->setEnabled(state_.current_profile != "default");
+
+  profile_desc_label_->setText(QString::fromUtf8(
+      GetProfileDescription(state_.current_profile, is_ja_).c_str()));
+
+  const GruPenaltyConfig& prof = ActiveProfile(state_);
+  const ComputeTier tier =
+      DetectComputeTier(state_.root_gru_config, prof, model_avail_);
+  UpdateComputeTierDisplay(tier);
+
+  UpdateBundledBadgeAndToggle(
+      english_fallback_toggle_, english_fallback_badge_,
+      GetEnglishFallbackState(state_.root_gru_config, prof), is_ja_);
+  user_english_words_edit_->setPlainText(
+      QString::fromUtf8(FormatUserEnglishWords(prof.user_english_words).c_str()));
+
+  UpdateBundledBadgeAndToggle(
+      learning_toggle_, learning_badge_,
+      GetLearningState(state_.proto_config, prof), is_ja_);
+  instant_mode_toggle_->SetCheckedImmediate(prof.enable_instant_mode);
+
+  is_populating_ui_ = false;
+  UpdateConditionalControlStates();
+}
+
+void ConfigDialog::UpdateComputeTierDisplay(ComputeTier tier) {
+  const bool was_populating = is_populating_ui_;
+  is_populating_ui_ = true;
+
+  const int slider_val =
+      (tier == ComputeTier::kCustom) ? 3 : static_cast<int>(tier);
+  compute_tier_slider_->setValue(slider_val);
+
+  for (int i = 0; i < 5; ++i) {
+    const bool active =
+        (tier != ComputeTier::kCustom) && (static_cast<int>(tier) == (i + 1));
+    if (tier_tick_buttons_[i]->property("activeTier").toBool() != active) {
+      tier_tick_buttons_[i]->setProperty("activeTier", active);
+      tier_tick_buttons_[i]->style()->unpolish(tier_tick_buttons_[i]);
+      tier_tick_buttons_[i]->style()->polish(tier_tick_buttons_[i]);
+    }
+  }
+
+  QString badge_text;
+  const char* badge_tone = "neutral";
+  QString summary_text;
+
+  switch (tier) {
+    case ComputeTier::kUltraLight:
+      badge_text = LText(is_ja_, "段階 1: 超軽量・省電力", "Level 1: Ultra Light");
+      summary_text = LText(
+          is_ja_,
+          "軽量 GRU モデル（grumodel.bin）のみで高速変換（Zenzai 未使用・ライブ固定 12文字）。省電力や低スペック PC に最適です。",
+          "Uses only lightweight GRU (grumodel.bin, live freeze at 12 chars). Fastest response and lowest power usage.");
+      break;
+    case ComputeTier::kLight:
+      badge_text = LText(is_ja_, "段階 2: 軽量", "Level 2: Light");
+      summary_text = LText(
+          is_ja_,
+          "ハイブリッド自動切替 + 軽量 Zenzai (xsmall) + 軽量 GRU（ライブ固定 16文字）。負荷を抑えつつ AI 変換を活用します。",
+          "Hybrid auto mode + Zenzai xsmall + lightweight GRU (live freeze at 16 chars).");
+      break;
+    case ComputeTier::kBalanced:
+      badge_text = LText(is_ja_, "段階 3: バランス (推奨)",
+                         "Level 3: Balanced (Recommended)");
+      badge_tone = "success";
+      summary_text = LText(
+          is_ja_,
+          "ハイブリッド自動切替 + 高精度 Zenzai (small) + 軽量 GRU（ライブ固定 20文字）。通常利用で精度と快適さを両立します。",
+          "Hybrid auto mode + Zenzai small + lightweight GRU (live freeze at 20 chars). Recommended for everyday use.");
+      break;
+    case ComputeTier::kHighQuality:
+      badge_text = LText(is_ja_, "段階 4: 高品質", "Level 4: High Quality");
+      summary_text = LText(
+          is_ja_,
+          "ハイブリッド自動切替 + 高精度 Zenzai (small) + 高精度 GRU (grumodel_new.bin・ライブ固定 24文字)。文脈の一貫性を重視します。",
+          "Hybrid auto mode + Zenzai small + high-precision GRU (grumodel_new.bin, live freeze at 24 chars).");
+      break;
+    case ComputeTier::kMaxAccuracy:
+      badge_text = LText(is_ja_, "段階 5: 高精度・AIフル活用",
+                         "Level 5: Max Accuracy");
+      summary_text = LText(
+          is_ja_,
+          "ライブ変換中も常に Zenzai (small) を優先し、高精度 GRU と広い探索幅を使用します（ライブ固定 28文字・GPU 環境推奨）。",
+          "Always prioritizes Zenzai small even during Live Conversion with high-precision GRU (live freeze at 28 chars, GPU recommended).");
+      break;
+    case ComputeTier::kCustom:
+      badge_text = LText(is_ja_, "カスタム", "Custom");
+      badge_tone = "warning";
+      summary_text = LText(
+          is_ja_,
+          "詳細設定で個別に調整されたパラメータが適用されています（スライダーや段階名を押すと選択段階へ一括切替します）。",
+          "Parameters were customized in Advanced Settings (moving the slider switches to that preset).");
+      break;
+  }
+
+  compute_tier_badge_->setText(badge_text);
+  SetBadgeTone(compute_tier_badge_, badge_tone);
+  compute_tier_badge_->setVisible(true);
+  compute_tier_summary_label_->setText(summary_text);
+
+  is_populating_ui_ = was_populating;
+}
+
+void ConfigDialog::OnComputeTierChosen(int tier_value) {
+  const int clamped = std::clamp(tier_value, 1, 5);
+  const ComputeTier tier = static_cast<ComputeTier>(clamped);
+  ApplyComputeTier(tier, model_avail_, &state_.root_gru_config,
+                   MutableActiveProfile(&state_));
+  UpdateComputeTierDisplay(tier);
+  MarkDirty();
+}
+
+void ConfigDialog::UpdateConditionalControlStates() {
+  const bool live_on = live_conversion_toggle_->isChecked();
+  live_auto_commit_toggle_->setEnabled(live_on);
+  separator_live_toggle_->setEnabled(live_on);
+
+  const bool en_on =
+      GetEnglishFallbackState(state_.root_gru_config, ActiveProfile(state_)) !=
+      BundledSettingState::kOff;
+  user_english_words_edit_->setEnabled(en_on);
+
+  const bool suggest_on =
+      GetSuggestState(state_.proto_config) != BundledSettingState::kOff;
+  suggestions_size_spin_->setEnabled(suggest_on);
+
+  const bool app_switch_on = app_profile_switch_toggle_->isChecked();
+  app_profile_table_->setEnabled(app_switch_on);
+  add_app_rule_button_->setEnabled(app_switch_on);
+  remove_app_rule_button_->setEnabled(app_switch_on);
+}
+
+void ConfigDialog::RefreshModelAvailabilityStatus() {
+  model_avail_ = DetectLocalComputeTierModelAvailability();
+  QString zenz_status;
+  if (model_avail_.has_small_zenzai && model_avail_.has_xsmall_zenzai) {
+    zenz_status = LText(is_ja_, "✓ Zenzai AI モデル: small / xsmall 検出済み",
+                        "✓ Zenzai AI: small & xsmall ready");
+  } else if (model_avail_.has_small_zenzai || model_avail_.has_xsmall_zenzai) {
+    zenz_status =
+        LText(is_ja_,
+              model_avail_.has_small_zenzai
+                  ? "✓ Zenzai AI モデル: small 検出済み"
+                  : "✓ Zenzai AI モデル: xsmall 検出済み",
+              model_avail_.has_small_zenzai
+                  ? "✓ Zenzai AI: small ready"
+                  : "✓ Zenzai AI: xsmall ready");
+  } else {
+    zenz_status = LText(is_ja_,
+                        "⚠ Zenzai モデル (*.gguf) 未検出のため GRU モードで動作",
+                        "⚠ No Zenzai GGUF model found (falling back to GRU)");
+  }
+  const QString gru_status = LText(
+      is_ja_,
+      model_avail_.has_new_gru
+          ? "高精度 GRU (grumodel_new.bin) 利用可能"
+          : "標準 GRU (grumodel.bin) で動作",
+      model_avail_.has_new_gru
+          ? "High-precision GRU (grumodel_new.bin) ready"
+          : "Standard GRU (grumodel.bin) active");
+  model_status_label_->setText(
+      QStringLiteral("%1  |  %2").arg(zenz_status, gru_status));
+}
+
+void ConfigDialog::RefreshStatsSummary() {
+  const FormattedConversionStats stats = LoadFormattedConversionStats(is_ja_);
+  stats_live_value_->setText(stats.live_text);
+  stats_space_value_->setText(stats.space_text);
+  stats_overall_value_->setText(stats.overall_text);
+  stats_neural_value_->setText(stats.neural_text);
+}
+
+void ConfigDialog::RebuildAppProfileTable() {
+  is_populating_ui_ = true;
+  app_profile_table_->setRowCount(0);
+
+  const std::vector<AppProfileEntry> entries =
+      ParseAppProfileMap(state_.root_gru_config.app_profile_map);
+  for (int row = 0; row < static_cast<int>(entries.size()); ++row) {
+    app_profile_table_->insertRow(row);
+    auto* app_item = new QTableWidgetItem(
+        QString::fromUtf8(entries[row].app_name.c_str()));
+    app_profile_table_->setItem(row, 0, app_item);
+
+    auto* combo = new QComboBox(app_profile_table_);
+    for (const auto& kv : state_.working_profiles) {
+      combo->addItem(QString::fromUtf8(
+                         FormatProfileDisplayName(kv.first, is_ja_).c_str()),
+                     QString::fromUtf8(kv.first.c_str()));
+    }
+    const int idx = combo->findData(
+        QString::fromUtf8(entries[row].profile_name.c_str()));
+    combo->setCurrentIndex(idx >= 0 ? idx : 0);
+    QObject::connect(combo,
+                     QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                     [this](int) {
+                       if (is_populating_ui_) return;
+                       SyncAppProfileTableToState();
+                       MarkDirty();
+                     });
+    app_profile_table_->setCellWidget(row, 1, combo);
+  }
+  is_populating_ui_ = false;
+}
+
+void ConfigDialog::SyncAppProfileTableToState() {
+  std::vector<AppProfileEntry> entries;
+  const int rows = app_profile_table_->rowCount();
+  entries.reserve(rows);
+  for (int r = 0; r < rows; ++r) {
+    QTableWidgetItem* app_item = app_profile_table_->item(r, 0);
+    auto* combo = qobject_cast<QComboBox*>(app_profile_table_->cellWidget(r, 1));
+    if (app_item == nullptr || combo == nullptr) continue;
+    const std::string app_name = app_item->text().trimmed().toStdString();
+    const std::string prof_name = combo->currentData().toString().toStdString();
+    if (!app_name.empty() && !prof_name.empty()) {
+      entries.push_back({app_name, prof_name});
+    }
+  }
+  state_.root_gru_config.app_profile_map = SerializeAppProfileMap(entries);
+}
+
+void ConfigDialog::MarkDirty() {
+  if (is_populating_ui_) return;
+  has_unapplied_edits_ = true;
+  if (QPushButton* apply_btn = button_box_->button(QDialogButtonBox::Apply)) {
+    apply_btn->setEnabled(true);
+  }
+}
+
+bool ConfigDialog::SaveAll() {
+  SyncAppProfileTableToState();
+  if (!PersistConfigDialogState(this, client_.get(), &state_)) {
+    return false;
+  }
+  has_unapplied_edits_ = false;
+  if (QPushButton* apply_btn = button_box_->button(QDialogButtonBox::Apply)) {
+    apply_btn->setEnabled(false);
+  }
+  return true;
+}
+
+void ConfigDialog::OnButtonBoxClicked(QAbstractButton* button) {
+  switch (button_box_->buttonRole(button)) {
     case QDialogButtonBox::AcceptRole:
-      if (Update()) {
-        QWidget::close();
+      if (SaveAll()) {
+        close();
       }
       break;
     case QDialogButtonBox::ApplyRole:
-      Update();
+      SaveAll();
       break;
     case QDialogButtonBox::RejectRole:
-      QWidget::close();
+      close();
       break;
     default:
       break;
   }
 }
 
-void ConfigDialog::ClearUserHistory() {
+void ConfigDialog::OnResetToDefaults() {
+  const QString message = LText(
+      is_ja_,
+      "設定を初期値に戻しますか？\n"
+      "※ユーザー辞書・個人学習データ・変換統計は消去されません。",
+      "Do you want to reset all settings to their defaults?\n"
+      "* User dictionary, personalization data, and statistics are preserved.");
   if (QMessageBox::Ok !=
-      QMessageBox::question(
-          this, windowTitle(), tr("Do you want to clear all history data?"),
-          QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Cancel)) {
-    return;
-  }
-
-  const std::string user_model_path =
-      config::GruConfigManager::ResolveUserModelFilePath(
-          gruUserModelPathLineEdit->text().trimmed().toStdString());
-  if (!user_model_path.empty()) {
-    FileUtil::UnlinkIfExists(user_model_path).IgnoreError();
-  }
-  const int prof_idx = gruProfileComboBox->currentIndex();
-  const std::string active_prof =
-      (prof_idx >= 0)
-          ? gruProfileComboBox->itemData(prof_idx).toString().toStdString()
-          : "default";
-  const std::string zenzai_ngram_path =
-      config::GruConfigManager::ResolveProfileZenzaiNgramFilePath(
-          active_prof,
-          zenzaiUserNgramPathLineEdit->text().trimmed().toStdString());
-  if (!zenzai_ngram_path.empty()) {
-    FileUtil::UnlinkIfExists(zenzai_ngram_path).IgnoreError();
-  }
-
-  if (client_->CheckVersionOrRestartServer()) {
-    if (!client_->ClearUserHistory() || !client_->ClearUserPrediction()) {
-      QMessageBox::critical(this, windowTitle(),
-                            tr("%1 Converter is not running. "
-                               "Settings were not saved.")
-                                .arg(GuiUtil::ProductName()));
-    }
-  }
-}
-
-void ConfigDialog::EditUserDictionary() {
-  client_->LaunchTool("dictionary_tool", "");
-}
-
-void ConfigDialog::EditKeymap() {
-  std::string current_keymap_table = "";
-  const QString keymap_name = keymapSettingComboBox->currentText();
-  const std::map<QString, config::Config::SessionKeymap>::const_iterator itr =
-      keymapname_sessionkeymap_map_.find(keymap_name);
-  if (itr != keymapname_sessionkeymap_map_.end()) {
-    // Load from predefined mapping file.
-    const char* keymap_file =
-        keymap::KeyMapManager::GetKeyMapFileName(itr->second);
-    std::unique_ptr<std::istream> ifs(
-        ConfigFileStream::LegacyOpen(keymap_file));
-    CHECK(ifs.get() != nullptr);  // should never happen
-    std::stringstream buffer;
-    buffer << ifs->rdbuf();
-    current_keymap_table = buffer.str();
-  } else {
-    current_keymap_table = custom_keymap_table_;
-  }
-  std::string output;
-  if (gui::KeyMapEditorDialog::Show(this, current_keymap_table, &output)) {
-    custom_keymap_table_ = output;
-    // set keymapSettingComboBox to "Custom keymap"
-    keymapSettingComboBox->setCurrentIndex(0);
-  }
-}
-
-void ConfigDialog::EditRomanTable() {
-  std::string output;
-  if (gui::RomanTableEditorDialog::Show(this, custom_roman_table_, &output)) {
-    custom_roman_table_ = output;
-  }
-}
-
-void ConfigDialog::SelectInputModeSetting(int index) {
-  // enable "EDIT" button if roman mode is selected
-  editRomanTableButton->setEnabled((index == 0));
-}
-
-void ConfigDialog::SelectAutoConversionSetting(int state) {
-  kutenCheckBox->setEnabled(static_cast<bool>(state));
-  toutenCheckBox->setEnabled(static_cast<bool>(state));
-  questionMarkCheckBox->setEnabled(static_cast<bool>(state));
-  exclamationMarkCheckBox->setEnabled(static_cast<bool>(state));
-}
-
-void ConfigDialog::SelectSuggestionSetting(int state) {
-  if (historySuggestCheckBox->isChecked() ||
-      dictionarySuggestCheckBox->isChecked() ||
-      realtimeConversionCheckBox->isChecked()) {
-    presentationModeCheckBox->setEnabled(true);
-  } else {
-    presentationModeCheckBox->setEnabled(false);
-  }
-}
-
-void ConfigDialog::ResetToDefaults() {
-  const QString message =
-      tr("When you reset %1 settings, any changes "
-         "you've made will be reverted to the default settings. "
-         "Do you want to reset settings? "
-         "The following items are not reset with this operation.\n"
-         " - Personalization data\n"
-         " - Input history\n"
-         " - Usage statistics and crash reports\n"
-         " - Administrator settings")
-          .arg(GuiUtil::ProductName());
-  if (QMessageBox::Ok ==
       QMessageBox::question(this, windowTitle(), message,
                             QMessageBox::Ok | QMessageBox::Cancel,
                             QMessageBox::Cancel)) {
-    // TODO(taku): remove the dependency to config::ConfigHandler
-    // nice to have GET_DEFAULT_CONFIG command
-    ConvertFromProto(config::ConfigHandler::DefaultConfig());
-    LoadGruConfigToUi(GruPenaltyConfig());
-    EnableApplyButton();
-  }
-}
-
-void ConfigDialog::SetupMogruUi() {
-  gruOnlineLearningModeComboBox->clear();
-  neuralEngineModeComboBox->clear();
-  zenzaiPromptVersionComboBox->clear();
-  liveConversionAutoCommitPriorityComboBox->clear();
-  const bool is_ja = (QLocale::system().language() == QLocale::Japanese);
-  if (is_ja) {
-    neuralEngineModeComboBox->addItem(
-        QString::fromUtf8("自動適応 (auto : LiveはGRU＋文節固定時Zenzai検証 / 通常変換はZenzai)"),
-        QString::fromUtf8("auto"));
-    neuralEngineModeComboBox->addItem(
-        QString::fromUtf8("常に Zenzai (zenzai : Live・通常変換ともZenzai＋文節固定時検証)"),
-        QString::fromUtf8("zenzai"));
-    neuralEngineModeComboBox->addItem(
-        QString::fromUtf8("GRU のみ (gru : 軽量・超低遅延)"),
-        QString::fromUtf8("gru"));
-    liveConversionAutoCommitPriorityComboBox->addItem(
-        QString::fromUtf8("GRU 優先 (gru : 原文を保持し不一致文節をハイライト)"),
-        QString::fromUtf8("gru"));
-    liveConversionAutoCommitPriorityComboBox->addItem(
-        QString::fromUtf8("Zenzai 優先 (zenzai : Zenzai案で置換し変更文節をハイライト)"),
-        QString::fromUtf8("zenzai"));
-    zenzaiPromptVersionComboBox->addItem(
-        QString::fromUtf8("v3 (左右文脈・プロファイル対応 / zenz-v3.2推奨)"),
-        QString::fromUtf8("v3"));
-    zenzaiPromptVersionComboBox->addItem(
-        QString::fromUtf8("v2.5 (左文脈対応 / zenz-v2.5)"),
-        QString::fromUtf8("v2.5"));
-    zenzaiPromptVersionComboBox->addItem(
-        QString::fromUtf8("v2 (左文脈対応 / zenz-v2)"),
-        QString::fromUtf8("v2"));
-    zenzaiPromptVersionComboBox->addItem(
-        QString::fromUtf8("v1 (読み仮名のみ / zenz-v1)"),
-        QString::fromUtf8("v1"));
-
-    gruOnlineLearningModeComboBox->addItem(
-        QString::fromUtf8("出力層のみ更新 (output_only : 高速・推奨)"),
-        QString::fromUtf8("output_only"));
-    gruOnlineLearningModeComboBox->addItem(
-        QString::fromUtf8("BPTT 全層更新 (full : 高表現力)"),
-        QString::fromUtf8("full"));
-
-    const int mogru_index = configDialogTabWidget->indexOf(mogruTab);
-    if (mogru_index >= 0) {
-      configDialogTabWidget->setTabText(mogru_index,
-                                        QString::fromUtf8("Mozenz設定"));
-    }
-    const int mogru_tuning_index =
-        configDialogTabWidget->indexOf(mogruTuningTab);
-    if (mogru_tuning_index >= 0) {
-      configDialogTabWidget->setTabText(mogru_tuning_index,
-                                        QString::fromUtf8("ビームサーチ・ペナルティ"));
-    }
-    const int mogru_model_index =
-        configDialogTabWidget->indexOf(mogruModelTab);
-    if (mogru_model_index >= 0) {
-      configDialogTabWidget->setTabText(mogru_model_index,
-                                        QString::fromUtf8("モデル・学習"));
-    }
-    zenzaiGeneralGroupBox->setTitle(
-        QString::fromUtf8("Zenzai ニューラル変換・適応ルーター設定"));
-    enableZenzaiRewriterCheckBox->setText(QString::fromUtf8(
-        "Zenzai ニューラルかな漢字変換（zenz-v3.2 / llama.cpp）を有効にする"));
-    neuralEngineModeLabel->setText(
-        QString::fromUtf8("推論エンジン切替 (プロファイル別 / neural_engine_mode):"));
-    zenzaiPromptVersionLabel->setText(
-        QString::fromUtf8("プロンプト形式 (zenzai_prompt_version):"));
-    zenzaiLiveTimeoutLabel->setText(
-        QString::fromUtf8("ライブ変換 タイムアウト (zenzaiモード時, ms):"));
-    zenzaiConversionTimeoutLabel->setText(
-        QString::fromUtf8("通常変換・固定時Zenzai検証 タイムアウト (ms):"));
-    zenzaiMaxLeftContextCharsLabel->setText(
-        QString::fromUtf8("左文脈 最大文字数 (chars):"));
-    zenzaiMaxRightContextCharsLabel->setText(
-        QString::fromUtf8("右文脈 最大文字数 (chars):"));
-    zenzaiThreadsLabel->setText(
-        QString::fromUtf8("CPU スレッド数 (0 = 自動):"));
-    zenzaiGpuLayersLabel->setText(
-        QString::fromUtf8("GPU オフロード層数 (-1 = 自動, 0 = CPU):"));
-    zenzaiProfileLabel->setText(
-        QString::fromUtf8("v3 文脈プロファイル (\\uEE03):"));
-    zenzaiTopicLabel->setText(
-        QString::fromUtf8("v3 文脈トピック (\\uEE04):"));
-    zenzaiStyleLabel->setText(
-        QString::fromUtf8("v3 文脈スタイル (\\uEE05):"));
-    zenzaiPreferenceLabel->setText(
-        QString::fromUtf8("v3 文脈設定・嗜好 (\\uEE06):"));
-
-    gruGeneralGroupBox->setTitle(
-        QString::fromUtf8("Mozenz ハイブリッド変換・ライブ変換設定"));
-    enableGruRewriterCheckBox->setText(QString::fromUtf8(
-        "GRU ニューラルスコアラーを有効にする（前段リランク・Live再分割・個人学習差分 Δ_GRU）"));
-    enableLiveConversionCheckBox->setText(
-        QString::fromUtf8("ライブ変換（入力中の自動かな漢字変換）を有効にする"));
-    showGruScoreCheckBox->setText(
-        QString::fromUtf8("候補ウィンドウにニューラルスコアとコスト内訳を表示する (GRU / ZENZ)"));
-    showSegmentSeparatorInConversionCheckBox->setText(
-        QString::fromUtf8("通常変換時（スペースキー等）に文節区切り「/」を表示する"));
-    showSegmentSeparatorInLiveConversionCheckBox->setText(
-        QString::fromUtf8("ライブ変換時にも文節区切り「/」を表示する"));
-    enableLiveConversionPrefixFreezingCheckBox->setText(
-        QString::fromUtf8("指定文字数以上で前文節を固定（Zenzai有効時は固定時に検証・ハイライト／自動確定ON時は自動有効）"));
-    enableLiveConversionAutoCommitCheckBox->setText(
-        QString::fromUtf8("前文節固定の次の更新タイミングで自動確定する（直前の固定時検証で問題があれば一時停止）"));
-    liveConversionAutoCommitPriorityLabel->setText(
-        QString::fromUtf8("前文節固定・自動確定前 Zenzai 検証時の優先方針:"));
-    enableShiftImmediateJapaneseReturnCheckBox->setText(
-        QString::fromUtf8("Shift大文字入力後の記号・スペースで即座に日本語入力へ戻す"));
-    liveConversionLengthThresholdLabel->setText(
-        QString::fromUtf8("固定・自動確定トリガー文字数:"));
-    liveConversionExcludedHiraganaCharactersLabel->setText(
-        QString::fromUtf8("除外する直近の平仮名文字数:"));
-    gruScoreWeightLabel->setText(
-        QString::fromUtf8("GRUスコア重み (α / gru_score_weight):"));
-    enableAutoAlphaCheckBox->setText(QString::fromUtf8(
-        "α (gru_score_weight) を自動で調整・学習する"));
-    autoAlphaStatusTitleLabel->setText(
-        QString::fromUtf8("学習済み基準 α (α_base):"));
-    resetAutoAlphaButton->setText(
-        QString::fromUtf8("α 学習値をリセット"));
-
-    gruModelPathsGroupBox->setTitle(
-        QString::fromUtf8("モデルファイル設定（空欄で規定のインストール先を使用）"));
-    gruModelPathLabel->setText(
-        QString::fromUtf8("GRU ベースモデル (grumodel.bin):"));
-    gruChardataPathLabel->setText(
-        QString::fromUtf8("GRU 文字辞書データ (chardata.bin):"));
-    gruUserModelPathLabel->setText(
-        QString::fromUtf8("GRU 個人学習モデル (grumodel_user.bin):"));
-    zenzaiModelPathLabel->setText(
-        QString::fromUtf8("Zenzai モデル (*.gguf):"));
-    zenzaiUserNgramPathLabel->setText(
-        QString::fromUtf8("Zenzai Personal N-gram (zenzai_user_ngram.bin):"));
-    browseGruModelPathButton->setText(QString::fromUtf8("参照..."));
-    browseGruChardataPathButton->setText(QString::fromUtf8("参照..."));
-    browseGruUserModelPathButton->setText(QString::fromUtf8("参照..."));
-    browseZenzaiModelPathButton->setText(QString::fromUtf8("参照..."));
-    browseZenzaiUserNgramPathButton->setText(QString::fromUtf8("参照..."));
-
-    zenzaiRerankGroupBox->setTitle(
-        QString::fromUtf8("Zenzai バッチ再ランキング・GRU 個人学習差分 (Δ_GRU)"));
-    zenzaiScoreWeightLabel->setText(
-        QString::fromUtf8("Zenzai スコア重み (γ / zenzai_score_weight):"));
-    enableZenzaiGruDeltaCheckBox->setText(QString::fromUtf8(
-        "Zenzai 再ランキング時に GRU 個人学習差分 (Δ_GRU) を適用する"));
-    zenzaiGruDeltaWeightLabel->setText(
-        QString::fromUtf8("GRU 学習差分重み (α_delta / zenzai_gru_delta_weight):"));
-    zenzaiMaxRerankCandidatesLabel->setText(
-        QString::fromUtf8("単文節の採点上限候補数 (zenzai_max_rerank_candidates):"));
-    zenzaiMaxBeamCandidatesLabel->setText(
-        QString::fromUtf8("複数文節のビームパス上限数 (zenzai_max_beam_candidates):"));
-
-    zenzaiGenFallbackGroupBox->setTitle(
-        QString::fromUtf8("Zenzai 未知語・条件付き生成フォールバック"));
-    enableZenzaiGenFallbackCheckBox->setText(QString::fromUtf8(
-        "辞書候補が不十分な場合に Zenzai 条件付き生成フォールバックを有効にする"));
-    enableZenzaiLiveGenFallbackCheckBox->setText(QString::fromUtf8(
-        "ライブ変換中にも未知語生成フォールバックを許可する (zenzaiモード時)"));
-    zenzaiGenTriggerLogProbLabel->setText(QString::fromUtf8(
-        "発動トリガー 平均対数尤度/文字 (zenzai_gen_trigger_log_prob_per_char):"));
-    zenzaiGenTriggerViterbiCostLabel->setText(QString::fromUtf8(
-        "発動トリガー Mozenz Viterbiコスト閾値 (zenzai_gen_trigger_viterbi_cost):"));
-    zenzaiGenPromotionCostPenaltyLabel->setText(QString::fromUtf8(
-        "未知語昇格コストオフセット (zenzai_gen_promotion_cost_penalty):"));
-
-    gruResegmentationGroupBox->setTitle(
-        QString::fromUtf8("ビームサーチ・文節再分割 (Resegmentation)"));
-    enableGruResegmentationCheckBox->setText(QString::fromUtf8(
-        "自動文節再分割を有効にする（Live: GRU / 通常変換: Zenzai または GRU）"));
-    gruResegmentThresholdLabel->setText(
-        QString::fromUtf8("再分割トリガー閾値（コスト改善量）:"));
-
-    gruEnglishFallbackGroupBox->setTitle(
-        QString::fromUtf8("英語自動フォールバック (高コスト未知語の英単語置換)"));
-    enableEnglishFallbackCheckBox->setText(
-        QString::fromUtf8("高コストセグメントの英語自動フォールバックを有効にする"));
-    enableLiveConversionEnglishFallbackCheckBox->setText(
-        QString::fromUtf8("ライブ変換中にも英語自動フォールバックを有効にする"));
-    englishFallbackCostThresholdLabel->setText(
-        QString::fromUtf8("フォールバック発動コスト閾値 (english_fallback_cost_threshold):"));
-    englishFallbackMinWordLengthLabel->setText(
-        QString::fromUtf8("対象最小英単語長 (english_fallback_min_word_length):"));
-    userEnglishWordsLabel->setText(
-        QString::fromUtf8("ユーザー追加英単語リスト (1行に1単語、またはカンマ区切り):"));
-
-    gruPenaltyGroupBox->setTitle(
-        QString::fromUtf8("文字種ペナルティ設定 (mozenz_config.ini)"));
-    gruKatakanaMultiplierLabel->setText(
-        QString::fromUtf8("カタカナ ペナルティ倍率 (katakana_multiplier):"));
-    gruHiraganaMultiplierLabel->setText(
-        QString::fromUtf8("ひらがな ペナルティ倍率 (hiragana_multiplier):"));
-    gruHiraganaLengthPowerLabel->setText(
-        QString::fromUtf8("ひらがな 連続長指数 (hiragana_length_power):"));
-    gruAlphabetMultiplierLabel->setText(
-        QString::fromUtf8("半角英数字 ペナルティ倍率 (alphabet_multiplier):"));
-    gruEmojiPenaltyLabel->setText(
-        QString::fromUtf8("絵文字・記号 固定ペナルティ (emoji_penalty):"));
-
-    gruProfileGroupBox->setTitle(
-        QString::fromUtf8("コンテキストプロファイル (文脈切り替え)"));
-    gruProfileLabel->setText(
-        QString::fromUtf8("アクティブプロファイル (current_profile):"));
-    addGruProfileButton->setText(QString::fromUtf8("追加..."));
-    deleteGruProfileButton->setText(QString::fromUtf8("削除"));
-    enableAppProfileSwitchingCheckBox->setText(
-        QString::fromUtf8("アクティブなアプリケーションに応じたプロファイル自動切り替え"));
-    appProfileMapLabel->setText(
-        QString::fromUtf8("連動ルール (app:profile,...):"));
-    showProfileInModeIndicatorCheckBox->setText(
-        QString::fromUtf8("モード表示に有効なプロファイル名を表示する (show_profile_in_mode_indicator)"));
-    enableWindowProfileMemoryCheckBox->setText(
-        QString::fromUtf8("ウィンドウごとに選択したプロファイルを記憶してフォーカス時に自動切り替え (enable_window_profile_memory)"));
-
-    enableInstantModeCheckBox->setText(
-        QString::fromUtf8("インスタント速習モードを有効にする (極小ステップ即時適応)"));
-    instantLearningRateLabel->setText(
-        QString::fromUtf8("インスタント学習率 (instant_learning_rate):"));
-    instantMaxWeightDeltaLabel->setText(
-        QString::fromUtf8("最大重み変化量制限 (instant_max_weight_delta):"));
-
-    gruOnlineLearningGroupBox->setTitle(
-        QString::fromUtf8("オンライン個人学習 (Online Learning)"));
-    enableGruOnlineLearningCheckBox->setText(
-        QString::fromUtf8("変換確定時にオンライン個人学習を行う"));
-    gruOnlineLearningModeLabel->setText(
-        QString::fromUtf8("オンライン学習モード (online_learning_mode):"));
-    gruOnlineLearningRateLabel->setText(
-        QString::fromUtf8("学習率 (online_learning_rate):"));
-    gruOnlineLearningWeightDecayLabel->setText(QString::fromUtf8(
-        "重み減衰・忘却率 (online_learning_weight_decay):"));
-    gruOnlineLearningSaveIntervalLabel->setText(
-        QString::fromUtf8("学習モデル保存間隔（確定回数）:"));
-    resetGruUserModelButton->setText(QString::fromUtf8(
-        "個人学習したGRUモデルをリセット (grumodel_user.bin を削除)"));
-    enableZenzaiPersonalizationCheckBox->setText(QString::fromUtf8(
-        "Zenzai Personal N-gram ロジットバイアス個人学習を有効にする"));
-    zenzaiPersonalizationScaleLabel->setText(QString::fromUtf8(
-        "Zenzai 個人学習バイアス強度 (zenzai_personalization_scale):"));
-    zenzaiPersonalizationLearningRateLabel->setText(QString::fromUtf8(
-        "Zenzai 個人学習の学習率 (zenzai_personalization_learning_rate):"));
-    zenzaiInstantBoostLabel->setText(QString::fromUtf8(
-        "Zenzai インスタント速習ブースト (zenzai_instant_boost):"));
-    resetZenzaiNgramButton->setText(QString::fromUtf8(
-        "Zenzai Personal N-gram をリセット (zenzai_user_ngram.bin を削除)"));
-
-    gruConfigFileGroupBox->setTitle(
-        QString::fromUtf8("設定ファイル同期 (mozenz_config.ini)"));
-    reloadGruConfigButton->setText(
-        QString::fromUtf8("mozenz_config.ini から再読み込み"));
-
-    gruStatsGroupBox->setTitle(
-        QString::fromUtf8("変換正確率の統計"));
-    liveConversionAccuracyTitleLabel->setText(
-        QString::fromUtf8("ライブ変換 正確率:"));
-    spaceConversionAccuracyTitleLabel->setText(
-        QString::fromUtf8("スペースキー変換 正確率 (Top-1):"));
-    overallStatsTitleLabel->setText(
-        QString::fromUtf8("総確定数 / 総文字数:"));
-    neuralRoutingStatsTitleLabel->setText(
-        QString::fromUtf8("推論エンジン稼働実績 (Zenzai / GRU):"));
-    enableConversionHistoryLogCheckBox->setText(
-        QString::fromUtf8("確定ごとの詳細履歴ログ (TSV) を保存する"));
-    refreshConversionStatsButton->setText(
-        QString::fromUtf8("最新に更新"));
-    resetConversionStatsButton->setText(
-        QString::fromUtf8("統計をリセット"));
-  } else {
-    neuralEngineModeComboBox->addItem(
-        QString::fromUtf8("Adaptive Auto (auto: GRU Live + Freeze-Time Zenzai Review / Zenzai Space)"),
-        QString::fromUtf8("auto"));
-    neuralEngineModeComboBox->addItem(
-        QString::fromUtf8("Always Zenzai (zenzai: Zenzai Live & Space + Freeze-Time Review)"),
-        QString::fromUtf8("zenzai"));
-    neuralEngineModeComboBox->addItem(
-        QString::fromUtf8("GRU Only (gru)"),
-        QString::fromUtf8("gru"));
-    liveConversionAutoCommitPriorityComboBox->addItem(
-        QString::fromUtf8("GRU Priority (gru: keep GRU text & highlight)"),
-        QString::fromUtf8("gru"));
-    liveConversionAutoCommitPriorityComboBox->addItem(
-        QString::fromUtf8("Zenzai Priority (zenzai: replace with Zenzai & highlight)"),
-        QString::fromUtf8("zenzai"));
-    zenzaiPromptVersionComboBox->addItem(
-        QString::fromUtf8("v3 (Left/Right Context + Profile, zenz-v3.2)"),
-        QString::fromUtf8("v3"));
-    zenzaiPromptVersionComboBox->addItem(
-        QString::fromUtf8("v2.5 (Left Context, zenz-v2.5)"),
-        QString::fromUtf8("v2.5"));
-    zenzaiPromptVersionComboBox->addItem(
-        QString::fromUtf8("v2 (Left Context, zenz-v2)"),
-        QString::fromUtf8("v2"));
-    zenzaiPromptVersionComboBox->addItem(
-        QString::fromUtf8("v1 (Reading Only, zenz-v1)"),
-        QString::fromUtf8("v1"));
-    gruOnlineLearningModeComboBox->addItem(
-        QString::fromUtf8("Output layer only (output_only - fast, recommended)"),
-        QString::fromUtf8("output_only"));
-    gruOnlineLearningModeComboBox->addItem(
-        QString::fromUtf8("Full BPTT (full - higher expressiveness)"),
-        QString::fromUtf8("full"));
-  }
-
-  gruModelPathLineEdit->setPlaceholderText(QString::fromUtf8(
-      config::GruConfigManager::GetDefaultDataFilePath("grumodel.bin").c_str()));
-  gruChardataPathLineEdit->setPlaceholderText(QString::fromUtf8(
-      config::GruConfigManager::GetDefaultDataFilePath("chardata.bin").c_str()));
-  gruUserModelPathLineEdit->setPlaceholderText(QString::fromUtf8(
-      config::GruConfigManager::ResolveUserModelFilePath("").c_str()));
-  const std::string default_zenzai =
-      config::GruConfigManager::ResolveZenzaiModelFilePath("");
-  zenzaiModelPathLineEdit->setPlaceholderText(QString::fromUtf8(
-      (!default_zenzai.empty()
-           ? default_zenzai
-           : config::GruConfigManager::GetDefaultDataFilePath(
-                 "zenz-v3.2-small-Q5_K_M.gguf"))
-          .c_str()));
-  zenzaiUserNgramPathLineEdit->setPlaceholderText(QString::fromUtf8(
-      config::GruConfigManager::ResolveProfileZenzaiNgramFilePath("default", "")
-          .c_str()));
-
-  QObject::connect(enableZenzaiRewriterCheckBox, &QCheckBox::toggled, this,
-                   [this](bool) { UpdateZenzaiAndLiveUiStates(); });
-  QObject::connect(
-      neuralEngineModeComboBox,
-      QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-      [this](int) { UpdateZenzaiAndLiveUiStates(); });
-  QObject::connect(enableLiveConversionCheckBox, &QCheckBox::toggled, this,
-                   [this](bool) { UpdateZenzaiAndLiveUiStates(); });
-  QObject::connect(enableLiveConversionPrefixFreezingCheckBox,
-                   &QCheckBox::toggled, this,
-                   [this](bool) { UpdateZenzaiAndLiveUiStates(); });
-  QObject::connect(enableLiveConversionAutoCommitCheckBox, &QCheckBox::toggled,
-                   this, [this](bool) { UpdateZenzaiAndLiveUiStates(); });
-  QObject::connect(enableZenzaiGruDeltaCheckBox, &QCheckBox::toggled, this,
-                   [this](bool) { UpdateZenzaiAndLiveUiStates(); });
-  QObject::connect(enableZenzaiGenFallbackCheckBox, &QCheckBox::toggled, this,
-                   [this](bool) { UpdateZenzaiAndLiveUiStates(); });
-  QObject::connect(enableZenzaiPersonalizationCheckBox, &QCheckBox::toggled,
-                   [this](bool checked) {
-                     zenzaiPersonalizationScaleSpinBox->setEnabled(checked);
-                     zenzaiPersonalizationLearningRateSpinBox->setEnabled(
-                         checked);
-                     zenzaiInstantBoostSpinBox->setEnabled(checked);
-                   });
-
-  QObject::connect(gruProfileComboBox,
-                   QOverload<int>::of(&QComboBox::currentIndexChanged),
-                   this, &ConfigDialog::OnGruProfileChanged);
-
-  QObject::connect(addGruProfileButton, &QPushButton::clicked,
-                   this, &ConfigDialog::AddGruProfile);
-  QObject::connect(deleteGruProfileButton, &QPushButton::clicked,
-                   this, &ConfigDialog::DeleteGruProfile);
-
-  QObject::connect(enableAppProfileSwitchingCheckBox, &QCheckBox::toggled,
-                   [this](bool checked) {
-                     appProfileMapLineEdit->setEnabled(checked);
-                   });
-
-  QObject::connect(enableInstantModeCheckBox, &QCheckBox::toggled,
-                   [this](bool checked) {
-                     instantLearningRateSpinBox->setEnabled(checked);
-                     instantMaxWeightDeltaSpinBox->setEnabled(checked);
-                   });
-
-  QObject::connect(enableEnglishFallbackCheckBox, &QCheckBox::toggled, this,
-                   [this](bool) { UpdateZenzaiAndLiveUiStates(); });
-
-  QObject::connect(refreshConversionStatsButton, &QPushButton::clicked,
-                   this, &ConfigDialog::RefreshConversionStatsUi);
-  QObject::connect(resetConversionStatsButton, &QPushButton::clicked,
-                   this, &ConfigDialog::ResetConversionStats);
-  QObject::connect(resetAutoAlphaButton, &QPushButton::clicked,
-                   this, &ConfigDialog::ResetAutoAlpha);
-  QObject::connect(enableAutoAlphaCheckBox, &QCheckBox::toggled,
-                   this, [this](bool) { RefreshAutoAlphaStatusUi(); });
-  QObject::connect(gruScoreWeightSpinBox,
-                   QOverload<double>::of(&QDoubleSpinBox::valueChanged),
-                   this, [this](double) { RefreshAutoAlphaStatusUi(); });
-
-  RefreshConversionStatsUi();
-  RefreshAutoAlphaStatusUi();
-  UpdateZenzaiAndLiveUiStates();
-}
-
-void ConfigDialog::UpdateZenzaiAndLiveUiStates() {
-  const bool zenz_enabled = enableZenzaiRewriterCheckBox->isChecked();
-  const QString mode = neuralEngineModeComboBox->currentData().toString();
-  const bool zenz_active = zenz_enabled && (mode != QLatin1String("gru"));
-  const bool live_enabled = enableLiveConversionCheckBox->isChecked();
-  const bool zenz_live_active =
-      zenz_enabled && live_enabled && (mode == QLatin1String("zenzai"));
-  const bool prefix_freezing_on =
-      enableLiveConversionPrefixFreezingCheckBox->isChecked();
-  const bool auto_commit_on =
-      enableLiveConversionAutoCommitCheckBox->isChecked();
-
-  neuralEngineModeComboBox->setEnabled(zenz_enabled);
-  zenzaiPromptVersionComboBox->setEnabled(zenz_active);
-  zenzaiLiveTimeoutSpinBox->setEnabled(zenz_live_active);
-  zenzaiConversionTimeoutSpinBox->setEnabled(zenz_active);
-  zenzaiMaxLeftContextCharsSpinBox->setEnabled(zenz_active);
-  zenzaiMaxRightContextCharsSpinBox->setEnabled(zenz_active);
-  zenzaiThreadsSpinBox->setEnabled(zenz_active);
-  zenzaiGpuLayersSpinBox->setEnabled(zenz_active);
-  zenzaiProfileLineEdit->setEnabled(zenz_active);
-  zenzaiTopicLineEdit->setEnabled(zenz_active);
-  zenzaiStyleLineEdit->setEnabled(zenz_active);
-  zenzaiPreferenceLineEdit->setEnabled(zenz_active);
-  zenzaiScoreWeightSpinBox->setEnabled(zenz_active);
-  enableZenzaiGruDeltaCheckBox->setEnabled(zenz_active);
-  zenzaiGruDeltaWeightSpinBox->setEnabled(
-      zenz_active && enableZenzaiGruDeltaCheckBox->isChecked());
-  zenzaiMaxRerankCandidatesSpinBox->setEnabled(zenz_active);
-  zenzaiMaxBeamCandidatesSpinBox->setEnabled(zenz_active);
-
-  const bool gen_active =
-      zenz_active && enableZenzaiGenFallbackCheckBox->isChecked();
-  enableZenzaiGenFallbackCheckBox->setEnabled(zenz_active);
-  enableZenzaiLiveGenFallbackCheckBox->setEnabled(
-      zenz_live_active && enableZenzaiGenFallbackCheckBox->isChecked());
-  zenzaiGenTriggerLogProbSpinBox->setEnabled(gen_active);
-  zenzaiGenTriggerViterbiCostSpinBox->setEnabled(gen_active);
-  zenzaiGenPromotionCostPenaltySpinBox->setEnabled(gen_active);
-
-  showSegmentSeparatorInLiveConversionCheckBox->setEnabled(live_enabled);
-  enableLiveConversionPrefixFreezingCheckBox->setEnabled(live_enabled);
-  enableLiveConversionAutoCommitCheckBox->setEnabled(live_enabled);
-  liveConversionAutoCommitPriorityComboBox->setEnabled(
-      live_enabled && (prefix_freezing_on || auto_commit_on) && zenz_active);
-  liveConversionLengthThresholdSpinBox->setEnabled(
-      live_enabled && (prefix_freezing_on || auto_commit_on));
-  liveConversionExcludedHiraganaCharactersSpinBox->setEnabled(live_enabled);
-
-  const bool en_fallback = enableEnglishFallbackCheckBox->isChecked();
-  enableLiveConversionEnglishFallbackCheckBox->setEnabled(live_enabled &&
-                                                          en_fallback);
-  englishFallbackCostThresholdSpinBox->setEnabled(en_fallback);
-  englishFallbackMinWordLengthSpinBox->setEnabled(en_fallback);
-  userEnglishWordsPlainTextEdit->setEnabled(en_fallback);
-}
-
-void ConfigDialog::OnGruProfileChanged(int index) {
-  if (index < 0) return;
-  const std::string new_profile =
-      gruProfileComboBox->itemData(index).toString().toStdString();
-  deleteGruProfileButton->setEnabled(new_profile != "default");
-  if (new_profile == current_dialog_profile_) {
     return;
   }
-
-  // Save current UI state for the previously displayed profile
-  SaveWidgetsToProfile(&working_profiles_[current_dialog_profile_]);
-
-  // Ensure new_profile exists in working_profiles_
-  if (working_profiles_.find(new_profile) == working_profiles_.end()) {
-    working_profiles_[new_profile] =
-        config::GruConfigManager::GetEffectiveProfileConfig(
-            cached_gru_config_, new_profile);
-  }
-
-  current_dialog_profile_ = new_profile;
-  PopulateWidgetsFromProfile(working_profiles_[new_profile]);
-  EnableApplyButton();
+  ResetStateToDefaults(&state_, model_avail_);
+  PopulateAllUiFromState();
+  MarkDirty();
 }
 
-void ConfigDialog::AddGruProfile() {
-  const bool is_ja = (QLocale::system().language() == QLocale::Japanese);
-  bool ok = false;
-  const QString title =
-      is_ja ? QString::fromUtf8("プロファイルの追加")
-            : QString::fromUtf8("Add Profile");
-  const QString label =
-      is_ja ? QString::fromUtf8(
-                  "新しいプロファイル名を入力してください (半角英数字・_・-):\n"
-                  "※現在表示中のプロファイルの設定値を初期値として引き継ぎます。")
-            : QString::fromUtf8(
-                  "Enter new profile name (alphanumeric, '_', '-'):\n"
-                  "* Initial settings will be copied from the currently displayed profile.");
-  const QString input = QInputDialog::getText(
-      this, title, label, QLineEdit::Normal, QString(), &ok);
-  if (!ok || input.trimmed().isEmpty()) {
-    return;
+void ConfigDialog::OnOpenAdvancedSettings() {
+  if (config_watch_timer_ != nullptr) {
+    config_watch_timer_->stop();
   }
+  SyncAppProfileTableToState();
+  state_.disk_artifacts_modified = false;
 
-  const std::string raw_name = input.trimmed().toStdString();
-  const std::string sanitized =
-      config::GruConfigManager::SanitizeProfileName(raw_name);
-  if (sanitized.empty() || sanitized == "default") {
-    const QString warn_msg =
-        is_ja ? QString::fromUtf8(
-                    "無効なプロファイル名です。半角英数字（default 以外）を指定してください。")
-              : QString::fromUtf8(
-                    "Invalid profile name. Please specify an alphanumeric name other than 'default'.");
-    QMessageBox::warning(this, title, warn_msg);
-    return;
-  }
+  AdvancedConfigDialog adv(&state_, client_.get(), this);
+  const int result = adv.exec();
 
-  if (working_profiles_.find(sanitized) != working_profiles_.end()) {
-    const QString warn_msg =
-        is_ja ? QString::fromUtf8("プロファイル「%1」は既に存在します。")
-                    .arg(QString::fromUtf8(sanitized.c_str()))
-              : QString::fromUtf8("Profile '%1' already exists.")
-                    .arg(QString::fromUtf8(sanitized.c_str()));
-    QMessageBox::warning(this, title, warn_msg);
-    return;
-  }
-
-  // Save current widgets to the current profile first
-  SaveWidgetsToProfile(&working_profiles_[current_dialog_profile_]);
-
-  // Initialize new profile from the currently displayed profile's settings
-  GruPenaltyConfig new_cfg = working_profiles_[current_dialog_profile_];
-  new_cfg.current_profile = sanitized;
-  working_profiles_[sanitized] = new_cfg;
-  working_deleted_profiles_.erase(sanitized);
-
-  auto format_profile_label = [is_ja](const std::string& prof_name) -> QString {
-    if (prof_name == "default") {
-      return is_ja ? QString::fromUtf8("標準 (default)")
-                   : QString::fromUtf8("Default (default)");
-    } else if (prof_name == "business") {
-      return is_ja ? QString::fromUtf8("ビジネス (business)")
-                   : QString::fromUtf8("Business (business)");
-    } else if (prof_name == "coding") {
-      return is_ja ? QString::fromUtf8("コーディング (coding)")
-                   : QString::fromUtf8("Coding (coding)");
-    } else if (prof_name == "casual") {
-      return is_ja ? QString::fromUtf8("日常・SNS (casual)")
-                   : QString::fromUtf8("Casual / SNS (casual)");
-    } else if (prof_name == "creative") {
-      return is_ja ? QString::fromUtf8("創作・文芸 (creative)")
-                   : QString::fromUtf8("Creative (creative)");
-    } else if (prof_name == "instant") {
-      return is_ja ? QString::fromUtf8("インスタント (instant)")
-                   : QString::fromUtf8("Instant (instant)");
-    }
-    return QString::fromUtf8(prof_name.c_str());
-  };
-
-  gruProfileComboBox->blockSignals(true);
-  gruProfileComboBox->addItem(format_profile_label(sanitized),
-                              QString::fromUtf8(sanitized.c_str()));
-  const int new_idx = gruProfileComboBox->count() - 1;
-  gruProfileComboBox->setCurrentIndex(new_idx);
-  gruProfileComboBox->blockSignals(false);
-
-  current_dialog_profile_ = sanitized;
-  deleteGruProfileButton->setEnabled(true);
-  PopulateWidgetsFromProfile(working_profiles_[sanitized]);
-  EnableApplyButton();
-}
-
-void ConfigDialog::DeleteGruProfile() {
-  const int prof_idx = gruProfileComboBox->currentIndex();
-  if (prof_idx < 0) return;
-  const std::string target_prof =
-      gruProfileComboBox->itemData(prof_idx).toString().toStdString();
-  if (target_prof.empty() || target_prof == "default") {
-    return;
-  }
-
-  const bool is_ja = (QLocale::system().language() == QLocale::Japanese);
-  const QString prompt =
-      is_ja ? QString::fromUtf8(
-                  "プロファイル「%1」を削除しますか？\n"
-                  "（このプロファイル専用の学習データ・履歴ファイルも削除されます）")
-                  .arg(QString::fromUtf8(target_prof.c_str()))
-            : QString::fromUtf8(
-                  "Do you want to delete profile '%1'?\n"
-                  "(Dedicated personalized user model and history files for this profile will also be deleted.)")
-                  .arg(QString::fromUtf8(target_prof.c_str()));
-  if (QMessageBox::Ok !=
-      QMessageBox::question(this, windowTitle(), prompt,
-                            QMessageBox::Ok | QMessageBox::Cancel,
-                            QMessageBox::Cancel)) {
-    return;
-  }
-
-  // Delete dedicated data files and clean up app_profile_map using GruConfigManager::DeleteProfile
-  GruPenaltyConfig temp_cfg = cached_gru_config_;
-  temp_cfg.gru_user_model_path =
-      gruUserModelPathLineEdit->text().trimmed().toStdString();
-  temp_cfg.zenzai_user_ngram_path =
-      zenzaiUserNgramPathLineEdit->text().trimmed().toStdString();
-  temp_cfg.app_profile_map =
-      appProfileMapLineEdit->text().trimmed().toStdString();
-  config::GruConfigManager::DeleteProfile(&temp_cfg, target_prof,
-                                          /*remove_data_files=*/true);
-  appProfileMapLineEdit->setText(
-      QString::fromUtf8(temp_cfg.app_profile_map.c_str()));
-
-  working_profiles_.erase(target_prof);
-  working_deleted_profiles_.insert(target_prof);
-
-  gruProfileComboBox->blockSignals(true);
-  gruProfileComboBox->removeItem(prof_idx);
-  int default_idx = 0;
-  for (int i = 0; i < gruProfileComboBox->count(); ++i) {
-    if (gruProfileComboBox->itemData(i).toString().toStdString() == "default") {
-      default_idx = i;
-      break;
-    }
-  }
-  gruProfileComboBox->setCurrentIndex(default_idx);
-  gruProfileComboBox->blockSignals(false);
-
-  current_dialog_profile_ = "default";
-  deleteGruProfileButton->setEnabled(false);
-  PopulateWidgetsFromProfile(working_profiles_["default"]);
-  EnableApplyButton();
-}
-
-void ConfigDialog::SaveWidgetsToProfile(GruPenaltyConfig* p) const {
-  if (p == nullptr) return;
-  p->gru_score_weight = gruScoreWeightSpinBox->value();
-  p->enable_auto_alpha = enableAutoAlphaCheckBox->isChecked();
-  p->enable_resegmentation = enableGruResegmentationCheckBox->isChecked();
-  p->resegment_threshold = gruResegmentThresholdSpinBox->value();
-  p->katakana_multiplier = gruKatakanaMultiplierSpinBox->value();
-  p->hiragana_multiplier = gruHiraganaMultiplierSpinBox->value();
-  p->hiragana_length_power = gruHiraganaLengthPowerSpinBox->value();
-  p->alphabet_multiplier = gruAlphabetMultiplierSpinBox->value();
-  p->emoji_penalty = gruEmojiPenaltySpinBox->value();
-  p->enable_english_fallback = enableEnglishFallbackCheckBox->isChecked();
-  p->english_fallback_cost_threshold = englishFallbackCostThresholdSpinBox->value();
-  p->enable_online_learning = enableGruOnlineLearningCheckBox->isChecked();
-  p->online_learning_mode =
-      (gruOnlineLearningModeComboBox->currentIndex() == 1) ? "full" : "output_only";
-  p->online_learning_rate = gruOnlineLearningRateSpinBox->value();
-  p->online_learning_weight_decay = gruOnlineLearningWeightDecaySpinBox->value();
-  p->enable_instant_mode = enableInstantModeCheckBox->isChecked();
-  p->instant_learning_rate = instantLearningRateSpinBox->value();
-  p->instant_max_weight_delta = instantMaxWeightDeltaSpinBox->value();
-
-  p->neural_engine_mode =
-      neuralEngineModeComboBox->currentData().toString().toStdString();
-  if (p->neural_engine_mode.empty()) {
-    p->neural_engine_mode = "auto";
-  }
-  p->zenzai_profile = zenzaiProfileLineEdit->text().trimmed().toStdString();
-  p->zenzai_topic = zenzaiTopicLineEdit->text().trimmed().toStdString();
-  p->zenzai_style = zenzaiStyleLineEdit->text().trimmed().toStdString();
-  p->zenzai_preference =
-      zenzaiPreferenceLineEdit->text().trimmed().toStdString();
-  p->zenzai_score_weight = zenzaiScoreWeightSpinBox->value();
-  p->enable_zenzai_gru_delta = enableZenzaiGruDeltaCheckBox->isChecked();
-  p->zenzai_gru_delta_weight = zenzaiGruDeltaWeightSpinBox->value();
-  p->zenzai_max_rerank_candidates = zenzaiMaxRerankCandidatesSpinBox->value();
-  p->zenzai_max_beam_candidates = zenzaiMaxBeamCandidatesSpinBox->value();
-  p->enable_zenzai_generation_fallback =
-      enableZenzaiGenFallbackCheckBox->isChecked();
-  p->enable_zenzai_live_generation_fallback =
-      enableZenzaiLiveGenFallbackCheckBox->isChecked();
-  p->zenzai_gen_trigger_log_prob_per_char =
-      zenzaiGenTriggerLogProbSpinBox->value();
-  p->zenzai_gen_trigger_viterbi_cost =
-      zenzaiGenTriggerViterbiCostSpinBox->value();
-  p->zenzai_gen_promotion_cost_penalty =
-      zenzaiGenPromotionCostPenaltySpinBox->value();
-  p->enable_zenzai_personalization =
-      enableZenzaiPersonalizationCheckBox->isChecked();
-  p->zenzai_personalization_scale = zenzaiPersonalizationScaleSpinBox->value();
-  p->zenzai_personalization_learning_rate =
-      zenzaiPersonalizationLearningRateSpinBox->value();
-  p->zenzai_instant_boost = zenzaiInstantBoostSpinBox->value();
-
-  p->user_english_words.clear();
-  const std::string words_str =
-      userEnglishWordsPlainTextEdit->toPlainText().toStdString();
-  for (absl::string_view w : absl::StrSplit(words_str, absl::ByAnyChar(",\r\n;"))) {
-    absl::string_view trimmed = absl::StripAsciiWhitespace(w);
-    if (!trimmed.empty()) {
-      p->user_english_words.push_back(std::string(trimmed));
-    }
-  }
-}
-
-void ConfigDialog::PopulateWidgetsFromProfile(const GruPenaltyConfig& p) {
-  gruScoreWeightSpinBox->blockSignals(true);
-  enableAutoAlphaCheckBox->blockSignals(true);
-  enableGruResegmentationCheckBox->blockSignals(true);
-  gruResegmentThresholdSpinBox->blockSignals(true);
-  gruKatakanaMultiplierSpinBox->blockSignals(true);
-  gruHiraganaMultiplierSpinBox->blockSignals(true);
-  gruHiraganaLengthPowerSpinBox->blockSignals(true);
-  gruAlphabetMultiplierSpinBox->blockSignals(true);
-  gruEmojiPenaltySpinBox->blockSignals(true);
-  enableEnglishFallbackCheckBox->blockSignals(true);
-  englishFallbackCostThresholdSpinBox->blockSignals(true);
-  userEnglishWordsPlainTextEdit->blockSignals(true);
-  enableGruOnlineLearningCheckBox->blockSignals(true);
-  gruOnlineLearningModeComboBox->blockSignals(true);
-  gruOnlineLearningRateSpinBox->blockSignals(true);
-  gruOnlineLearningWeightDecaySpinBox->blockSignals(true);
-  enableInstantModeCheckBox->blockSignals(true);
-  instantLearningRateSpinBox->blockSignals(true);
-  instantMaxWeightDeltaSpinBox->blockSignals(true);
-  neuralEngineModeComboBox->blockSignals(true);
-  zenzaiProfileLineEdit->blockSignals(true);
-  zenzaiTopicLineEdit->blockSignals(true);
-  zenzaiStyleLineEdit->blockSignals(true);
-  zenzaiPreferenceLineEdit->blockSignals(true);
-  zenzaiScoreWeightSpinBox->blockSignals(true);
-  enableZenzaiGruDeltaCheckBox->blockSignals(true);
-  zenzaiGruDeltaWeightSpinBox->blockSignals(true);
-  zenzaiMaxRerankCandidatesSpinBox->blockSignals(true);
-  zenzaiMaxBeamCandidatesSpinBox->blockSignals(true);
-  enableZenzaiGenFallbackCheckBox->blockSignals(true);
-  enableZenzaiLiveGenFallbackCheckBox->blockSignals(true);
-  zenzaiGenTriggerLogProbSpinBox->blockSignals(true);
-  zenzaiGenTriggerViterbiCostSpinBox->blockSignals(true);
-  zenzaiGenPromotionCostPenaltySpinBox->blockSignals(true);
-  enableZenzaiPersonalizationCheckBox->blockSignals(true);
-  zenzaiPersonalizationScaleSpinBox->blockSignals(true);
-  zenzaiPersonalizationLearningRateSpinBox->blockSignals(true);
-  zenzaiInstantBoostSpinBox->blockSignals(true);
-
-  gruScoreWeightSpinBox->setValue(p.gru_score_weight);
-  enableAutoAlphaCheckBox->setChecked(p.enable_auto_alpha);
-  enableGruResegmentationCheckBox->setChecked(p.enable_resegmentation);
-  gruResegmentThresholdSpinBox->setValue(p.resegment_threshold);
-  gruKatakanaMultiplierSpinBox->setValue(p.katakana_multiplier);
-  gruHiraganaMultiplierSpinBox->setValue(p.hiragana_multiplier);
-  gruHiraganaLengthPowerSpinBox->setValue(p.hiragana_length_power);
-  gruAlphabetMultiplierSpinBox->setValue(p.alphabet_multiplier);
-  gruEmojiPenaltySpinBox->setValue(p.emoji_penalty);
-
-  enableEnglishFallbackCheckBox->setChecked(p.enable_english_fallback);
-  englishFallbackCostThresholdSpinBox->setValue(p.english_fallback_cost_threshold);
-
-  const std::string words_joined = absl::StrJoin(p.user_english_words, "\n");
-  userEnglishWordsPlainTextEdit->setPlainText(
-      QString::fromUtf8(words_joined.c_str()));
-
-  enableGruOnlineLearningCheckBox->setChecked(p.enable_online_learning);
-  const int mode_index =
-      (p.online_learning_mode == "full" || p.online_learning_mode == "bptt" ||
-       p.online_learning_mode == "full_bptt")
-          ? 1
-          : 0;
-  gruOnlineLearningModeComboBox->setCurrentIndex(mode_index);
-  gruOnlineLearningRateSpinBox->setValue(p.online_learning_rate);
-  gruOnlineLearningWeightDecaySpinBox->setValue(p.online_learning_weight_decay);
-
-  enableInstantModeCheckBox->setChecked(p.enable_instant_mode);
-  instantLearningRateSpinBox->setValue(p.instant_learning_rate);
-  instantMaxWeightDeltaSpinBox->setValue(p.instant_max_weight_delta);
-  instantLearningRateSpinBox->setEnabled(p.enable_instant_mode);
-  instantMaxWeightDeltaSpinBox->setEnabled(p.enable_instant_mode);
-
-  const std::string custom_user_model =
-      gruUserModelPathLineEdit->text().trimmed().toStdString();
-  const std::string prof_to_resolve =
-      p.current_profile.empty() ? "default" : p.current_profile;
-  gruUserModelPathLineEdit->setPlaceholderText(
-      QString::fromUtf8(config::GruConfigManager::ResolveProfileUserModelFilePath(
-                            prof_to_resolve, custom_user_model)
-                            .c_str()));
-
-  {
-    const std::string mode_str =
-        p.neural_engine_mode.empty() ? "auto" : p.neural_engine_mode;
-    const int mode_idx = neuralEngineModeComboBox->findData(
-        QString::fromUtf8(mode_str.c_str()));
-    neuralEngineModeComboBox->setCurrentIndex(mode_idx >= 0 ? mode_idx : 0);
-  }
-  zenzaiProfileLineEdit->setText(QString::fromUtf8(p.zenzai_profile.c_str()));
-  zenzaiTopicLineEdit->setText(QString::fromUtf8(p.zenzai_topic.c_str()));
-  zenzaiStyleLineEdit->setText(QString::fromUtf8(p.zenzai_style.c_str()));
-  zenzaiPreferenceLineEdit->setText(
-      QString::fromUtf8(p.zenzai_preference.c_str()));
-  zenzaiScoreWeightSpinBox->setValue(p.zenzai_score_weight);
-  enableZenzaiGruDeltaCheckBox->setChecked(p.enable_zenzai_gru_delta);
-  zenzaiGruDeltaWeightSpinBox->setValue(p.zenzai_gru_delta_weight);
-  zenzaiGruDeltaWeightSpinBox->setEnabled(
-      enableZenzaiRewriterCheckBox->isChecked() && p.enable_zenzai_gru_delta);
-  zenzaiMaxRerankCandidatesSpinBox->setValue(p.zenzai_max_rerank_candidates);
-  zenzaiMaxBeamCandidatesSpinBox->setValue(p.zenzai_max_beam_candidates);
-  enableZenzaiGenFallbackCheckBox->setChecked(
-      p.enable_zenzai_generation_fallback);
-  enableZenzaiLiveGenFallbackCheckBox->setChecked(
-      p.enable_zenzai_live_generation_fallback);
-  zenzaiGenTriggerLogProbSpinBox->setValue(
-      p.zenzai_gen_trigger_log_prob_per_char);
-  zenzaiGenTriggerViterbiCostSpinBox->setValue(
-      p.zenzai_gen_trigger_viterbi_cost);
-  zenzaiGenPromotionCostPenaltySpinBox->setValue(
-      p.zenzai_gen_promotion_cost_penalty);
-  enableZenzaiPersonalizationCheckBox->setChecked(
-      p.enable_zenzai_personalization);
-  zenzaiPersonalizationScaleSpinBox->setValue(p.zenzai_personalization_scale);
-  zenzaiPersonalizationLearningRateSpinBox->setValue(
-      p.zenzai_personalization_learning_rate);
-  zenzaiInstantBoostSpinBox->setValue(p.zenzai_instant_boost);
-  zenzaiPersonalizationScaleSpinBox->setEnabled(p.enable_zenzai_personalization);
-  zenzaiPersonalizationLearningRateSpinBox->setEnabled(
-      p.enable_zenzai_personalization);
-  zenzaiInstantBoostSpinBox->setEnabled(p.enable_zenzai_personalization);
-
-  const std::string custom_ngram =
-      zenzaiUserNgramPathLineEdit->text().trimmed().toStdString();
-  zenzaiUserNgramPathLineEdit->setPlaceholderText(QString::fromUtf8(
-      config::GruConfigManager::ResolveProfileZenzaiNgramFilePath(
-          prof_to_resolve, custom_ngram)
-          .c_str()));
-
-  gruScoreWeightSpinBox->blockSignals(false);
-  enableAutoAlphaCheckBox->blockSignals(false);
-  RefreshAutoAlphaStatusUi();
-  enableGruResegmentationCheckBox->blockSignals(false);
-  gruResegmentThresholdSpinBox->blockSignals(false);
-  gruKatakanaMultiplierSpinBox->blockSignals(false);
-  gruHiraganaMultiplierSpinBox->blockSignals(false);
-  gruHiraganaLengthPowerSpinBox->blockSignals(false);
-  gruAlphabetMultiplierSpinBox->blockSignals(false);
-  gruEmojiPenaltySpinBox->blockSignals(false);
-  enableEnglishFallbackCheckBox->blockSignals(false);
-  englishFallbackCostThresholdSpinBox->blockSignals(false);
-  userEnglishWordsPlainTextEdit->blockSignals(false);
-  enableGruOnlineLearningCheckBox->blockSignals(false);
-  gruOnlineLearningModeComboBox->blockSignals(false);
-  gruOnlineLearningRateSpinBox->blockSignals(false);
-  gruOnlineLearningWeightDecaySpinBox->blockSignals(false);
-  enableInstantModeCheckBox->blockSignals(false);
-  instantLearningRateSpinBox->blockSignals(false);
-  instantMaxWeightDeltaSpinBox->blockSignals(false);
-  neuralEngineModeComboBox->blockSignals(false);
-  zenzaiProfileLineEdit->blockSignals(false);
-  zenzaiTopicLineEdit->blockSignals(false);
-  zenzaiStyleLineEdit->blockSignals(false);
-  zenzaiPreferenceLineEdit->blockSignals(false);
-  zenzaiScoreWeightSpinBox->blockSignals(false);
-  enableZenzaiGruDeltaCheckBox->blockSignals(false);
-  zenzaiGruDeltaWeightSpinBox->blockSignals(false);
-  zenzaiMaxRerankCandidatesSpinBox->blockSignals(false);
-  zenzaiMaxBeamCandidatesSpinBox->blockSignals(false);
-  enableZenzaiGenFallbackCheckBox->blockSignals(false);
-  enableZenzaiLiveGenFallbackCheckBox->blockSignals(false);
-  zenzaiGenTriggerLogProbSpinBox->blockSignals(false);
-  zenzaiGenTriggerViterbiCostSpinBox->blockSignals(false);
-  zenzaiGenPromotionCostPenaltySpinBox->blockSignals(false);
-  enableZenzaiPersonalizationCheckBox->blockSignals(false);
-  zenzaiPersonalizationScaleSpinBox->blockSignals(false);
-  zenzaiPersonalizationLearningRateSpinBox->blockSignals(false);
-  zenzaiInstantBoostSpinBox->blockSignals(false);
-  UpdateZenzaiAndLiveUiStates();
-}
-
-void ConfigDialog::LoadGruConfigToUi(const GruPenaltyConfig& gru_config) {
-  cached_gru_config_ = gru_config;
-  working_profiles_.clear();
-  working_deleted_profiles_ = gru_config.deleted_profiles;
-
-  // 1. Initialize default profile working copy from base config
-  working_profiles_["default"] = gru_config;
-  working_profiles_["default"].current_profile = "default";
-
-  // 2. Initialize available profiles (builtin presets not deleted + custom profiles)
-  const std::vector<std::string> avail_profiles =
-      config::GruConfigManager::GetAvailableProfiles(gru_config);
-  std::set<std::string> known_profiles;
-  for (const auto& prof_name : avail_profiles) {
-    known_profiles.insert(prof_name);
-    if (prof_name != "default") {
-      working_profiles_[prof_name] =
-          config::GruConfigManager::GetEffectiveProfileConfig(gru_config, prof_name);
-    }
-  }
-
-  std::string active_prof =
-      gru_config.current_profile.empty() ? "default" : gru_config.current_profile;
-  if (known_profiles.find(active_prof) == known_profiles.end()) {
-    active_prof = "default";
-  }
-  current_dialog_profile_ = active_prof;
-  deleteGruProfileButton->setEnabled(active_prof != "default");
-
-  gruProfileComboBox->blockSignals(true);
-  gruProfileComboBox->clear();
-  const bool is_ja = (QLocale::system().language() == QLocale::Japanese);
-  int selected_idx = 0;
-  int current_idx = 0;
-  for (const auto& prof_name : known_profiles) {
-    QString label;
-    if (prof_name == "default") {
-      label = is_ja ? QString::fromUtf8("標準 (default)")
-                    : QString::fromUtf8("Default (default)");
-    } else if (prof_name == "business") {
-      label = is_ja ? QString::fromUtf8("ビジネス (business)")
-                    : QString::fromUtf8("Business (business)");
-    } else if (prof_name == "coding") {
-      label = is_ja ? QString::fromUtf8("コーディング (coding)")
-                    : QString::fromUtf8("Coding (coding)");
-    } else if (prof_name == "casual") {
-      label = is_ja ? QString::fromUtf8("日常・SNS (casual)")
-                    : QString::fromUtf8("Casual / SNS (casual)");
-    } else if (prof_name == "creative") {
-      label = is_ja ? QString::fromUtf8("創作・文芸 (creative)")
-                    : QString::fromUtf8("Creative (creative)");
-    } else if (prof_name == "instant") {
-      label = is_ja ? QString::fromUtf8("インスタント (instant)")
-                    : QString::fromUtf8("Instant (instant)");
-    } else {
-      label = QString::fromUtf8(prof_name.c_str());
-    }
-    gruProfileComboBox->addItem(label, QString::fromUtf8(prof_name.c_str()));
-    if (prof_name == active_prof) {
-      selected_idx = current_idx;
-    }
-    current_idx++;
-  }
-  gruProfileComboBox->setCurrentIndex(selected_idx);
-  gruProfileComboBox->blockSignals(false);
-
-  // Global settings
-  enableZenzaiRewriterCheckBox->setChecked(gru_config.enable_zenzai_rewriter);
-  {
-    const int ver_idx = zenzaiPromptVersionComboBox->findData(
-        QString::fromUtf8(gru_config.zenzai_prompt_version.c_str()));
-    zenzaiPromptVersionComboBox->setCurrentIndex(ver_idx >= 0 ? ver_idx : 0);
-  }
-  zenzaiLiveTimeoutSpinBox->setValue(gru_config.zenzai_live_timeout_ms);
-  zenzaiConversionTimeoutSpinBox->setValue(
-      gru_config.zenzai_conversion_timeout_ms);
-  zenzaiMaxLeftContextCharsSpinBox->setValue(
-      gru_config.zenzai_max_left_context_chars);
-  zenzaiMaxRightContextCharsSpinBox->setValue(
-      gru_config.zenzai_max_right_context_chars);
-  zenzaiThreadsSpinBox->setValue(gru_config.zenzai_threads);
-  zenzaiGpuLayersSpinBox->setValue(gru_config.zenzai_gpu_layers);
-
-  enableGruRewriterCheckBox->setChecked(gru_config.enable_gru_rewriter);
-  enableLiveConversionCheckBox->setChecked(gru_config.enable_live_conversion);
-  showGruScoreCheckBox->setChecked(gru_config.show_gru_score);
-  showSegmentSeparatorInConversionCheckBox->setChecked(
-      gru_config.show_segment_separator_in_conversion);
-  showSegmentSeparatorInLiveConversionCheckBox->setChecked(
-      gru_config.show_segment_separator_in_live_conversion);
-  enableLiveConversionPrefixFreezingCheckBox->setChecked(
-      gru_config.enable_live_conversion_prefix_freezing);
-  enableLiveConversionAutoCommitCheckBox->setChecked(
-      gru_config.enable_live_conversion_auto_commit);
-  {
-    liveConversionAutoCommitPriorityComboBox->blockSignals(true);
-    const std::string prio =
-        (gru_config.live_conversion_auto_commit_priority == "zenzai" ||
-         gru_config.live_conversion_auto_commit_priority == "zenz")
-            ? "zenzai"
-            : "gru";
-    const int prio_idx = liveConversionAutoCommitPriorityComboBox->findData(
-        QString::fromUtf8(prio.c_str()));
-    liveConversionAutoCommitPriorityComboBox->setCurrentIndex(
-        prio_idx >= 0 ? prio_idx : 0);
-    liveConversionAutoCommitPriorityComboBox->blockSignals(false);
-  }
-  enableShiftImmediateJapaneseReturnCheckBox->setChecked(
-      gru_config.enable_shift_immediate_japanese_return);
-  liveConversionLengthThresholdSpinBox->setValue(
-      gru_config.live_conversion_length_threshold);
-  liveConversionExcludedHiraganaCharactersSpinBox->setValue(
-      gru_config.live_conversion_excluded_hiragana_characters);
-
-  gruModelPathLineEdit->setText(
-      QString::fromUtf8(gru_config.gru_model_path.c_str()));
-  gruChardataPathLineEdit->setText(
-      QString::fromUtf8(gru_config.gru_chardata_path.c_str()));
-  gruUserModelPathLineEdit->setText(
-      QString::fromUtf8(gru_config.gru_user_model_path.c_str()));
-  zenzaiModelPathLineEdit->setText(
-      QString::fromUtf8(gru_config.zenzai_model_path.c_str()));
-  zenzaiUserNgramPathLineEdit->setText(
-      QString::fromUtf8(gru_config.zenzai_user_ngram_path.c_str()));
-
-  enableLiveConversionEnglishFallbackCheckBox->setChecked(
-      gru_config.enable_live_conversion_english_fallback);
-  englishFallbackMinWordLengthSpinBox->setValue(
-      gru_config.english_fallback_min_word_length);
-  gruOnlineLearningSaveIntervalSpinBox->setValue(
-      std::max<int>(1, gru_config.online_learning_save_interval));
-  enableConversionHistoryLogCheckBox->setChecked(
-      gru_config.enable_conversion_history_log);
-
-  enableAppProfileSwitchingCheckBox->setChecked(
-      gru_config.enable_app_profile_switching);
-  appProfileMapLineEdit->setText(
-      QString::fromUtf8(gru_config.app_profile_map.c_str()));
-  appProfileMapLineEdit->setEnabled(gru_config.enable_app_profile_switching);
-  showProfileInModeIndicatorCheckBox->setChecked(
-      gru_config.show_profile_in_mode_indicator);
-  enableWindowProfileMemoryCheckBox->setChecked(
-      gru_config.enable_window_profile_memory);
-
-  // Populate active profile's specific parameters
-  PopulateWidgetsFromProfile(working_profiles_[active_prof]);
-  RefreshConversionStatsUi();
-}
-
-GruPenaltyConfig ConfigDialog::CollectGruConfigFromUi() const {
-  GruPenaltyConfig cfg = cached_gru_config_;
-
-  cfg.enable_zenzai_rewriter = enableZenzaiRewriterCheckBox->isChecked();
-  cfg.zenzai_prompt_version =
-      zenzaiPromptVersionComboBox->currentData().toString().toStdString();
-  if (cfg.zenzai_prompt_version.empty()) {
-    cfg.zenzai_prompt_version = "v3";
-  }
-  cfg.zenzai_live_timeout_ms = zenzaiLiveTimeoutSpinBox->value();
-  cfg.zenzai_conversion_timeout_ms = zenzaiConversionTimeoutSpinBox->value();
-  cfg.zenzai_max_left_context_chars =
-      zenzaiMaxLeftContextCharsSpinBox->value();
-  cfg.zenzai_max_right_context_chars =
-      zenzaiMaxRightContextCharsSpinBox->value();
-  cfg.zenzai_threads = zenzaiThreadsSpinBox->value();
-  cfg.zenzai_gpu_layers = zenzaiGpuLayersSpinBox->value();
-
-  cfg.enable_gru_rewriter = enableGruRewriterCheckBox->isChecked();
-  cfg.enable_live_conversion = enableLiveConversionCheckBox->isChecked();
-  cfg.show_gru_score = showGruScoreCheckBox->isChecked();
-  cfg.show_segment_separator_in_conversion =
-      showSegmentSeparatorInConversionCheckBox->isChecked();
-  cfg.show_segment_separator_in_live_conversion =
-      showSegmentSeparatorInLiveConversionCheckBox->isChecked();
-  cfg.enable_live_conversion_prefix_freezing =
-      enableLiveConversionPrefixFreezingCheckBox->isChecked();
-  cfg.enable_live_conversion_auto_commit =
-      enableLiveConversionAutoCommitCheckBox->isChecked();
-  cfg.live_conversion_auto_commit_priority =
-      liveConversionAutoCommitPriorityComboBox->currentData()
-          .toString()
-          .toStdString();
-  if (cfg.live_conversion_auto_commit_priority != "zenzai") {
-    cfg.live_conversion_auto_commit_priority = "gru";
-  }
-  cfg.enable_shift_immediate_japanese_return =
-      enableShiftImmediateJapaneseReturnCheckBox->isChecked();
-  cfg.live_conversion_length_threshold =
-      liveConversionLengthThresholdSpinBox->value();
-  cfg.live_conversion_excluded_hiragana_characters =
-      liveConversionExcludedHiraganaCharactersSpinBox->value();
-
-  cfg.gru_model_path =
-      gruModelPathLineEdit->text().trimmed().toStdString();
-  cfg.gru_chardata_path =
-      gruChardataPathLineEdit->text().trimmed().toStdString();
-  cfg.gru_user_model_path =
-      gruUserModelPathLineEdit->text().trimmed().toStdString();
-  cfg.zenzai_model_path =
-      zenzaiModelPathLineEdit->text().trimmed().toStdString();
-  cfg.zenzai_user_ngram_path =
-      zenzaiUserNgramPathLineEdit->text().trimmed().toStdString();
-
-  cfg.enable_live_conversion_english_fallback =
-      enableLiveConversionEnglishFallbackCheckBox->isChecked();
-  cfg.english_fallback_min_word_length =
-      englishFallbackMinWordLengthSpinBox->value();
-  cfg.online_learning_save_interval =
-      gruOnlineLearningSaveIntervalSpinBox->value();
-  cfg.enable_conversion_history_log =
-      enableConversionHistoryLogCheckBox->isChecked();
-
-  // Profile selection
-  const int prof_idx = gruProfileComboBox->currentIndex();
-  const std::string selected_prof =
-      (prof_idx >= 0)
-          ? gruProfileComboBox->itemData(prof_idx).toString().toStdString()
-          : "default";
-  cfg.current_profile = selected_prof;
-  cfg.enable_app_profile_switching =
-      enableAppProfileSwitchingCheckBox->isChecked();
-  cfg.app_profile_map = appProfileMapLineEdit->text().trimmed().toStdString();
-  cfg.show_profile_in_mode_indicator =
-      showProfileInModeIndicatorCheckBox->isChecked();
-  cfg.enable_window_profile_memory =
-      enableWindowProfileMemoryCheckBox->isChecked();
-
-  // Make a working copy of working_profiles_ and save currently visible widgets into it
-  auto wp = working_profiles_;
-  auto it_active = wp.find(current_dialog_profile_);
-  if (it_active != wp.end()) {
-    SaveWidgetsToProfile(&it_active->second);
-  }
-
-  // If default was modified, update base fields of cfg
-  auto it_def = wp.find("default");
-  if (it_def != wp.end()) {
-    const auto& def = it_def->second;
-    cfg.gru_score_weight = def.gru_score_weight;
-    cfg.enable_auto_alpha = def.enable_auto_alpha;
-    cfg.enable_resegmentation = def.enable_resegmentation;
-    cfg.resegment_threshold = def.resegment_threshold;
-    cfg.katakana_multiplier = def.katakana_multiplier;
-    cfg.hiragana_multiplier = def.hiragana_multiplier;
-    cfg.hiragana_length_power = def.hiragana_length_power;
-    cfg.alphabet_multiplier = def.alphabet_multiplier;
-    cfg.emoji_penalty = def.emoji_penalty;
-    cfg.enable_english_fallback = def.enable_english_fallback;
-    cfg.english_fallback_cost_threshold = def.english_fallback_cost_threshold;
-    cfg.user_english_words = def.user_english_words;
-    cfg.enable_online_learning = def.enable_online_learning;
-    cfg.online_learning_mode = def.online_learning_mode;
-    cfg.online_learning_rate = def.online_learning_rate;
-    cfg.online_learning_weight_decay = def.online_learning_weight_decay;
-    cfg.enable_instant_mode = def.enable_instant_mode;
-    cfg.instant_learning_rate = def.instant_learning_rate;
-    cfg.instant_max_weight_delta = def.instant_max_weight_delta;
-    cfg.neural_engine_mode = def.neural_engine_mode;
-    cfg.zenzai_profile = def.zenzai_profile;
-    cfg.zenzai_topic = def.zenzai_topic;
-    cfg.zenzai_style = def.zenzai_style;
-    cfg.zenzai_preference = def.zenzai_preference;
-    cfg.zenzai_score_weight = def.zenzai_score_weight;
-    cfg.enable_zenzai_gru_delta = def.enable_zenzai_gru_delta;
-    cfg.zenzai_gru_delta_weight = def.zenzai_gru_delta_weight;
-    cfg.zenzai_max_rerank_candidates = def.zenzai_max_rerank_candidates;
-    cfg.zenzai_max_beam_candidates = def.zenzai_max_beam_candidates;
-    cfg.enable_zenzai_generation_fallback =
-        def.enable_zenzai_generation_fallback;
-    cfg.enable_zenzai_live_generation_fallback =
-        def.enable_zenzai_live_generation_fallback;
-    cfg.zenzai_gen_trigger_log_prob_per_char =
-        def.zenzai_gen_trigger_log_prob_per_char;
-    cfg.zenzai_gen_trigger_viterbi_cost = def.zenzai_gen_trigger_viterbi_cost;
-    cfg.zenzai_gen_promotion_cost_penalty =
-        def.zenzai_gen_promotion_cost_penalty;
-    cfg.enable_zenzai_personalization = def.enable_zenzai_personalization;
-    cfg.zenzai_personalization_scale = def.zenzai_personalization_scale;
-    cfg.zenzai_personalization_learning_rate =
-        def.zenzai_personalization_learning_rate;
-    cfg.zenzai_instant_boost = def.zenzai_instant_boost;
-  }
-
-  // Update cfg.profiles with non-default profiles and record deleted profiles
-  cfg.profiles.clear();
-  cfg.deleted_profiles = working_deleted_profiles_;
-  for (const auto& kv : wp) {
-    if (kv.first == "default") continue;
-    GruPenaltyConfig prof_copy = kv.second;
-    prof_copy.enable_zenzai_rewriter = cfg.enable_zenzai_rewriter;
-    prof_copy.zenzai_model_path = cfg.zenzai_model_path;
-    prof_copy.zenzai_prompt_version = cfg.zenzai_prompt_version;
-    prof_copy.zenzai_max_left_context_chars =
-        cfg.zenzai_max_left_context_chars;
-    prof_copy.zenzai_max_right_context_chars =
-        cfg.zenzai_max_right_context_chars;
-    prof_copy.zenzai_threads = cfg.zenzai_threads;
-    prof_copy.zenzai_gpu_layers = cfg.zenzai_gpu_layers;
-    prof_copy.zenzai_live_latency_budget_ms = cfg.zenzai_live_latency_budget_ms;
-    prof_copy.zenzai_live_timeout_ms = cfg.zenzai_live_timeout_ms;
-    prof_copy.zenzai_conversion_timeout_ms = cfg.zenzai_conversion_timeout_ms;
-    prof_copy.zenzai_live_escalation_min_chars =
-        cfg.zenzai_live_escalation_min_chars;
-    prof_copy.zenzai_live_low_confidence_margin =
-        cfg.zenzai_live_low_confidence_margin;
-    prof_copy.zenzai_user_ngram_path = cfg.zenzai_user_ngram_path;
-    prof_copy.live_conversion_auto_commit_priority =
-        cfg.live_conversion_auto_commit_priority;
-    cfg.profiles[kv.first] = std::move(prof_copy);
-  }
-
-  return cfg;
-}
-
-bool ConfigDialog::SaveGruConfigFromUi() {
-  const GruPenaltyConfig cfg = CollectGruConfigFromUi();
-  const bool ok = config::GruConfigManager::SaveConfig(cfg, "");
-  if (ok) {
-    for (const auto& prof : config::GruConfigManager::GetAvailableProfiles(cfg)) {
-      const double old_anchor =
-          config::GruConfigManager::GetEffectiveProfileConfig(
-              cached_gru_config_, prof)
-              .gru_score_weight;
-      const double new_anchor =
-          config::GruConfigManager::GetEffectiveProfileConfig(cfg, prof)
-              .gru_score_weight;
-      if (std::abs(old_anchor - new_anchor) > 1e-4) {
-        config::GruConfigManager::ResetAlphaState(prof);
+  if (result == QDialog::Accepted) {
+    PopulateAllUiFromState();
+    if (adv.has_unapplied_edits()) {
+      MarkDirty();
+    } else if (adv.applied_to_disk()) {
+      has_unapplied_edits_ = false;
+      if (QPushButton* apply_btn =
+              button_box_->button(QDialogButtonBox::Apply)) {
+        apply_btn->setEnabled(false);
       }
     }
-    cached_gru_config_ = cfg;
-    RefreshAutoAlphaStatusUi();
+  } else if (adv.applied_to_disk()) {
+    ReloadFromDisk();
+  } else if (state_.disk_artifacts_modified) {
+    RefreshModelAvailabilityStatus();
+    RefreshStatsSummary();
   }
-  const std::string saved_path =
-      config::GruConfigManager::ResolveConfigFilePath("",
-                                                      /*allow_in_test=*/true);
-  if (!saved_path.empty()) {
-    gru_config_path_ = saved_path;
-    gru_config_mtime_ = config::GruConfigManager::GetFileMtime(saved_path);
-    gruConfigFilePathLabel->setText(QString::fromUtf8(saved_path.c_str()));
+
+  if (config_watch_timer_ != nullptr) {
+    config_watch_timer_->start(1000);
   }
-  return ok;
 }
 
-void ConfigDialog::ReloadGruConfigFromDisk() {
-  const std::string path =
-      config::GruConfigManager::ResolveConfigFilePath("",
-                                                      /*allow_in_test=*/true);
-  const GruPenaltyConfig cfg = config::GruConfigManager::LoadConfig(path);
-  gru_config_path_ = path;
-  gru_config_mtime_ = config::GruConfigManager::GetFileMtime(path);
-  if (!path.empty()) {
-    gruConfigFilePathLabel->setText(QString::fromUtf8(path.c_str()));
-  }
-  LoadGruConfigToUi(cfg);
-}
-
-void ConfigDialog::CheckGruConfigFileModified() {
-  if (!gru_config_path_.empty()) {
-    const int64_t current_mtime =
-        config::GruConfigManager::GetFileMtime(gru_config_path_);
-    if (current_mtime > 0 && current_mtime != gru_config_mtime_) {
-      const bool apply_was_enabled =
-          configDialogButtonBox->button(QDialogButtonBox::Apply)->isEnabled();
-      ReloadGruConfigFromDisk();
-      configDialogButtonBox->button(QDialogButtonBox::Apply)
-          ->setEnabled(apply_was_enabled);
+void ConfigDialog::OnCheckConfigModified() {
+  if (state_.gru_config_path.empty()) return;
+  const int64_t current_mtime =
+      config::GruConfigManager::GetFileMtime(state_.gru_config_path);
+  if (current_mtime > 0 && current_mtime != state_.gru_config_mtime) {
+    const bool was_dirty = has_unapplied_edits_;
+    ReloadGruConfigFromDiskIntoState(&state_);
+    PopulateAllUiFromState();
+    has_unapplied_edits_ = was_dirty;
+    if (QPushButton* apply_btn = button_box_->button(QDialogButtonBox::Apply)) {
+      apply_btn->setEnabled(was_dirty);
     }
   }
-  const std::string alpha_path =
-      config::GruConfigManager::ResolveProfileAlphaStateFilePath(
-          current_dialog_profile_);
-  if (!alpha_path.empty()) {
-    const int64_t current_alpha_mtime =
-        config::GruConfigManager::GetFileMtime(alpha_path);
-    if (current_alpha_mtime != alpha_state_mtime_) {
-      RefreshAutoAlphaStatusUi();
-    }
-  }
-}
-
-void ConfigDialog::BrowseGruModelPath() {
-  const QString initial =
-      gruModelPathLineEdit->text().isEmpty()
-          ? gruModelPathLineEdit->placeholderText()
-          : gruModelPathLineEdit->text();
-  const QString selected = QFileDialog::getOpenFileName(
-      this, tr("Select GRU Model File (grumodel.bin)"), initial,
-      tr("Binary Models (*.bin);;All Files (*)"));
-  if (!selected.isEmpty()) {
-    gruModelPathLineEdit->setText(selected);
-    EnableApplyButton();
-  }
-}
-
-void ConfigDialog::BrowseGruChardataPath() {
-  const QString initial =
-      gruChardataPathLineEdit->text().isEmpty()
-          ? gruChardataPathLineEdit->placeholderText()
-          : gruChardataPathLineEdit->text();
-  const QString selected = QFileDialog::getOpenFileName(
-      this, tr("Select Char Data File (chardata.bin)"), initial,
-      tr("Binary Data (*.bin);;All Files (*)"));
-  if (!selected.isEmpty()) {
-    gruChardataPathLineEdit->setText(selected);
-    EnableApplyButton();
-  }
-}
-
-void ConfigDialog::BrowseGruUserModelPath() {
-  const QString initial =
-      gruUserModelPathLineEdit->text().isEmpty()
-          ? gruUserModelPathLineEdit->placeholderText()
-          : gruUserModelPathLineEdit->text();
-  const QString selected = QFileDialog::getSaveFileName(
-      this, tr("Select User Model File (grumodel_user.bin)"), initial,
-      tr("Binary Models (*.bin);;All Files (*)"), nullptr,
-      QFileDialog::DontConfirmOverwrite);
-  if (!selected.isEmpty()) {
-    gruUserModelPathLineEdit->setText(selected);
-    EnableApplyButton();
-  }
-}
-
-void ConfigDialog::ResetGruUserModel() {
-  const int prof_idx = gruProfileComboBox->currentIndex();
-  const std::string active_prof =
-      (prof_idx >= 0)
-          ? gruProfileComboBox->itemData(prof_idx).toString().toStdString()
-          : "default";
-  const bool is_ja = (QLocale::system().language() == QLocale::Japanese);
-  const QString prompt =
-      is_ja ? QString::fromUtf8(
-                  "選択中プロファイル「%1」の個人用GRUモデルを削除し、"
-                  "初期モデルへ戻しますか？")
-                  .arg(QString::fromUtf8(active_prof.c_str()))
-            : tr("Do you want to delete the personalized GRU user model for "
-                 "profile '%1' and revert to the base model?")
-                  .arg(QString::fromUtf8(active_prof.c_str()));
-  if (QMessageBox::Ok !=
-      QMessageBox::question(this, windowTitle(), prompt,
-                            QMessageBox::Ok | QMessageBox::Cancel,
-                            QMessageBox::Cancel)) {
-    return;
-  }
-
-  const std::string custom_path =
-      gruUserModelPathLineEdit->text().trimmed().toStdString();
-  const std::string path =
-      config::GruConfigManager::ResolveProfileUserModelFilePath(active_prof,
-                                                                custom_path);
-  if (!path.empty()) {
-    FileUtil::UnlinkIfExists(path).IgnoreError();
-  }
-  const QString done_msg =
-      is_ja ? QString::fromUtf8("個人学習モデルをリセットしました:\n%1")
-                  .arg(QString::fromUtf8(path.c_str()))
-            : tr("Personalized GRU user model has been reset:\n%1")
-                  .arg(QString::fromUtf8(path.c_str()));
-  QMessageBox::information(this, windowTitle(), done_msg);
-}
-
-void ConfigDialog::BrowseZenzaiModelPath() {
-  const QString initial =
-      zenzaiModelPathLineEdit->text().isEmpty()
-          ? zenzaiModelPathLineEdit->placeholderText()
-          : zenzaiModelPathLineEdit->text();
-  const QString selected = QFileDialog::getOpenFileName(
-      this, tr("Select Zenzai GGUF Model File (*.gguf)"), initial,
-      tr("GGUF Models (*.gguf);;All Files (*)"));
-  if (!selected.isEmpty()) {
-    zenzaiModelPathLineEdit->setText(selected);
-    EnableApplyButton();
-  }
-}
-
-void ConfigDialog::BrowseZenzaiUserNgramPath() {
-  const QString initial =
-      zenzaiUserNgramPathLineEdit->text().isEmpty()
-          ? zenzaiUserNgramPathLineEdit->placeholderText()
-          : zenzaiUserNgramPathLineEdit->text();
-  const QString selected = QFileDialog::getSaveFileName(
-      this, tr("Select Zenzai User N-gram File (zenzai_user_ngram.bin)"),
-      initial, tr("Binary Data (*.bin);;All Files (*)"), nullptr,
-      QFileDialog::DontConfirmOverwrite);
-  if (!selected.isEmpty()) {
-    zenzaiUserNgramPathLineEdit->setText(selected);
-    EnableApplyButton();
-  }
-}
-
-void ConfigDialog::ResetZenzaiUserNgram() {
-  const int prof_idx = gruProfileComboBox->currentIndex();
-  const std::string active_prof =
-      (prof_idx >= 0)
-          ? gruProfileComboBox->itemData(prof_idx).toString().toStdString()
-          : "default";
-  const bool is_ja = (QLocale::system().language() == QLocale::Japanese);
-  const QString prompt =
-      is_ja ? QString::fromUtf8(
-                  "選択中プロファイル「%1」の Zenzai Personal N-gram 学習データを"
-                  "削除しますか？")
-                  .arg(QString::fromUtf8(active_prof.c_str()))
-            : tr("Do you want to delete the Zenzai Personal N-gram data for "
-                 "profile '%1'?")
-                  .arg(QString::fromUtf8(active_prof.c_str()));
-  if (QMessageBox::Ok !=
-      QMessageBox::question(this, windowTitle(), prompt,
-                            QMessageBox::Ok | QMessageBox::Cancel,
-                            QMessageBox::Cancel)) {
-    return;
-  }
-
-  const std::string custom_path =
-      zenzaiUserNgramPathLineEdit->text().trimmed().toStdString();
-  const std::string path =
-      config::GruConfigManager::ResolveProfileZenzaiNgramFilePath(active_prof,
-                                                                  custom_path);
-  if (!path.empty()) {
-    FileUtil::UnlinkIfExists(path).IgnoreError();
-  }
-  const QString done_msg =
-      is_ja ? QString::fromUtf8("Zenzai Personal N-gram をリセットしました:\n%1")
-                  .arg(QString::fromUtf8(path.c_str()))
-            : tr("Zenzai Personal N-gram has been reset:\n%1")
-                  .arg(QString::fromUtf8(path.c_str()));
-  QMessageBox::information(this, windowTitle(), done_msg);
-}
-
-void ConfigDialog::LaunchAdministrationDialog() {
-#ifdef _WIN32
-  client_->LaunchTool("administration_dialog", "");
-#endif  // _WIN32
-}
-
-void ConfigDialog::RefreshConversionStatsUi() {
-  const config::ConversionStats stats =
-      config::ConversionStatsManager::LoadStats();
-
-  const bool is_ja = QLocale().language() == QLocale::Japanese;
-
-  // Live conversion stats
-  const uint64_t live_total =
-      stats.live.commit_count + stats.live.fallback_to_space_count;
-  QString live_str;
-  if (live_total == 0) {
-    live_str = is_ja
-                   ? QString::fromUtf8("-- % (確定: 0回 / スペース移行: 0回)")
-                   : QString::fromUtf8("-- % (Commits: 0, Fallback to Space: 0)");
-  } else {
-    const double live_acc = stats.live.AccuracyRate() * 100.0;
-    if (is_ja) {
-      live_str = QString::fromUtf8("%1 % (確定: %2回 / スペース移行: %3回)")
-                     .arg(live_acc, 0, 'f', 1)
-                     .arg(stats.live.commit_count)
-                     .arg(stats.live.fallback_to_space_count);
-    } else {
-      live_str = QString::fromUtf8("%1 % (Commits: %2, Fallback to Space: %3)")
-                     .arg(live_acc, 0, 'f', 1)
-                     .arg(stats.live.commit_count)
-                     .arg(stats.live.fallback_to_space_count);
-    }
-  }
-  liveConversionAccuracyValueLabel->setText(live_str);
-
-  // Space conversion stats
-  QString space_str;
-  if (stats.space.commit_count == 0) {
-    space_str = is_ja ? QString::fromUtf8(
-                            "-- % (確定単位: 0/0回, 文節単位: 0/0文節)")
-                      : QString::fromUtf8(
-                            "-- % (Commits: 0/0, Segments: 0/0)");
-  } else {
-    const double space_commit_acc = stats.space.CommitAccuracyRate() * 100.0;
-    const double space_seg_acc = stats.space.SegmentAccuracyRate() * 100.0;
-    if (is_ja) {
-      space_str =
-          QString::fromUtf8(
-              "%1 % (確定単位: %2/%3回, 文節単位: %4/%5文節 [ %6 % ])")
-              .arg(space_commit_acc, 0, 'f', 1)
-              .arg(stats.space.top1_commit_count)
-              .arg(stats.space.commit_count)
-              .arg(stats.space.top1_segments)
-              .arg(stats.space.total_segments)
-              .arg(space_seg_acc, 0, 'f', 1);
-    } else {
-      space_str =
-          QString::fromUtf8(
-              "%1 % (Commits: %2/%3, Segments: %4/%5 [ %6 % ])")
-              .arg(space_commit_acc, 0, 'f', 1)
-              .arg(stats.space.top1_commit_count)
-              .arg(stats.space.commit_count)
-              .arg(stats.space.top1_segments)
-              .arg(stats.space.total_segments)
-              .arg(space_seg_acc, 0, 'f', 1);
-    }
-  }
-  spaceConversionAccuracyValueLabel->setText(space_str);
-
-  // Overall stats
-  QString overall_str;
-  if (stats.TotalCommits() == 0) {
-    overall_str = is_ja
-                      ? QString::fromUtf8("総確定: 0回 / 総文字数: 0文字")
-                      : QString::fromUtf8("Total: 0 commits, 0 characters");
-  } else {
-    const double overall_acc = stats.OverallAccuracyRate() * 100.0;
-    if (is_ja) {
-      overall_str = QString::fromUtf8(
-                        "総確定: %1回 / 総文字数: %2文字 (無修正確定率: %3 %)")
-                        .arg(stats.TotalCommits())
-                        .arg(stats.TotalCharacters())
-                        .arg(overall_acc, 0, 'f', 1);
-    } else {
-      overall_str = QString::fromUtf8(
-                        "Total: %1 commits, %2 chars (Top-1 Rate: %3 %)")
-                        .arg(stats.TotalCommits())
-                        .arg(stats.TotalCharacters())
-                        .arg(overall_acc, 0, 'f', 1);
-    }
-  }
-  overallStatsValueLabel->setText(overall_str);
-
-  // Neural routing stats (Zenzai / GRU)
-  const uint64_t neural_total =
-      stats.routing.zenzai_used_count + stats.routing.gru_used_count;
-  QString neural_str;
-  if (neural_total == 0) {
-    neural_str =
-        is_ja
-            ? QString::fromUtf8("Zenzai: 0回 / GRU: 0回 (GRU一致: 0回, タイムアウト: 0回)")
-            : QString::fromUtf8("Zenzai: 0 / GRU: 0 (GRU Top-1 Match: 0, Timeouts: 0)");
-  } else {
-    const double zenzai_rate = stats.routing.ZenzaiUsageRate() * 100.0;
-    const double spec_rate = stats.routing.SpeculativeHitRate() * 100.0;
-    neural_str =
-        is_ja
-            ? QString::fromUtf8(
-                  "Zenzai: %1回 (%2 %) / GRU: %3回 (GRU一致: %4回 [%5 %], タイムアウト: %6回)")
-                  .arg(stats.routing.zenzai_used_count)
-                  .arg(zenzai_rate, 0, 'f', 1)
-                  .arg(stats.routing.gru_used_count)
-                  .arg(stats.routing.zenzai_speculative_hit_count)
-                  .arg(spec_rate, 0, 'f', 1)
-                  .arg(stats.routing.zenzai_timeout_count)
-            : QString::fromUtf8(
-                  "Zenzai: %1 (%2 %) / GRU: %3 (GRU Top-1 Match: %4 [%5 %], Timeouts: %6)")
-                  .arg(stats.routing.zenzai_used_count)
-                  .arg(zenzai_rate, 0, 'f', 1)
-                  .arg(stats.routing.gru_used_count)
-                  .arg(stats.routing.zenzai_speculative_hit_count)
-                  .arg(spec_rate, 0, 'f', 1)
-                  .arg(stats.routing.zenzai_timeout_count);
-  }
-  neuralRoutingStatsValueLabel->setText(neural_str);
-}
-
-void ConfigDialog::ResetConversionStats() {
-  const bool is_ja = QLocale().language() == QLocale::Japanese;
-  const QString prompt =
-      is_ja ? QString::fromUtf8(
-                  "変換正確率の統計を初期化（リセット）しますか？")
-            : tr("Are you sure you want to reset conversion accuracy statistics?");
-  if (QMessageBox::Ok !=
-      QMessageBox::question(this, windowTitle(), prompt,
-                            QMessageBox::Ok | QMessageBox::Cancel,
-                            QMessageBox::Cancel)) {
-    return;
-  }
-
-  config::ConversionStatsManager::ResetStats();
-  RefreshConversionStatsUi();
-
-  const QString done_msg =
-      is_ja ? QString::fromUtf8("変換正確率の統計をリセットしました。")
-            : tr("Conversion accuracy statistics have been reset.");
-  QMessageBox::information(this, windowTitle(), done_msg);
-}
-
-void ConfigDialog::RefreshAutoAlphaStatusUi() {
-  const std::string prof =
-      current_dialog_profile_.empty() ? "default" : current_dialog_profile_;
-  const double anchor = gruScoreWeightSpinBox->value();
-  const bool auto_enabled = enableAutoAlphaCheckBox->isChecked();
-  const bool is_ja = (QLocale::system().language() == QLocale::Japanese);
-
-  const std::string alpha_path =
-      config::GruConfigManager::ResolveProfileAlphaStateFilePath(prof);
-  alpha_state_mtime_ =
-      alpha_path.empty() ? 0 : config::GruConfigManager::GetFileMtime(alpha_path);
-  const config::GruAlphaState state =
-      config::GruConfigManager::LoadAlphaState(prof, anchor);
-
-  QString text;
-  if (!auto_enabled) {
-    text = is_ja ? QString::fromUtf8("無効 (設定値 %1 を使用)")
-                       .arg(anchor, 0, 'f', 1)
-                 : QString::fromUtf8("Disabled (using %1)")
-                       .arg(anchor, 0, 'f', 1);
-  } else if (anchor <= 0.0) {
-    text = is_ja ? QString::fromUtf8("0.0 (基準値 0 以下のため自動更新停止)")
-                 : QString::fromUtf8("0.0 (auto-tuning paused when anchor <= 0)");
-  } else {
-    text = is_ja ? QString::fromUtf8("%1 (基準: %2 / 更新: %3回)")
-                       .arg(state.alpha_base, 0, 'f', 1)
-                       .arg(anchor, 0, 'f', 1)
-                       .arg(state.update_count)
-                 : QString::fromUtf8("%1 (anchor: %2, updates: %3)")
-                       .arg(state.alpha_base, 0, 'f', 1)
-                       .arg(anchor, 0, 'f', 1)
-                       .arg(state.update_count);
-  }
-  autoAlphaStatusValueLabel->setText(text);
-  resetAutoAlphaButton->setEnabled(alpha_state_mtime_ != 0 ||
-                                   state.update_count > 0);
-}
-
-void ConfigDialog::ResetAutoAlpha() {
-  const std::string prof =
-      current_dialog_profile_.empty() ? "default" : current_dialog_profile_;
-  const bool is_ja = (QLocale::system().language() == QLocale::Japanese);
-  const QString prompt =
-      is_ja ? QString::fromUtf8(
-                  "選択中プロファイル「%1」の自動調整された α_base を基準値 (%2) にリセットしますか？")
-                  .arg(QString::fromUtf8(prof.c_str()))
-                  .arg(gruScoreWeightSpinBox->value(), 0, 'f', 1)
-            : QString::fromUtf8(
-                  "Do you want to reset the learned α_base for profile '%1' back to anchor (%2)?")
-                  .arg(QString::fromUtf8(prof.c_str()))
-                  .arg(gruScoreWeightSpinBox->value(), 0, 'f', 1);
-  if (QMessageBox::Ok !=
-      QMessageBox::question(this, windowTitle(), prompt,
-                            QMessageBox::Ok | QMessageBox::Cancel,
-                            QMessageBox::Cancel)) {
-    return;
-  }
-
-  config::GruConfigManager::ResetAlphaState(prof);
-  RefreshAutoAlphaStatusUi();
-
-  const QString done_msg =
-      is_ja ? QString::fromUtf8("学習済み α_base をリセットしました。")
-            : QString::fromUtf8("Learned α_base has been reset.");
-  QMessageBox::information(this, windowTitle(), done_msg);
-}
-
-void ConfigDialog::EnableApplyButton() {
-  configDialogButtonBox->button(QDialogButtonBox::Apply)->setEnabled(true);
-}
-
-// Catch MouseButtonRelease event to toggle the CheckBoxes
-bool ConfigDialog::eventFilter(QObject* obj, QEvent* event) {
-  if (event->type() == QEvent::MouseButtonRelease) {
-    if (obj == usageStatsMessage) {
-#ifndef CHANNEL_DEV
-      usageStatsCheckBox->toggle();
-#endif  // CHANNEL_DEV
-    } else if (obj == incognitoModeMessage) {
-      incognitoModeCheckBox->toggle();
-    }
-  }
-  return QObject::eventFilter(obj, event);
 }
 
 }  // namespace gui
