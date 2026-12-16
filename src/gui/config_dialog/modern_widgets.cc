@@ -30,7 +30,6 @@
 #include "gui/config_dialog/modern_widgets.h"
 
 #include <QColor>
-#include <QEasingCurve>
 #include <QFont>
 #include <QHBoxLayout>
 #include <QPaintEvent>
@@ -41,6 +40,7 @@
 #include <QStyle>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <cmath>
 
 namespace mozc {
 namespace gui {
@@ -66,9 +66,10 @@ ToggleSwitch::ToggleSwitch(QWidget* parent) : QAbstractButton(parent) {
   setFocusPolicy(Qt::StrongFocus);
   setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
 
-  anim_ = new QPropertyAnimation(this, "handlePosition", this);
-  anim_->setDuration(130);
-  anim_->setEasingCurve(QEasingCurve::InOutCubic);
+  anim_timer_ = new QTimer(this);
+  anim_timer_->setInterval(16);
+  QObject::connect(anim_timer_, &QTimer::timeout, this,
+                   &ToggleSwitch::OnAnimTick);
 }
 
 QSize ToggleSwitch::sizeHint() const { return QSize(42, 24); }
@@ -79,14 +80,16 @@ void ToggleSwitch::setHandlePosition(qreal pos) {
 }
 
 void ToggleSwitch::SetCheckedImmediate(bool checked) {
-  if (anim_ != nullptr && anim_->state() == QAbstractAnimation::Running) {
-    anim_->stop();
+  if (anim_timer_ != nullptr && anim_timer_->isActive()) {
+    anim_timer_->stop();
   }
   const bool was_blocked = signalsBlocked();
   blockSignals(true);
   setChecked(checked);
   blockSignals(was_blocked);
   handle_pos_ = checked ? 1.0 : 0.0;
+  start_pos_ = handle_pos_;
+  target_pos_ = handle_pos_;
   update();
 }
 
@@ -106,15 +109,29 @@ void ToggleSwitch::nextCheckState() {
 }
 
 void ToggleSwitch::AnimateTo(bool checked) {
-  if (anim_ == nullptr) {
-    handle_pos_ = checked ? 1.0 : 0.0;
+  start_pos_ = handle_pos_;
+  target_pos_ = checked ? 1.0 : 0.0;
+  if (anim_timer_ == nullptr) {
+    handle_pos_ = target_pos_;
     update();
     return;
   }
-  anim_->stop();
-  anim_->setStartValue(handle_pos_);
-  anim_->setEndValue(checked ? 1.0 : 0.0);
-  anim_->start();
+  anim_clock_.restart();
+  anim_timer_->start();
+}
+
+void ToggleSwitch::OnAnimTick() {
+  constexpr qreal kDurationMs = 130.0;
+  const qreal t = std::min<qreal>(
+      1.0, static_cast<qreal>(anim_clock_.elapsed()) / kDurationMs);
+  const qreal eased = (t < 0.5) ? (4.0 * t * t * t)
+                                : (1.0 - std::pow(-2.0 * t + 2.0, 3.0) / 2.0);
+  handle_pos_ = start_pos_ + (target_pos_ - start_pos_) * eased;
+  if (t >= 1.0) {
+    handle_pos_ = target_pos_;
+    anim_timer_->stop();
+  }
+  update();
 }
 
 void ToggleSwitch::paintEvent(QPaintEvent* /*event*/) {

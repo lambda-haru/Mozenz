@@ -31,11 +31,12 @@
 #define MOZC_GUI_CONFIG_DIALOG_MODERN_WIDGETS_H_
 
 #include <QAbstractButton>
+#include <QElapsedTimer>
 #include <QFrame>
 #include <QLabel>
 #include <QPalette>
-#include <QPropertyAnimation>
 #include <QString>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -46,7 +47,6 @@ namespace gui {
 // QPalette (adapting automatically to OS Light/Dark themes and accent colors).
 class ToggleSwitch : public QAbstractButton {
   Q_OBJECT
-  Q_PROPERTY(qreal handlePosition READ handlePosition WRITE setHandlePosition)
 
  public:
   explicit ToggleSwitch(QWidget* parent = nullptr);
@@ -65,9 +65,13 @@ class ToggleSwitch : public QAbstractButton {
 
  private:
   void AnimateTo(bool checked);
+  void OnAnimTick();
 
   qreal handle_pos_ = 0.0;
-  QPropertyAnimation* anim_ = nullptr;
+  qreal start_pos_ = 0.0;
+  qreal target_pos_ = 0.0;
+  QTimer* anim_timer_ = nullptr;
+  QElapsedTimer anim_clock_;
 };
 
 // Rounded card container holding one or more stacked setting rows separated by

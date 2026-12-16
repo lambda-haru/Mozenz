@@ -203,6 +203,7 @@ mozc_cc_test(
     name = "config_dialog_test",
     size = "small",
     srcs = ["config_dialog_test.cc"],
+    target_compatible_with = ["@platforms//os:linux"],
     deps = [
         ":config_dialog",
         ":settings_model",
