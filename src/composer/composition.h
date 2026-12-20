@@ -200,6 +200,7 @@ class Composition final {
   void CombinePendingChunks(CharChunkList::iterator it,
                             const CompositionInput& input);
   const CharChunkList& GetCharChunkList() const;
+  std::shared_ptr<const Table> table() const { return table_; }
   std::shared_ptr<const Table> table_for_testing() const { return table_; }
   const CharChunkList& chunks() const { return chunks_; }
   Transliterators::Transliterator input_t12r() const { return input_t12r_; }

@@ -48,6 +48,8 @@ class GnomeAppTracker {
     std::string reading;
     std::string zenzai_value;
     std::string gru_value;
+    std::string left_label;
+    std::string right_label;
 
     bool operator==(const LiveAlertDiff& other) const = default;
   };

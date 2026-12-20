@@ -65,6 +65,7 @@
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
 #include "rewriter/gru_rewriter.h"
+#include "rewriter/typo_corrector.h"
 #include "zenzai/adaptive_router.h"
 #include "zenzai/personal_ngram.h"
 #include "zenzai/prompt_builder.h"
@@ -131,6 +132,29 @@ struct JapaneseSpan {
   size_t end = 0;
 };
 
+bool IsProtectedPunctuationChar(char32_t cp) {
+  switch (cp) {
+    case U'、':
+    case U'。':
+    case U'，':
+    case U'．':
+    case U'？':
+    case U'！':
+    case U'「':
+    case U'」':
+    case U'（':
+    case U'）':
+    case U'『':
+    case U'』':
+    case U'【':
+    case U'】':
+    case U'…':
+      return true;
+    default:
+      return false;
+  }
+}
+
 bool IsJapanesePunctuationKey(absl::string_view key) {
   if (key.empty()) {
     return false;
@@ -148,10 +172,118 @@ bool IsJapanesePunctuationKey(absl::string_view key) {
       case U'」':
       case U'（':
       case U'）':
+      case U'『':
+      case U'』':
+      case U'【':
+      case U'】':
+      case U'…':
         break;
       default:
         return false;
     }
+  }
+  return true;
+}
+
+std::vector<char32_t> ExtractPunctuationSequence(absl::string_view text) {
+  std::vector<char32_t> seq;
+  for (ConstChar32Iterator iter(text); !iter.Done(); iter.Next()) {
+    const char32_t cp = iter.Get();
+    if (IsProtectedPunctuationChar(cp)) {
+      seq.push_back(cp);
+    }
+  }
+  return seq;
+}
+
+bool AreEquivalentPunctuationPair(char32_t a, char32_t b) {
+  if (a == b) {
+    return true;
+  }
+  const bool a_comma = (a == U'、' || a == U'，' || a == U',');
+  const bool b_comma = (b == U'、' || b == U'，' || b == U',');
+  if (a_comma && b_comma) {
+    return true;
+  }
+  const bool a_period = (a == U'。' || a == U'．' || a == U'.');
+  const bool b_period = (b == U'。' || b == U'．' || b == U'.');
+  return a_period && b_period;
+}
+
+// Restores equivalent punctuation variants (e.g. '、' -> '，', '。' -> '．')
+// in Zenzai's generated output to match the user's draft punctuation style,
+// preserving kanji improvements without clobbering punctuation preferences.
+std::string NormalizeOutputPunctuationToMatchDraft(
+    absl::string_view draft_text, absl::string_view output_text) {
+  const std::vector<char32_t> draft_puncts =
+      ExtractPunctuationSequence(draft_text);
+  const std::vector<char32_t> out_puncts =
+      ExtractPunctuationSequence(output_text);
+  if (draft_puncts.empty() || draft_puncts.size() != out_puncts.size()) {
+    return std::string(output_text);
+  }
+  bool any_diff = false;
+  for (size_t k = 0; k < draft_puncts.size(); ++k) {
+    if (!AreEquivalentPunctuationPair(draft_puncts[k], out_puncts[k])) {
+      return std::string(output_text);
+    }
+    if (draft_puncts[k] != out_puncts[k]) {
+      any_diff = true;
+    }
+  }
+  if (!any_diff) {
+    return std::string(output_text);
+  }
+  std::string restored;
+  restored.reserve(output_text.size());
+  size_t punct_idx = 0;
+  for (ConstChar32Iterator iter(output_text); !iter.Done(); iter.Next()) {
+    const char32_t cp = iter.Get();
+    if (IsProtectedPunctuationChar(cp) && punct_idx < draft_puncts.size()) {
+      Util::CodepointToUtf8Append(draft_puncts[punct_idx++], &restored);
+    } else {
+      Util::CodepointToUtf8Append(cp, &restored);
+    }
+  }
+  return restored;
+}
+
+bool PreservesSegmentPunctuation(absl::string_view seg_key,
+                                 absl::string_view orig_top_value,
+                                 absl::string_view candidate_text) {
+  if (IsJapanesePunctuationKey(seg_key)) {
+    return candidate_text == orig_top_value;
+  }
+  return ExtractPunctuationSequence(orig_top_value) ==
+         ExtractPunctuationSequence(candidate_text);
+}
+
+bool PreservesPunctuationBoundaries(const Segments& segments, size_t span_start,
+                                    size_t span_end,
+                                    const std::vector<uint8_t>& new_sizes) {
+  std::vector<size_t> boundaries;
+  boundaries.reserve(new_sizes.size() + 1);
+  boundaries.push_back(0);
+  size_t acc = 0;
+  for (uint8_t sz : new_sizes) {
+    acc += sz;
+    boundaries.push_back(acc);
+  }
+  size_t cur_off = 0;
+  for (size_t i = span_start; i < span_end; ++i) {
+    const Segment& seg = segments.segment(i);
+    const size_t len = Util::CharsLen(seg.key());
+    const size_t seg_end = cur_off + len;
+    if (IsJapanesePunctuationKey(seg.key())) {
+      auto it_start =
+          std::lower_bound(boundaries.begin(), boundaries.end(), cur_off);
+      if (it_start == boundaries.end() || *it_start != cur_off ||
+          std::next(it_start) == boundaries.end() ||
+          *std::next(it_start) != seg_end) {
+        return false;
+      }
+    }
+    cur_off = seg_end;
   }
   return true;
 }
@@ -172,6 +304,10 @@ bool IsSpanCandidateSegment(const Segment& seg, bool only_free,
     const uint32_t attrs = seg.candidate(0).attributes;
     if ((attrs & converter::Attribute::DISABLE_RESCORING) != 0 ||
         (attrs & converter::Attribute::COMMAND_CANDIDATE) != 0) {
+      return false;
+    }
+    if (!allow_fixed_value &&
+        (attrs & converter::Attribute::TYPING_CORRECTION) != 0) {
       return false;
     }
   }
@@ -199,9 +335,20 @@ std::vector<JapaneseSpan> ExtractJapaneseSpans(const Segments& segments,
   std::vector<JapaneseSpan> spans;
   const size_t total = segments.segments_size();
   for (size_t i = start_seg_idx; i < total;) {
+    const Segment& cur = segments.segment(i);
+    if (!allow_fixed_value && cur.candidates_size() > 0) {
+      const size_t cur_span = std::max<size_t>(
+          1, cur.candidate(0).effective_converted_segment_count());
+      const bool is_typo = (cur.candidate(0).attributes &
+                            converter::Attribute::TYPING_CORRECTION) != 0;
+      if (cur_span > 1 || is_typo) {
+        i += std::min(cur_span, total - i);
+        continue;
+      }
+    }
     bool seg_has_hiragana = false;
-    if (!IsSpanCandidateSegment(segments.segment(i), only_free,
-                                allow_fixed_value, &seg_has_hiragana)) {
+    if (!IsSpanCandidateSegment(cur, only_free, allow_fixed_value,
+                                &seg_has_hiragana)) {
       ++i;
       continue;
     }
@@ -209,9 +356,16 @@ std::vector<JapaneseSpan> ExtractJapaneseSpans(const Segments& segments,
     bool any_hiragana = seg_has_hiragana;
     ++i;
     while (i < total) {
+      const Segment& next_seg = segments.segment(i);
+      if (!allow_fixed_value && next_seg.candidates_size() > 0 &&
+          (next_seg.candidate(0).effective_converted_segment_count() > 1 ||
+           (next_seg.candidate(0).attributes &
+            converter::Attribute::TYPING_CORRECTION) != 0)) {
+        break;
+      }
       bool cur_has_hiragana = false;
-      if (!IsSpanCandidateSegment(segments.segment(i), only_free,
-                                  allow_fixed_value, &cur_has_hiragana)) {
+      if (!IsSpanCandidateSegment(next_seg, only_free, allow_fixed_value,
+                                  &cur_has_hiragana)) {
         break;
       }
       any_hiragana |= cur_has_hiragana;
@@ -255,14 +409,21 @@ std::string BuildSpanLeftContext(const ConversionRequest* request,
                                  int override_cand_idx = 0) {
   std::string left = BuildInitialLeftContext(request, segments);
   const size_t hist_size = segments.history_segments_size();
-  for (size_t i = hist_size; i < span_start; ++i) {
+  for (size_t i = hist_size; i < span_start;) {
     const Segment& seg = segments.segment(i);
+    size_t step = 1;
     if (i == override_seg_idx && override_cand_idx >= 0 &&
         override_cand_idx < static_cast<int>(seg.candidates_size())) {
-      left.append(seg.candidate(override_cand_idx).value);
+      const auto& chosen = seg.candidate(override_cand_idx);
+      left.append(chosen.value);
+      step = chosen.effective_converted_segment_count();
     } else {
       left.append(SegmentTopText(seg));
+      if (seg.candidates_size() > 0) {
+        step = seg.candidate(0).effective_converted_segment_count();
+      }
     }
+    i += step;
   }
   return left;
 }
@@ -271,7 +432,7 @@ std::string BuildSpanRightContext(const ConversionRequest* request,
                                   const Segments& segments, size_t span_end) {
   std::string right;
   bool reached_end = true;
-  for (size_t i = span_end; i < segments.segments_size(); ++i) {
+  for (size_t i = span_end; i < segments.segments_size();) {
     const Segment& seg = segments.segment(i);
     const bool anchored =
         (seg.segment_type() == Segment::FIXED_VALUE) ||
@@ -283,6 +444,11 @@ std::string BuildSpanRightContext(const ConversionRequest* request,
       break;
     }
     right.append(SegmentTopText(seg));
+    const size_t step =
+        (seg.candidates_size() > 0)
+            ? seg.candidate(0).effective_converted_segment_count()
+            : 1;
+    i += step;
   }
   if (reached_end && request != nullptr &&
       request->context().has_following_text()) {
@@ -297,9 +463,25 @@ zenzai::PromptInput BuildSpanPromptInput(
     size_t override_seg_idx = static_cast<size_t>(-1),
     int override_cand_idx = 0) {
   zenzai::PromptInput prompt;
-  for (size_t i = span.start; i < span.end; ++i) {
-    const absl::string_view k = segments.segment(i).key();
-    prompt.reading_hiragana.append(k.data(), k.size());
+  for (size_t i = span.start; i < span.end;) {
+    const Segment& seg = segments.segment(i);
+    size_t step = 1;
+    if (seg.candidates_size() > 0) {
+      const auto& c0 = seg.candidate(0);
+      step = std::max<size_t>(1, c0.effective_converted_segment_count());
+      if (((c0.attributes & converter::Attribute::TYPING_CORRECTION) != 0 ||
+           step > 1) &&
+          !c0.key.empty()) {
+        prompt.reading_hiragana.append(c0.key);
+      } else {
+        const absl::string_view k = seg.key();
+        prompt.reading_hiragana.append(k.data(), k.size());
+      }
+    } else {
+      const absl::string_view k = seg.key();
+      prompt.reading_hiragana.append(k.data(), k.size());
+    }
+    i += std::min(step, span.end - i);
   }
   prompt.left_context = BuildSpanLeftContext(
       request, segments, span.start, override_seg_idx, override_cand_idx);
@@ -330,12 +512,33 @@ bool SplitsAtomicSpan(const std::vector<uint8_t>& sizes,
   return false;
 }
 
+// Keeps non-structural TYPING_CORRECTION suggestions directly underneath
+// Top-1 (indices 1..2) after Zenzai reranks the original reading's candidates.
+void PinNonTop1TypoCandidates(Segment* seg) {
+  if (seg == nullptr || seg->candidates_size() <= 1 ||
+      (seg->candidate(0).attributes & converter::Attribute::TYPING_CORRECTION) !=
+          0) {
+    return;
+  }
+  size_t pin_pos = 1;
+  for (size_t ci = 1; ci < seg->candidates_size() && pin_pos <= 2; ++ci) {
+    if ((seg->candidate(ci).attributes &
+         converter::Attribute::TYPING_CORRECTION) != 0) {
+      if (ci != pin_pos) {
+        seg->move_candidate(static_cast<int>(ci), static_cast<int>(pin_pos));
+      }
+      ++pin_pos;
+    }
+  }
+}
+
 int32_t ComputeSegmentMinCost(const Segment& seg) {
   int32_t min_cost = std::numeric_limits<int32_t>::max();
   const size_t limit = std::min<size_t>(seg.candidates_size(), 16);
   for (size_t i = 0; i < limit; ++i) {
     const auto& cand = seg.candidate(i);
-    if ((cand.attributes & converter::Attribute::COMMAND_CANDIDATE) != 0) {
+    if ((cand.attributes & (converter::Attribute::COMMAND_CANDIDATE |
+                            converter::Attribute::TYPING_CORRECTION)) != 0) {
       continue;
     }
     min_cost = std::min(min_cost, cand.cost);
@@ -1068,11 +1271,12 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
 
   if (num_segs == 1) {
     Segment* seg = segments->mutable_segment(span_start);
-    if (seg->candidates_size() == 0) {
+    if (seg->candidates_size() == 0 || IsJapanesePunctuationKey(seg->key())) {
       return out;
     }
 
     const Segment::Candidate* original_top = &seg->candidate(0);
+    const std::string original_top_value = original_top->value;
     const int32_t min_cost = ComputeSegmentMinCost(*seg);
     const size_t max_cands = static_cast<size_t>(
         std::max<int32_t>(2, snap.config.zenzai_max_rerank_candidates));
@@ -1093,11 +1297,15 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
     for (size_t ci = 0;
          ci < seg->candidates_size() && entries.size() < max_cands; ++ci) {
       const Segment::Candidate& cand = seg->candidate(ci);
-      if ((cand.attributes & converter::Attribute::COMMAND_CANDIDATE) != 0 ||
+      if ((cand.attributes & (converter::Attribute::COMMAND_CANDIDATE |
+                              converter::Attribute::TYPING_CORRECTION)) != 0 ||
           cand.value.empty()) {
         continue;
       }
-      if (ci > 0 && !IsCandidateWithinCostDiff(cand, min_cost)) {
+      if (ci > 0 &&
+          (!IsCandidateWithinCostDiff(cand, min_cost) ||
+           !PreservesSegmentPunctuation(seg->key(), original_top_value,
+                                        cand.value))) {
         continue;
       }
       bool duplicate = false;
@@ -1225,6 +1433,8 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
       }
     }
 
+    PinNonTop1TypoCandidates(seg);
+
     out.speculative_hit = (&seg->candidate(0) == original_top);
     if (!out.speculative_hit) {
       seg->mutable_candidate(0)->attributes |=
@@ -1246,6 +1456,10 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
     // Option A best candidate fits poorly or has high Viterbi cost.
     if (entries[0].scored) {
       const size_t reading_chars = Util::CharsLen(prompt.reading_hiragana);
+      if (reading_chars > 0) {
+        out.best_zenzai_lp_per_char =
+            entries[0].zenzai_lp / static_cast<float>(reading_chars);
+      }
       const int32_t remaining_ms =
           timeout_ms - static_cast<int32_t>(std::ceil(score_res.elapsed_ms));
       if (ShouldTriggerGenerationFallback(
@@ -1254,8 +1468,13 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
               remaining_ms)) {
         const auto gen_opt = GenerateSpanCandidate(prompt, snap, remaining_ms);
         if (gen_opt.has_value()) {
-          const std::string& gen_text = gen_opt->first;
+          const std::string gen_text = NormalizeOutputPunctuationToMatchDraft(
+              original_top_value, gen_opt->first);
           const float gen_lp = gen_opt->second;
+          if (!PreservesSegmentPunctuation(seg->key(), original_top_value,
+                                           gen_text)) {
+            return out;
+          }
           bool already_scored = false;
           for (const auto& t : cand_texts) {
             if (t == gen_text) {
@@ -1358,8 +1577,16 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
   paths.push_back(path0);
 
   auto append_unique_path = [&](GruRewriter::BeamPathSnapshot p) {
-    if (paths.size() >= max_beams || p.text.empty()) {
+    if (paths.size() >= max_beams || p.text.empty() ||
+        p.segment_values.size() != num_segs) {
       return;
+    }
+    for (size_t offset = 0; offset < num_segs; ++offset) {
+      const Segment& seg = segments->segment(span_start + offset);
+      if (!PreservesSegmentPunctuation(seg.key(), path0.segment_values[offset],
+                                       p.segment_values[offset])) {
+        return;
+      }
     }
     for (const auto& existing : paths) {
       if (existing.text == p.text) {
@@ -1451,12 +1678,16 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
           const size_t max_ci = std::min<size_t>(seg.candidates_size(), 6);
           for (size_t ci = 0; ci < max_ci; ++ci) {
             const Segment::Candidate& cand = seg.candidate(ci);
-            if ((cand.attributes & converter::Attribute::COMMAND_CANDIDATE) !=
+            if ((cand.attributes & (converter::Attribute::COMMAND_CANDIDATE |
+                                    converter::Attribute::TYPING_CORRECTION)) !=
                     0 ||
                 cand.value.empty()) {
               continue;
             }
-            if (ci > 0 && !IsCandidateWithinCostDiff(cand, min_cost)) {
+            if (ci > 0 &&
+                (!IsCandidateWithinCostDiff(cand, min_cost) ||
+                 !PreservesSegmentPunctuation(seg.key(), seg.candidate(0).value,
+                                              cand.value))) {
               continue;
             }
             bool dup_val = false;
@@ -1710,12 +1941,17 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
         }
       }
     }
+    PinNonTop1TypoCandidates(seg);
   }
 
   // Phase 2 (Option B): Conditional multi-segment OOV generation fallback.
   // Preserves all segment boundaries via AlignToExistingSegments; never merges.
   if (score_res.log_probs[best_idx].has_value()) {
     const size_t reading_chars = Util::CharsLen(prompt.reading_hiragana);
+    if (reading_chars > 0) {
+      out.best_zenzai_lp_per_char =
+          *score_res.log_probs[best_idx] / static_cast<float>(reading_chars);
+    }
     const int32_t remaining_ms =
         timeout_ms - static_cast<int32_t>(std::ceil(score_res.elapsed_ms));
     if (ShouldTriggerGenerationFallback(
@@ -1724,7 +1960,8 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
             score_res.timed_out, remaining_ms)) {
       const auto gen_opt = GenerateSpanCandidate(prompt, snap, remaining_ms);
       if (gen_opt.has_value()) {
-        const std::string& gen_text = gen_opt->first;
+        const std::string gen_text = NormalizeOutputPunctuationToMatchDraft(
+            path_texts[best_idx], gen_opt->first);
         const float gen_lp = gen_opt->second;
         bool already_scored = false;
         for (const auto& t : path_texts) {
@@ -1733,11 +1970,24 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
             break;
           }
         }
-        if (!already_scored) {
+        if (!already_scored &&
+            ExtractPunctuationSequence(gen_text) ==
+                ExtractPunctuationSequence(path_texts[best_idx])) {
           const std::optional<std::vector<std::string>> aligned =
               zenzai::AlignToExistingSegments(*segments, span_start, span_end,
                                               gen_text);
-          if (aligned.has_value() && aligned->size() == num_segs) {
+          bool punct_ok = aligned.has_value() && aligned->size() == num_segs;
+          if (punct_ok) {
+            for (size_t offset = 0; offset < num_segs; ++offset) {
+              const Segment& seg = segments->segment(span_start + offset);
+              if (!PreservesSegmentPunctuation(seg.key(), SegmentTopText(seg),
+                                               (*aligned)[offset])) {
+                punct_ok = false;
+                break;
+              }
+            }
+          }
+          if (punct_ok) {
             double gen_pen = 0.0;
             for (size_t offset = 0; offset < num_segs; ++offset) {
               if (gru_rewriter_ == nullptr) {
@@ -1786,6 +2036,9 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
               const int target_pos = promote_top1 ? 0 : 1;
               for (size_t offset = 0; offset < num_segs; ++offset) {
                 Segment* seg = segments->mutable_segment(span_start + offset);
+                if (IsJapanesePunctuationKey(seg->key())) {
+                  continue;
+                }
                 const int32_t seg_cost =
                     seg->candidates_size() > 0 ? ComputeSegmentMinCost(*seg) : 1000;
                 const int placed_idx = MoveOrInsertGeneratedPiece(
@@ -1806,6 +2059,168 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
           }
         }
       }
+    }
+  }
+  return out;
+}
+
+ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RefineTypoSpanWithZenzai(
+    const ConversionRequest& request, Segments* segments, size_t seg_idx,
+    size_t span_count, const RuntimeSnapshot& snap) const {
+  SpanRerankOutcome out;
+  if (segments == nullptr || seg_idx >= segments->segments_size() ||
+      span_count == 0 || seg_idx + span_count > segments->segments_size() ||
+      !snap.config.typo_enable_zenzai_refinement) {
+    return out;
+  }
+
+  Segment* seg = segments->mutable_segment(seg_idx);
+  if (seg->candidates_size() == 0 ||
+      (seg->candidate(0).attributes & converter::Attribute::TYPING_CORRECTION) ==
+          0) {
+    return out;
+  }
+
+  const std::string target_reading = seg->candidate(0).key;
+  if (target_reading.empty()) {
+    return out;
+  }
+
+  const double gamma = std::max(0.0, snap.config.zenzai_score_weight);
+  const double alpha_delta =
+      (snap.config.enable_zenzai_gru_delta && gru_rewriter_ != nullptr)
+          ? std::max(0.0, snap.config.zenzai_gru_delta_weight)
+          : 0.0;
+  const size_t max_cands = static_cast<size_t>(
+      std::max<int32_t>(2, snap.config.zenzai_max_rerank_candidates));
+
+  struct TypoEntry {
+    const Segment::Candidate* cand_ptr = nullptr;
+    double combined_cost = 0.0;
+    float zenzai_lp = 0.0f;
+    float gru_delta = 0.0f;
+    bool scored = false;
+    size_t orig_order = 0;
+  };
+  std::vector<TypoEntry> entries;
+  std::vector<std::string> cand_texts;
+  size_t group_end = 0;
+  while (group_end < seg->candidates_size()) {
+    const Segment::Candidate& cand = seg->candidate(group_end);
+    if ((cand.attributes & converter::Attribute::TYPING_CORRECTION) == 0 ||
+        cand.key != target_reading ||
+        cand.effective_converted_segment_count() != span_count) {
+      break;
+    }
+    if (entries.size() < max_cands && !cand.value.empty()) {
+      bool dup = false;
+      for (const auto& t : cand_texts) {
+        if (t == cand.value) {
+          dup = true;
+          break;
+        }
+      }
+      if (!dup) {
+        entries.push_back({&cand, 0.0, 0.0f, 0.0f, false, entries.size()});
+        cand_texts.push_back(cand.value);
+      }
+    }
+    ++group_end;
+  }
+
+  if (entries.size() < 2) {
+    return out;
+  }
+
+  zenzai::PromptInput prompt;
+  prompt.reading_hiragana = target_reading;
+  prompt.left_context = BuildSpanLeftContext(&request, *segments, seg_idx);
+  prompt.right_context =
+      BuildSpanRightContext(&request, *segments, seg_idx + span_count);
+  prompt.profile = snap.config.zenzai_profile;
+  prompt.topic = snap.config.zenzai_topic;
+  prompt.style = snap.config.zenzai_style;
+  prompt.preference = snap.config.zenzai_preference;
+  prompt.version = zenzai::ParsePromptVersion(snap.config.zenzai_prompt_version);
+  prompt.max_left_context_chars = static_cast<size_t>(
+      std::max<int32_t>(0, snap.config.zenzai_max_left_context_chars));
+  prompt.max_right_context_chars = static_cast<size_t>(
+      std::max<int32_t>(0, snap.config.zenzai_max_right_context_chars));
+
+  const zenzai::ZenzaiScoreResult score_res = ScoreSpanCandidates(
+      prompt, cand_texts, snap, snap.config.zenzai_conversion_timeout_ms,
+      /*record_router_outcome=*/true);
+  out.timed_out = score_res.timed_out;
+  if (!score_res.ok) {
+    return out;
+  }
+  out.used_zenzai = true;
+
+  std::vector<float> gru_deltas(cand_texts.size(), 0.0f);
+  if (snap.config.enable_zenzai_gru_delta && gru_rewriter_ != nullptr) {
+    gru_deltas =
+        gru_rewriter_->ScoreCandidateDeltas(prompt.left_context, cand_texts);
+  }
+
+  const Segment::Candidate* orig_top = &seg->candidate(0);
+  for (size_t e = 0; e < entries.size(); ++e) {
+    if (e >= score_res.log_probs.size() || !score_res.log_probs[e].has_value()) {
+      continue;
+    }
+    const double pen =
+        (gru_rewriter_ != nullptr)
+            ? gru_rewriter_->ComputeCandidatePenalty(*entries[e].cand_ptr)
+            : 0.0;
+    const double mult =
+        (gru_rewriter_ != nullptr)
+            ? gru_rewriter_->ComputeCandidateScriptMultiplier(
+                  *entries[e].cand_ptr)
+            : 1.0;
+    entries[e].zenzai_lp = *score_res.log_probs[e];
+    entries[e].gru_delta = gru_deltas[e];
+    entries[e].combined_cost =
+        static_cast<double>(entries[e].cand_ptr->cost) + pen -
+        gamma * ApplyScriptMultiplierToLogProb(entries[e].zenzai_lp, mult) -
+        alpha_delta * static_cast<double>(entries[e].gru_delta);
+    entries[e].scored = true;
+  }
+
+  std::stable_sort(entries.begin(), entries.end(),
+                   [](const TypoEntry& a, const TypoEntry& b) {
+                     if (a.scored != b.scored) {
+                       return a.scored;
+                     }
+                     if (!a.scored) {
+                       return a.orig_order < b.orig_order;
+                     }
+                     if (a.combined_cost != b.combined_cost) {
+                       return a.combined_cost < b.combined_cost;
+                     }
+                     return a.orig_order < b.orig_order;
+                   });
+
+  for (size_t target_idx = 0; target_idx < entries.size(); ++target_idx) {
+    const Segment::Candidate* target_ptr = entries[target_idx].cand_ptr;
+    for (size_t cur_idx = target_idx; cur_idx < group_end; ++cur_idx) {
+      if (&seg->candidate(cur_idx) == target_ptr) {
+        if (cur_idx != target_idx) {
+          seg->move_candidate(static_cast<int>(cur_idx),
+                              static_cast<int>(target_idx));
+          out.modified = true;
+        }
+        break;
+      }
+    }
+  }
+  out.speculative_hit = (&seg->candidate(0) == orig_top);
+  if (snap.config.show_gru_score) {
+    for (size_t i = 0; i < entries.size(); ++i) {
+      if (!entries[i].scored) {
+        continue;
+      }
+      UpdateZenzaiCandidateDescription(
+          seg->mutable_candidate(static_cast<int>(i)), entries[i].zenzai_lp,
+          entries[i].gru_delta, entries[i].combined_cost);
     }
   }
   return out;
@@ -1996,7 +2411,11 @@ ZenzaiRewriter::CheckResizeInternal(const ConversionRequest& request,
         }
         if (cand_sizes.empty() || sum != total_char_len ||
             cand_sizes.size() > 8 ||
-            SplitsAtomicSpan(cand_sizes, target_atomic_spans)) {
+            SplitsAtomicSpan(cand_sizes, target_atomic_spans) ||
+            !PreservesPunctuationBoundaries(segments, span.start, span.end,
+                                            cand_sizes) ||
+            ExtractPunctuationSequence(cand.value) !=
+                ExtractPunctuationSequence(default_top_text)) {
           continue;
         }
         if (cand_sizes == default_sizes &&
@@ -2059,23 +2478,32 @@ ZenzaiRewriter::CheckResizeInternal(const ConversionRequest& request,
             static_cast<float>(snap.config.zenzai_personalization_scale);
       }
       const zenzai::ZenzaiResult zres = engine_->Convert(zreq);
+      const std::string norm_zres_text =
+          (zres.ok && !zres.timed_out && !zres.output_text.empty() &&
+           strings::IsValidUtf8(zres.output_text))
+              ? NormalizeOutputPunctuationToMatchDraft(default_top_text,
+                                                       zres.output_text)
+              : std::string();
       if (zres.ok && !zres.timed_out && !zres.speculative_hit &&
-          !zres.output_text.empty() && zres.output_text != default_top_text &&
-          strings::IsValidUtf8(zres.output_text) &&
+          !norm_zres_text.empty() && norm_zres_text != default_top_text &&
+          ExtractPunctuationSequence(norm_zres_text) ==
+              ExtractPunctuationSequence(default_top_text) &&
           !zenzai::AlignToExistingSegments(segments, span.start, span.end,
-                                           zres.output_text)
+                                           norm_zres_text)
                .has_value()) {
         if (auto proposal = zenzai::ProposeResizeDetailed(
-                segments, span.start, span.end, zres.output_text,
+                segments, span.start, span.end, norm_zres_text,
                 immutable_converter_);
             proposal.has_value() && proposal->segment_char_sizes.size() >= 2 &&
             proposal->segment_char_sizes != default_sizes &&
             proposal->segment_char_sizes.size() <= 8 &&
             !SplitsAtomicSpan(proposal->segment_char_sizes,
-                              target_atomic_spans)) {
+                              target_atomic_spans) &&
+            PreservesPunctuationBoundaries(segments, span.start, span.end,
+                                           proposal->segment_char_sizes)) {
           bool already = false;
           for (const auto& opt : options_list) {
-            if (opt.value == zres.output_text &&
+            if (opt.value == norm_zres_text &&
                 opt.sizes == proposal->segment_char_sizes) {
               already = true;
               break;
@@ -2088,10 +2516,10 @@ ZenzaiRewriter::CheckResizeInternal(const ConversionRequest& request,
               Segment::Candidate* r = synth_span_seg.add_candidate();
               *r = segments.segment(span.start).candidate(0);
               r->key = total_key;
-              r->value = zres.output_text;
+              r->value = norm_zres_text;
             }
             const Segment::Candidate synth_cand = MakeSyntheticCandidate(
-                &synth_span_seg, zres.output_text, options_list[0].viterbi_cost);
+                &synth_span_seg, norm_zres_text, options_list[0].viterbi_cost);
             const double cand_pen =
                 (gru_rewriter_ != nullptr)
                     ? gru_rewriter_->ComputeCandidatePenalty(synth_cand)
@@ -2101,7 +2529,7 @@ ZenzaiRewriter::CheckResizeInternal(const ConversionRequest& request,
                     ? 1.0
                     : ComputeWeightedSpanScriptMultiplier(
                           gru_rewriter_, proposal->segment_values);
-            options_list.push_back({zres.output_text,
+            options_list.push_back({norm_zres_text,
                                     std::move(proposal->segment_char_sizes),
                                     options_list[0].viterbi_cost,
                                     cand_pen +
@@ -2279,6 +2707,32 @@ bool ZenzaiRewriter::Rewrite(const ConversionRequest& request,
   bool any_timed_out = false;
 
   if (snap.engine_loaded && snap.engine_mode != zenzai::EngineMode::kGru) {
+    // Stage C2: Refine Top-1 TYPING_CORRECTION readings already chosen by
+    // GruRewriter + TypoCorrector during normal conversion.
+    if (!is_live_conversion && snap.config.typo_enable_zenzai_refinement) {
+      for (size_t i = segments->history_segments_size();
+           i < segments->segments_size();) {
+        const Segment& seg = segments->segment(i);
+        if (seg.candidates_size() > 0 &&
+            (seg.candidate(0).attributes &
+             converter::Attribute::TYPING_CORRECTION) != 0) {
+          const size_t span_count =
+              seg.candidate(0).effective_converted_segment_count();
+          const SpanRerankOutcome refine_res =
+              RefineTypoSpanWithZenzai(request, segments, i, span_count, snap);
+          any_timed_out |= refine_res.timed_out;
+          used_zenzai_any |= refine_res.used_zenzai;
+          if (refine_res.used_zenzai) {
+            any_spec_hit |= refine_res.speculative_hit;
+          }
+          any_modified |= refine_res.modified;
+          i += span_count;
+          continue;
+        }
+        ++i;
+      }
+    }
+
     const std::vector<JapaneseSpan> spans = ExtractJapaneseSpans(
         *segments, segments->history_segments_size(), /*only_free=*/false,
         /*allow_fixed_value=*/false);
@@ -2316,6 +2770,40 @@ bool ZenzaiRewriter::Rewrite(const ConversionRequest& request,
         any_spec_hit |= res.speculative_hit;
       }
       any_modified |= res.modified;
+
+      // Stage 2 Zenzai-side trigger: if Zenzai detected poor context fit on a
+      // normal-conversion span not already corrected by GruRewriter, run
+      // TypoCorrector (Viterbi + GRU) and refine Top-1 corrected reading.
+      if (!is_live_conversion &&
+          request.request_type() == ConversionRequest::CONVERSION &&
+          snap.config.enable_typo_correction &&
+          snap.config.enable_typo_context_detection &&
+          gru_rewriter_ != nullptr &&
+          res.best_zenzai_lp_per_char.has_value() &&
+          static_cast<double>(*res.best_zenzai_lp_per_char) <=
+              snap.config.typo_context_trigger_log_prob_per_char) {
+        const TypoCorrectSpanResult typo_res =
+            gru_rewriter_->EvaluateTypoCorrectionForSpan(
+                request, *segments, span.start, span.end,
+                /*force_stage2_trigger=*/true);
+        if (!typo_res.candidates.empty()) {
+          const size_t span_count = span.end - span.start;
+          if (TypoCorrector::InjectCandidatesToSegment(
+                  typo_res, span_count, snap.config.show_gru_score,
+                  segments->mutable_segment(span.start))) {
+            any_modified = true;
+            if (snap.config.typo_enable_zenzai_refinement) {
+              const SpanRerankOutcome refine_res = RefineTypoSpanWithZenzai(
+                  request, segments, span.start, span_count, snap);
+              any_timed_out |= refine_res.timed_out;
+              if (refine_res.used_zenzai) {
+                used_zenzai_any = true;
+                any_spec_hit |= refine_res.speculative_hit;
+              }
+            }
+          }
+        }
+      }
     }
   }
 
@@ -2500,8 +2988,9 @@ bool AppendAlignedAlertDiffs(
     Segment* seg = segments->mutable_segment(seg_begin + o);
     const std::string gru_val = SegmentTopText(*seg);
     const std::string& zenz_val = aligned_pieces[o];
-    if (HasUserSegmentHistory(*seg) || gru_val == zenz_val ||
-        zenz_val.empty()) {
+    if (HasUserSegmentHistory(*seg) || IsJapanesePunctuationKey(seg->key()) ||
+        !PreservesSegmentPunctuation(seg->key(), gru_val, zenz_val) ||
+        gru_val == zenz_val || zenz_val.empty()) {
       flush_run();
       continue;
     }
@@ -2588,8 +3077,14 @@ bool ZenzaiRewriter::ReviewLiveAutoCommit(
                              snap.config);
     {
       std::string full_right;
-      for (size_t i = cur_end; i < segments->segments_size(); ++i) {
-        full_right.append(SegmentTopText(segments->segment(i)));
+      for (size_t i = cur_end; i < segments->segments_size();) {
+        const Segment& seg = segments->segment(i);
+        full_right.append(SegmentTopText(seg));
+        const size_t step =
+            (seg.candidates_size() > 0)
+                ? seg.candidate(0).effective_converted_segment_count()
+                : 1;
+        i += std::max<size_t>(1, step);
       }
       full_right.append(right_context.data(), right_context.size());
       if (request.context().has_following_text()) {
@@ -2630,19 +3125,21 @@ bool ZenzaiRewriter::ReviewLiveAutoCommit(
         Util::CharsLen(res.output_text) > reading_chars * 2 + 4) {
       continue;
     }
-    if (res.speculative_hit || res.output_text == draft_text) {
+    const std::string output_text =
+        NormalizeOutputPunctuationToMatchDraft(draft_text, res.output_text);
+    if (res.speculative_hit || output_text == draft_text) {
       any_spec_hit = true;
       continue;
     }
 
     const std::optional<std::vector<std::string>> aligned =
         zenzai::AlignToExistingSegments(*segments, cur_start, cur_end,
-                                        res.output_text);
+                                        output_text);
 
     {
       zenzai::ZenzaiScoreRequest clean_sreq;
       clean_sreq.prompt = prompt;
-      clean_sreq.candidates = {draft_text, res.output_text};
+      clean_sreq.candidates = {draft_text, output_text};
       clean_sreq.timeout_ms = snap.config.zenzai_conversion_timeout_ms;
       clean_sreq.personal_ngram = nullptr;
       clean_sreq.personalization_scale = 0.0f;
@@ -2655,7 +3152,7 @@ bool ZenzaiRewriter::ReviewLiveAutoCommit(
               1e-4f) {
         if (ShouldSuppressLiveReviewFalsePositive(
                 *segments, cur_start, cur_end, prompt, draft_text,
-                res.output_text, aligned, *clean_sres.log_probs[0],
+                output_text, aligned, *clean_sres.log_probs[0],
                 *clean_sres.log_probs[1], snap.config, gru_rewriter_)) {
           continue;
         }
@@ -2685,7 +3182,7 @@ bool ZenzaiRewriter::ReviewLiveAutoCommit(
       seg_keys.emplace_back(seg.key());
     }
     const std::vector<zenzai::AlignedDiffChunk> chunks =
-        zenzai::ComputeSegmentDiffChunks(seg_draft_texts, res.output_text);
+        zenzai::ComputeSegmentDiffChunks(seg_draft_texts, output_text);
 
     // Iterate chunks in reverse order so earlier segment indices remain valid
     // if a Zenzai-priority diff chunk resizes or merges segments.
@@ -2703,14 +3200,34 @@ bool ZenzaiRewriter::ReviewLiveAutoCommit(
         continue;
       }
 
+      // Never allow Zenzai unaligned chunks to delete, alter, or merge across
+      // punctuation segments or mutate punctuation sequences.
+      bool chunk_touches_punct_seg = false;
+      std::string raw_chunk_gru;
+      for (size_t o = first_diff; o <= last_diff; ++o) {
+        if (IsJapanesePunctuationKey(seg_keys[o])) {
+          chunk_touches_punct_seg = true;
+        }
+        raw_chunk_gru.append(seg_draft_texts[o]);
+      }
+      if (chunk_touches_punct_seg ||
+          ExtractPunctuationSequence(raw_chunk_gru) !=
+              ExtractPunctuationSequence(replacement)) {
+        processed_next_start = first_diff;
+        continue;
+      }
+
       if (replacement.empty()) {
         // Zenzai omitted text across this slice: in GRU priority just flag
         // without inserting an empty candidate; in Zenzai priority expand into
-        // an adjacent clean segment if safe so candidate text stays non-empty.
-        if (zenzai_priority && last_diff + 1 < processed_next_start) {
+        // an adjacent clean non-punctuation segment if safe so candidate text
+        // stays non-empty.
+        if (zenzai_priority && last_diff + 1 < processed_next_start &&
+            !IsJapanesePunctuationKey(seg_keys[last_diff + 1])) {
           ++last_diff;
           replacement = seg_draft_texts[last_diff];
-        } else if (zenzai_priority && first_diff > 0) {
+        } else if (zenzai_priority && first_diff > 0 &&
+                   !IsJapanesePunctuationKey(seg_keys[first_diff - 1])) {
           const bool overlaps_earlier = [&]() {
             auto prev_it = std::next(chunk_it);
             return prev_it != chunks.rend() &&
@@ -3139,8 +3656,11 @@ void ZenzaiRewriter::Finish(const ConversionRequest& request,
     for (size_t i = span.start; i < span.end; ++i) {
       const Segment& seg = segments.segment(i);
       const Segment::Candidate& cand = seg.candidate(0);
-      if ((cand.attributes & (converter::Attribute::NO_HISTORY_LEARNING |
-                              converter::Attribute::COMMAND_CANDIDATE)) != 0) {
+      const bool is_typo_corr =
+          (cand.attributes & converter::Attribute::TYPING_CORRECTION) != 0;
+      if ((cand.attributes & converter::Attribute::COMMAND_CANDIDATE) != 0 ||
+          (!is_typo_corr &&
+           (cand.attributes & converter::Attribute::NO_HISTORY_LEARNING) != 0)) {
         skip_span = true;
         break;
       }

@@ -1315,12 +1315,14 @@ message Preedit {
   // before auto-commit; never set in normal conversion or prediction mode.
   optional bool is_live_alert = 5 [default = false];
 
-  // Side-by-side Zenzai vs GRU candidates for segments flagged during live
-  // auto-commit verification.
+  // Side-by-side comparison candidates for segments flagged during live
+  // auto-commit verification or typo auto-correction alert.
   message LiveAlertDiff {
     optional string reading = 1;
     optional string zenzai_value = 2;
     optional string gru_value = 3;
+    optional string left_label = 4;
+    optional string right_label = 5;
   }
   repeated LiveAlertDiff live_alert_diffs = 6;
 }

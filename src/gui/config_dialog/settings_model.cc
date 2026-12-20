@@ -444,6 +444,26 @@ GruPenaltyConfig FinalizeRootGruConfig(const ConfigDialogState& state) {
     cfg.zenzai_personalization_learning_rate =
         def.zenzai_personalization_learning_rate;
     cfg.zenzai_instant_boost = def.zenzai_instant_boost;
+    cfg.enable_typo_correction = def.enable_typo_correction;
+    cfg.enable_live_typo_correction = def.enable_live_typo_correction;
+    cfg.enable_typo_context_detection = def.enable_typo_context_detection;
+    cfg.enable_typo_live_alert = def.enable_typo_live_alert;
+    cfg.typo_max_edit_distance = def.typo_max_edit_distance;
+    cfg.typo_edit_cost_weight = def.typo_edit_cost_weight;
+    cfg.typo_trigger_viterbi_cost = def.typo_trigger_viterbi_cost;
+    cfg.typo_context_trigger_log_prob_per_char =
+        def.typo_context_trigger_log_prob_per_char;
+    cfg.typo_auto_fix_margin = def.typo_auto_fix_margin;
+    cfg.typo_alert_margin = def.typo_alert_margin;
+    cfg.typo_suggest_margin = def.typo_suggest_margin;
+    cfg.typo_live_budget_ms = def.typo_live_budget_ms;
+    cfg.typo_max_viterbi_candidates_live = def.typo_max_viterbi_candidates_live;
+    cfg.typo_max_viterbi_candidates_conv = def.typo_max_viterbi_candidates_conv;
+    cfg.typo_enable_zenzai_refinement = def.typo_enable_zenzai_refinement;
+    cfg.typo_keyboard_layout = def.typo_keyboard_layout;
+    cfg.typo_custom_keyboard_rows = def.typo_custom_keyboard_rows;
+    cfg.typo_custom_vowel_keys = def.typo_custom_vowel_keys;
+    cfg.typo_custom_yoon_keys = def.typo_custom_yoon_keys;
   }
 
   cfg.profiles.clear();

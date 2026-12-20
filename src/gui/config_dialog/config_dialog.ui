@@ -2780,6 +2780,250 @@
               </widget>
              </item>
              <item>
+              <widget class="QGroupBox" name="gruTypoCorrectionGroupBox">
+               <property name="title">
+                <string>Romaji Typo Detection &amp; Auto-Correction</string>
+               </property>
+               <layout class="QFormLayout" name="gruTypoCorrectionFormLayout">
+                <item row="0" column="0" colspan="2">
+                 <widget class="QCheckBox" name="enableTypoCorrectionCheckBox">
+                  <property name="text">
+                   <string>Enable automatic Romaji typo detection and correction</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="1" column="0" colspan="2">
+                 <widget class="QCheckBox" name="enableLiveTypoCorrectionCheckBox">
+                  <property name="text">
+                   <string>Auto-correct clear structural typos during Live Conversion</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="2" column="0" colspan="2">
+                 <widget class="QCheckBox" name="enableTypoContextDetectionCheckBox">
+                  <property name="text">
+                   <string>Enable contextual valid-hiragana typo detection (Space conversion)</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="3" column="0" colspan="2">
+                 <widget class="QCheckBox" name="typoEnableZenzaiRefinementCheckBox">
+                  <property name="text">
+                   <string>Refine corrected candidates with Zenzai neural scorer</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="4" column="0">
+                 <widget class="QLabel" name="typoMaxEditDistanceLabel">
+                  <property name="text">
+                   <string>Max Edit Distance (Space Conv):</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="4" column="1">
+                 <widget class="QSpinBox" name="typoMaxEditDistanceSpinBox">
+                  <property name="minimum">
+                   <number>1</number>
+                  </property>
+                  <property name="maximum">
+                   <number>2</number>
+                  </property>
+                  <property name="value">
+                   <number>2</number>
+                  </property>
+                 </widget>
+                </item>
+                <item row="5" column="0">
+                 <widget class="QLabel" name="typoEditCostWeightLabel">
+                  <property name="text">
+                   <string>Edit Distance Penalty Weight:</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="5" column="1">
+                 <widget class="QDoubleSpinBox" name="typoEditCostWeightSpinBox">
+                  <property name="decimals">
+                   <number>1</number>
+                  </property>
+                  <property name="minimum">
+                   <double>0.000000000000000</double>
+                  </property>
+                  <property name="maximum">
+                   <double>50000.000000000000000</double>
+                  </property>
+                  <property name="singleStep">
+                   <double>100.000000000000000</double>
+                  </property>
+                  <property name="value">
+                   <double>2400.000000000000000</double>
+                  </property>
+                 </widget>
+                </item>
+                <item row="6" column="0">
+                 <widget class="QLabel" name="typoTriggerViterbiCostLabel">
+                  <property name="text">
+                   <string>Trigger Viterbi Word Cost Threshold:</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="6" column="1">
+                 <widget class="QSpinBox" name="typoTriggerViterbiCostSpinBox">
+                  <property name="minimum">
+                   <number>0</number>
+                  </property>
+                  <property name="maximum">
+                   <number>100000</number>
+                  </property>
+                  <property name="singleStep">
+                   <number>500</number>
+                  </property>
+                  <property name="value">
+                   <number>5000</number>
+                  </property>
+                 </widget>
+                </item>
+                <item row="7" column="0">
+                 <widget class="QLabel" name="typoContextTriggerLogProbLabel">
+                  <property name="text">
+                   <string>Context Trigger Log-Prob/Char:</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="7" column="1">
+                 <widget class="QDoubleSpinBox" name="typoContextTriggerLogProbSpinBox">
+                  <property name="decimals">
+                   <number>2</number>
+                  </property>
+                  <property name="minimum">
+                   <double>-10.000000000000000</double>
+                  </property>
+                  <property name="maximum">
+                   <double>0.000000000000000</double>
+                  </property>
+                  <property name="singleStep">
+                   <double>0.100000000000000</double>
+                  </property>
+                  <property name="value">
+                   <double>-3.400000000000000</double>
+                  </property>
+                 </widget>
+                </item>
+                <item row="8" column="0">
+                 <widget class="QLabel" name="typoSuggestMarginLabel">
+                  <property name="text">
+                   <string>Required Gain Margin (Space Conv):</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="8" column="1">
+                 <widget class="QDoubleSpinBox" name="typoSuggestMarginSpinBox">
+                  <property name="decimals">
+                   <number>1</number>
+                  </property>
+                  <property name="minimum">
+                   <double>0.000000000000000</double>
+                  </property>
+                  <property name="maximum">
+                   <double>50000.000000000000000</double>
+                  </property>
+                  <property name="singleStep">
+                   <double>100.000000000000000</double>
+                  </property>
+                  <property name="value">
+                   <double>1500.000000000000000</double>
+                  </property>
+                 </widget>
+                </item>
+                <item row="9" column="0">
+                 <widget class="QLabel" name="typoAutoFixMarginLabel">
+                  <property name="text">
+                   <string>Required Gain Margin (Live Auto-Fix):</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="9" column="1">
+                 <widget class="QDoubleSpinBox" name="typoAutoFixMarginSpinBox">
+                  <property name="decimals">
+                   <number>1</number>
+                  </property>
+                  <property name="minimum">
+                   <double>0.000000000000000</double>
+                  </property>
+                  <property name="maximum">
+                   <double>50000.000000000000000</double>
+                  </property>
+                  <property name="singleStep">
+                   <double>100.000000000000000</double>
+                  </property>
+                  <property name="value">
+                   <double>1800.000000000000000</double>
+                  </property>
+                 </widget>
+                </item>
+                <item row="10" column="0">
+                 <widget class="QLabel" name="typoLiveBudgetMsLabel">
+                  <property name="text">
+                   <string>Live Typo Budget (ms):</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="10" column="1">
+                 <widget class="QSpinBox" name="typoLiveBudgetMsSpinBox">
+                  <property name="minimum">
+                   <number>1</number>
+                  </property>
+                  <property name="maximum">
+                   <number>100</number>
+                  </property>
+                  <property name="value">
+                   <number>5</number>
+                  </property>
+                 </widget>
+                </item>
+                <item row="11" column="0">
+                 <widget class="QLabel" name="typoKeyboardLayoutLabel">
+                  <property name="text">
+                   <string>Physical Keyboard Layout:</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="11" column="1">
+                 <widget class="QComboBox" name="typoKeyboardLayoutComboBox"/>
+                </item>
+                <item row="12" column="0">
+                 <widget class="QLabel" name="typoCustomKeyboardRowsLabel">
+                  <property name="text">
+                   <string>Custom Physical Key Rows (| separated):</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="12" column="1">
+                 <widget class="QLineEdit" name="typoCustomKeyboardRowsLineEdit"/>
+                </item>
+                <item row="13" column="0">
+                 <widget class="QLabel" name="typoCustomVowelKeysLabel">
+                  <property name="text">
+                   <string>Custom Vowel Keys (empty = auto from Romaji table):</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="13" column="1">
+                 <widget class="QLineEdit" name="typoCustomVowelKeysLineEdit"/>
+                </item>
+                <item row="14" column="0">
+                 <widget class="QLabel" name="typoCustomYoonKeysLabel">
+                  <property name="text">
+                   <string>Custom Yoon/Modifier Keys (empty = auto from Romaji table):</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="14" column="1">
+                 <widget class="QLineEdit" name="typoCustomYoonKeysLineEdit"/>
+                </item>
+               </layout>
+              </widget>
+             </item>
+             <item>
               <widget class="QGroupBox" name="gruPenaltyGroupBox">
                <property name="title">
                 <string>Script &amp; Character Penalties</string>

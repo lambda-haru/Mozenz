@@ -572,6 +572,74 @@ TEST_F(GruConfigModeIndicatorTest,
   EXPECT_DOUBLE_EQ(builtin_profiles.at("creative").resegment_threshold, 300.0);
   EXPECT_LT(builtin_profiles.at("creative").resegment_threshold,
             defaults.resegment_threshold);
+  ASSERT_NE(builtin_profiles.find("coding"), builtin_profiles.end());
+  EXPECT_FALSE(builtin_profiles.at("coding").enable_typo_context_detection);
+  EXPECT_DOUBLE_EQ(builtin_profiles.at("coding").typo_auto_fix_margin, 2400.0);
+}
+
+TEST_F(GruConfigModeIndicatorTest, TypoCorrectionConfigRoundTripAndProfiles) {
+  const GruPenaltyConfig defaults;
+  EXPECT_EQ(defaults.typo_trigger_viterbi_cost, 5000);
+
+  GruPenaltyConfig cfg;
+  cfg.enable_typo_correction = true;
+  cfg.enable_live_typo_correction = false;
+  cfg.enable_typo_context_detection = true;
+  cfg.enable_typo_live_alert = false;
+  cfg.typo_max_edit_distance = 1;
+  cfg.typo_edit_cost_weight = 1234.5;
+  cfg.typo_trigger_viterbi_cost = 8500;
+  cfg.typo_context_trigger_log_prob_per_char = -1.75;
+  cfg.typo_auto_fix_margin = 2100.0;
+  cfg.typo_alert_margin = 750.0;
+  cfg.typo_suggest_margin = 350.0;
+  cfg.typo_live_budget_ms = 8;
+  cfg.typo_max_viterbi_candidates_live = 5;
+  cfg.typo_max_viterbi_candidates_conv = 12;
+  cfg.typo_enable_zenzai_refinement = false;
+  cfg.typo_keyboard_layout = "custom";
+  cfg.typo_custom_keyboard_rows = "qlu,.fwryp|eiao-ktnsh|zxcv;gdmjb";
+  cfg.typo_custom_vowel_keys = "eiaou";
+  cfg.typo_custom_yoon_keys = "yh";
+
+  GruPenaltyConfig casual = cfg;
+  casual.current_profile = "casual";
+  casual.enable_live_typo_correction = true;
+  casual.typo_max_edit_distance = 2;
+  casual.typo_keyboard_layout = "dvorak";
+  casual.typo_custom_vowel_keys = "aoeui";
+  cfg.profiles["casual"] = casual;
+
+  ASSERT_TRUE(GruConfigManager::SaveConfig(cfg, config_file_));
+  const GruPenaltyConfig loaded = GruConfigManager::LoadConfig(config_file_);
+  EXPECT_TRUE(loaded.enable_typo_correction);
+  EXPECT_FALSE(loaded.enable_live_typo_correction);
+  EXPECT_TRUE(loaded.enable_typo_context_detection);
+  EXPECT_FALSE(loaded.enable_typo_live_alert);
+  EXPECT_EQ(loaded.typo_max_edit_distance, 1);
+  EXPECT_DOUBLE_EQ(loaded.typo_edit_cost_weight, 1234.5);
+  EXPECT_EQ(loaded.typo_trigger_viterbi_cost, 8500);
+  EXPECT_DOUBLE_EQ(loaded.typo_context_trigger_log_prob_per_char, -1.75);
+  EXPECT_DOUBLE_EQ(loaded.typo_auto_fix_margin, 2100.0);
+  EXPECT_DOUBLE_EQ(loaded.typo_alert_margin, 750.0);
+  EXPECT_DOUBLE_EQ(loaded.typo_suggest_margin, 350.0);
+  EXPECT_EQ(loaded.typo_live_budget_ms, 8);
+  EXPECT_EQ(loaded.typo_max_viterbi_candidates_live, 5);
+  EXPECT_EQ(loaded.typo_max_viterbi_candidates_conv, 12);
+  EXPECT_FALSE(loaded.typo_enable_zenzai_refinement);
+  EXPECT_EQ(loaded.typo_keyboard_layout, "custom");
+  EXPECT_EQ(loaded.typo_custom_keyboard_rows,
+            "qlu,.fwryp|eiao-ktnsh|zxcv;gdmjb");
+  EXPECT_EQ(loaded.typo_custom_vowel_keys, "eiaou");
+  EXPECT_EQ(loaded.typo_custom_yoon_keys, "yh");
+
+  const GruPenaltyConfig eff_casual =
+      GruConfigManager::GetEffectiveProfileConfig(loaded, "casual");
+  EXPECT_TRUE(eff_casual.enable_live_typo_correction);
+  EXPECT_EQ(eff_casual.typo_max_edit_distance, 2);
+  EXPECT_EQ(eff_casual.typo_keyboard_layout, "dvorak");
+  EXPECT_EQ(eff_casual.typo_custom_vowel_keys, "aoeui");
+  EXPECT_EQ(eff_casual.typo_custom_yoon_keys, "yh");
 }
 
 }  // namespace

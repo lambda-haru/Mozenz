@@ -374,7 +374,8 @@ class EngineConverter : public EngineConverterInterface {
 
   void SegmentFocusInternal(size_t segment_index);
   void ResizeSegmentWidth(const composer::Composer& composer,
-                          const commands::Context& context, int delta);
+                          const commands::Context& context, int delta,
+                          bool is_step_resize = false);
   void UpdateLastContext(const commands::Context& context,
                          bool preserve_preceding_text);
 

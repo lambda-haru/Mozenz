@@ -9,6 +9,8 @@ import {
   computeOverlayPosition,
   escapeMarkupText,
   normalizeOverlayPayload,
+  resolveIsDarkTheme,
+  resolveOverlayPalette,
   unwrapVariant,
 } from './preedit_overlay_helper.js';
 
@@ -82,6 +84,50 @@ function testEscapeAndMarkup() {
   assertTrue(diffMarkup.includes('GRU'), 'GRU label included');
   assertTrue(diffMarkup.includes('精度&amp;&lt;1&gt;'), 'escaped zenzai value');
   assertTrue(diffMarkup.includes('勾配'), 'second gru value');
+
+  const lightTypoMarkup = buildAlertDiffPangoMarkup(
+    [
+      {
+        reading: 'てんき',
+        zenzai: '天気',
+        gru: 'tんき',
+        leftLabel: '補正',
+        rightLabel: '原文',
+      },
+    ],
+    {isDark: false}
+  );
+  assertTrue(lightTypoMarkup.includes(' 補正 '), 'custom leftLabel rendered');
+  assertTrue(lightTypoMarkup.includes(' 原文 '), 'custom rightLabel rendered');
+  assertTrue(lightTypoMarkup.includes('#DBEAFE'), 'light left pill bg');
+  assertTrue(lightTypoMarkup.includes('#FEF3C7'), 'light right pill bg');
+  assertTrue(lightTypoMarkup.includes('#111827'), 'light value text color');
+
+  const lightPreedit = buildPreeditPangoMarkup(
+    [{text: '天気', flags: PREEDIT_FLAG_HIGHLIGHT}],
+    {isLiveAlert: true, isDark: false}
+  );
+  assertTrue(
+    lightPreedit.includes(
+      '<span background="#FCD34D" foreground="#111827" weight="bold">天気</span>'
+    ),
+    'light amber highlight span'
+  );
+  assertEqual(
+    resolveOverlayPalette({isDark: false, isLiveAlert: true}).boxBg,
+    'rgba(255, 255, 255, 0.97)',
+    'light overlay background'
+  );
+  assertTrue(resolveIsDarkTheme({colorScheme: 'prefer-dark'}), 'prefer-dark');
+  assertFalse(resolveIsDarkTheme({colorScheme: 'prefer-light'}), 'prefer-light');
+  assertTrue(
+    resolveIsDarkTheme({colorScheme: 'default', gtkTheme: 'Yaru-dark'}),
+    'default + dark gtk theme'
+  );
+  assertFalse(
+    resolveIsDarkTheme({colorScheme: 'default', gtkTheme: 'Yaru'}),
+    'default + light gtk theme'
+  );
 }
 
 function testNormalizePayload() {
@@ -120,6 +166,18 @@ function testNormalizePayload() {
   assertEqual(liveAlert.cursorX, 100, 'cursorX unpacked');
   assertEqual(liveAlert.cursorH, 24, 'cursorH unpacked');
   assertTrue(liveAlert.useShellCursor, 'useShellCursor unpacked');
+
+  const typoAlert = normalizeOverlayPayload(
+    [['天気', PREEDIT_FLAG_HIGHLIGHT]],
+    {
+      is_live_alert: fakeVariant(true),
+      alert_diffs: fakeVariant(['てんき', '天気', 'tんき']),
+      alert_diff_labels: fakeVariant(['補正', '原文']),
+    }
+  );
+  assertEqual(typoAlert.alertDiffs.length, 1, 'typo alertDiffs length');
+  assertEqual(typoAlert.alertDiffs[0].leftLabel, '補正', 'leftLabel unpacked');
+  assertEqual(typoAlert.alertDiffs[0].rightLabel, '原文', 'rightLabel unpacked');
 }
 
 function testComputeOverlayPosition() {

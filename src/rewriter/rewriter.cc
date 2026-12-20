@@ -183,6 +183,7 @@ Rewriter::Rewriter(const engine::Modules& modules,
   }
   auto gru_rewriter = std::make_unique<GruRewriter>(immutable_converter);
   GruRewriter* gru_ptr = gru_rewriter.get();
+  gru_ptr->set_dictionary(&dictionary);
   auto zenzai_rewriter =
       std::make_unique<ZenzaiRewriter>(immutable_converter, gru_ptr);
   ZenzaiRewriter* zenzai_ptr = zenzai_rewriter.get();

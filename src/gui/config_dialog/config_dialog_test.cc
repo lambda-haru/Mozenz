@@ -30,9 +30,12 @@
 #include "gui/config_dialog/config_dialog.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QColor>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QDoubleSpinBox>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QPalette>
 #include <QPushButton>
@@ -158,6 +161,133 @@ TEST_F(ConfigDialogUiTest, MainAndAdvancedDialogsConstructAndSwitchPages) {
   adv_ok->click();
   QApplication::processEvents();
   EXPECT_EQ(state.root_gru_config.live_conversion_length_threshold, 35);
+}
+
+TEST_F(ConfigDialogUiTest,
+       TypoCorrectionUiControlsRoundtripBetweenSimpleAndAdvanced) {
+  int argc = 1;
+  char arg0[] = "config_dialog_test";
+  char* argv[] = {arg0, nullptr};
+  auto app = GuiUtil::InitQt(argc, argv);
+
+  ConfigDialog dialog(nullptr);
+  dialog.show();
+  QApplication::processEvents();
+
+  auto* typo_toggle = dialog.findChild<ToggleSwitch*>("TypoCorrectionToggle");
+  auto* live_typo_toggle =
+      dialog.findChild<ToggleSwitch*>("LiveTypoCorrectionToggle");
+  auto* ctx_typo_toggle =
+      dialog.findChild<ToggleSwitch*>("TypoContextDetectionToggle");
+  auto* button_box = dialog.findChild<QDialogButtonBox*>();
+  ASSERT_NE(typo_toggle, nullptr);
+  ASSERT_NE(live_typo_toggle, nullptr);
+  ASSERT_NE(ctx_typo_toggle, nullptr);
+  ASSERT_NE(button_box, nullptr);
+  QPushButton* apply_btn = button_box->button(QDialogButtonBox::Apply);
+  ASSERT_NE(apply_btn, nullptr);
+
+  EXPECT_TRUE(typo_toggle->isChecked());
+  EXPECT_TRUE(live_typo_toggle->isChecked());
+  EXPECT_FALSE(ctx_typo_toggle->isChecked());
+  EXPECT_TRUE(live_typo_toggle->isEnabled());
+  EXPECT_TRUE(ctx_typo_toggle->isEnabled());
+
+  // Turning on contextual hiragana detection in Simple Settings enables Apply
+  // and persists to mozenz_config.ini.
+  ctx_typo_toggle->setChecked(true);
+  QApplication::processEvents();
+  EXPECT_TRUE(apply_btn->isEnabled());
+  apply_btn->click();
+  QApplication::processEvents();
+  EXPECT_FALSE(apply_btn->isEnabled());
+
+  const std::string ini_path =
+      config::GruConfigManager::ResolveConfigFilePath("", /*allow_in_test=*/true);
+  ASSERT_FALSE(ini_path.empty());
+  GruPenaltyConfig persisted = config::GruConfigManager::LoadConfig(ini_path);
+  EXPECT_TRUE(persisted.enable_typo_correction);
+  EXPECT_TRUE(persisted.enable_live_typo_correction);
+  EXPECT_TRUE(persisted.enable_typo_context_detection);
+
+  // Toggling main typo switch off disables dependent sub-toggles.
+  typo_toggle->setChecked(false);
+  QApplication::processEvents();
+  EXPECT_FALSE(live_typo_toggle->isEnabled());
+  EXPECT_FALSE(ctx_typo_toggle->isEnabled());
+  typo_toggle->setChecked(true);
+  QApplication::processEvents();
+  EXPECT_TRUE(live_typo_toggle->isEnabled());
+  EXPECT_TRUE(ctx_typo_toggle->isEnabled());
+
+  // Open Advanced Settings from persisted state and verify all typo widgets.
+  ConfigDialogState state;
+  LoadGruConfigIntoState(persisted, &state);
+  AdvancedConfigDialog adv(&state, nullptr, &dialog);
+  adv.show();
+  QApplication::processEvents();
+
+  auto* adv_typo = adv.findChild<QCheckBox*>("enableTypoCorrectionCheckBox");
+  auto* adv_live = adv.findChild<QCheckBox*>("enableLiveTypoCorrectionCheckBox");
+  auto* adv_ctx =
+      adv.findChild<QCheckBox*>("enableTypoContextDetectionCheckBox");
+  auto* adv_viterbi = adv.findChild<QSpinBox*>("typoTriggerViterbiCostSpinBox");
+  auto* adv_margin =
+      adv.findChild<QDoubleSpinBox*>("typoAutoFixMarginSpinBox");
+  auto* adv_layout =
+      adv.findChild<QComboBox*>("typoKeyboardLayoutComboBox");
+  auto* adv_rows =
+      adv.findChild<QLineEdit*>("typoCustomKeyboardRowsLineEdit");
+  auto* adv_vowels =
+      adv.findChild<QLineEdit*>("typoCustomVowelKeysLineEdit");
+  auto* adv_yoon = adv.findChild<QLineEdit*>("typoCustomYoonKeysLineEdit");
+  ASSERT_NE(adv_typo, nullptr);
+  ASSERT_NE(adv_live, nullptr);
+  ASSERT_NE(adv_ctx, nullptr);
+  ASSERT_NE(adv_viterbi, nullptr);
+  ASSERT_NE(adv_margin, nullptr);
+  ASSERT_NE(adv_layout, nullptr);
+  ASSERT_NE(adv_rows, nullptr);
+  ASSERT_NE(adv_vowels, nullptr);
+  ASSERT_NE(adv_yoon, nullptr);
+
+  EXPECT_TRUE(adv_typo->isChecked());
+  EXPECT_TRUE(adv_live->isChecked());
+  EXPECT_TRUE(adv_ctx->isChecked());
+  EXPECT_EQ(adv_layout->currentData().toString(), QLatin1String("qwerty"));
+  EXPECT_FALSE(adv_rows->isEnabled());
+  EXPECT_TRUE(adv_vowels->isEnabled());
+  EXPECT_TRUE(adv_yoon->isEnabled());
+
+  const int custom_idx = adv_layout->findData(QLatin1String("custom"));
+  ASSERT_GE(custom_idx, 0);
+  adv_layout->setCurrentIndex(custom_idx);
+  QApplication::processEvents();
+  EXPECT_TRUE(adv_rows->isEnabled());
+
+  adv_rows->setText(QString::fromUtf8("qlu,.fwryp|eiao-ktnsh|zxcv;gdmjb"));
+  adv_vowels->setText(QString::fromUtf8("eiaou"));
+  adv_yoon->setText(QString::fromUtf8("y"));
+
+  adv_ctx->setChecked(false);
+  adv_viterbi->setValue(11500);
+  adv_margin->setValue(2600.0);
+  auto* adv_box = adv.findChild<QDialogButtonBox*>("configDialogButtonBox");
+  ASSERT_NE(adv_box, nullptr);
+  QPushButton* adv_ok = adv_box->button(QDialogButtonBox::Ok);
+  ASSERT_NE(adv_ok, nullptr);
+  adv_ok->click();
+  QApplication::processEvents();
+
+  const GruPenaltyConfig finalized = FinalizeRootGruConfig(state);
+  EXPECT_FALSE(finalized.enable_typo_context_detection);
+  EXPECT_EQ(finalized.typo_trigger_viterbi_cost, 11500);
+  EXPECT_DOUBLE_EQ(finalized.typo_auto_fix_margin, 2600.0);
+  EXPECT_EQ(finalized.typo_keyboard_layout, "custom");
+  EXPECT_EQ(finalized.typo_custom_keyboard_rows,
+            "qlu,.fwryp|eiao-ktnsh|zxcv;gdmjb");
+  EXPECT_EQ(finalized.typo_custom_vowel_keys, "eiaou");
+  EXPECT_EQ(finalized.typo_custom_yoon_keys, "y");
 }
 
 }  // namespace

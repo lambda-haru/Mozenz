@@ -151,6 +151,16 @@ struct ConversionOptions {
   // runs Zenzai once).
   bool skip_zenzai_rewriter = false;
 
+  // Keeps TypoCorrector in live structural-only mode even when converting
+  // frozen live-conversion segments or final tail resolution via
+  // CONVERSION_KEY.
+  bool force_live_typo_mode = false;
+
+  // True when triggered by explicit user manual segment resizing
+  // (ResizeSegmentWidth), so TypoCorrector respects FIXED_BOUNDARY edges
+  // instead of auto-merging across user-chosen boundaries.
+  bool is_manual_segment_resize = false;
+
   // Preedit character offset corresponding to the start of `key()` inside
   // `composer`, when `key()` omits a frozen live-conversion prefix.
   size_t base_preedit_offset = 0;

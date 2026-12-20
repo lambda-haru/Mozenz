@@ -2052,5 +2052,99 @@ TEST_F(ZenzaiRewriterTest,
   EXPECT_TRUE(flagged[0]);
 }
 
+TEST_F(ZenzaiRewriterTest,
+       ReviewLiveAutoCommitPreservesCommaAndPeriodStyleWhileFixingKanji) {
+  GruPenaltyConfig cfg;
+  cfg.live_conversion_auto_commit_priority = "zenzai";
+  WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
+
+  // User typed academic punctuation '，' and '．'; Zenzai responds with
+  // '、' and '。' alongside a real kanji fix ("研削" -> "検索").
+  mock_engine_->SetOutput("きのう，けんさく．", "昨日、検索。");
+  mock_engine_->SetScore("きのう，けんさく．", "昨日，研削．", -4.0f);
+  mock_engine_->SetScore("きのう，けんさく．", "昨日，検索．", -0.5f);
+
+  Segments review_segs;
+  AddSegment(&review_segs, "きのう", {"昨日"});
+  AddSegment(&review_segs, "，", {"，"});
+  AddSegment(&review_segs, "けんさく", {"研削", "検索"});
+  AddSegment(&review_segs, "．", {"．"});
+
+  std::vector<bool> flagged;
+  EXPECT_TRUE(rewriter_->ReviewLiveAutoCommit(
+      MakeRequest(/*live_conversion=*/false), 0, "", &review_segs, &flagged));
+  ASSERT_EQ(review_segs.conversion_segments_size(), 4);
+  ASSERT_EQ(flagged.size(), 4);
+  EXPECT_FALSE(flagged[0]);
+  EXPECT_FALSE(flagged[1]);
+  EXPECT_TRUE(flagged[2]);
+  EXPECT_FALSE(flagged[3]);
+  EXPECT_EQ(review_segs.conversion_segment(1).candidate(0).value, "，");
+  EXPECT_EQ(review_segs.conversion_segment(2).candidate(0).value, "検索");
+  EXPECT_EQ(review_segs.conversion_segment(3).candidate(0).value, "．");
+}
+
+TEST_F(ZenzaiRewriterTest,
+       ReviewLiveAutoCommitIgnoresPunctuationStyleOnlyDiff) {
+  GruPenaltyConfig cfg;
+  cfg.live_conversion_auto_commit_priority = "zenzai";
+  WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
+
+  mock_engine_->SetOutput("きのう，けんさく．", "昨日、検索。");
+
+  Segments review_segs;
+  AddSegment(&review_segs, "きのう", {"昨日"});
+  AddSegment(&review_segs, "，", {"，"});
+  AddSegment(&review_segs, "けんさく", {"検索"});
+  AddSegment(&review_segs, "．", {"．"});
+
+  std::vector<bool> flagged;
+  EXPECT_FALSE(rewriter_->ReviewLiveAutoCommit(
+      MakeRequest(/*live_conversion=*/false), 0, "", &review_segs, &flagged));
+  ASSERT_EQ(review_segs.conversion_segments_size(), 4);
+  EXPECT_EQ(review_segs.conversion_segment(1).candidate(0).value, "，");
+  EXPECT_EQ(review_segs.conversion_segment(3).candidate(0).value, "．");
+}
+
+TEST_F(ZenzaiRewriterTest,
+       ReviewLiveAutoCommitDoesNotDeleteOrMergePunctuationInUnalignedDiff) {
+  GruPenaltyConfig cfg;
+  cfg.live_conversion_auto_commit_priority = "zenzai";
+  WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
+
+  // Zenzai drops '，' completely, producing an unaligned diff chunk across
+  // the punctuation segment. Must not delete, overwrite, or merge '，'.
+  mock_engine_->SetOutput("きのう，はれた", "昨日晴れた");
+  mock_engine_->SetScore("きのう，はれた", "昨日，晴れた", -3.0f);
+  mock_engine_->SetScore("きのう，はれた", "昨日晴れた", -0.2f);
+
+  Segments review_segs;
+  AddSegment(&review_segs, "きのう", {"昨日"});
+  AddSegment(&review_segs, "，", {"，"});
+  AddSegment(&review_segs, "はれた", {"晴れた"});
+
+  std::vector<bool> flagged;
+  EXPECT_FALSE(rewriter_->ReviewLiveAutoCommit(
+      MakeRequest(/*live_conversion=*/false), 0, "", &review_segs, &flagged));
+  ASSERT_EQ(review_segs.conversion_segments_size(), 3);
+  EXPECT_EQ(review_segs.conversion_segment(0).candidate(0).value, "昨日");
+  EXPECT_EQ(review_segs.conversion_segment(1).candidate(0).value, "，");
+  EXPECT_EQ(review_segs.conversion_segment(2).candidate(0).value, "晴れた");
+}
+
+TEST_F(ZenzaiRewriterTest,
+       RerankSpanGenerationFallbackPreservesSegmentPunctuation) {
+  // Single segment containing trailing '，': Zenzai drops '，' -> must reject.
+  mock_engine_->SetOutput("けんさく，", "検索");
+  mock_engine_->SetScore("けんさく，", "研削，", -12.0f);
+  mock_engine_->SetScore("けんさく，", "検索", -0.1f);
+
+  Segments segs;
+  AddSegment(&segs, "けんさく，", {"研削，"});
+
+  rewriter_->Rewrite(MakeRequest(/*live_conversion=*/false), &segs);
+  EXPECT_EQ(segs.conversion_segment(0).candidate(0).value, "研削，");
+}
+
 }  // namespace
 }  // namespace mozc

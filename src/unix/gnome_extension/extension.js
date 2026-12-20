@@ -22,6 +22,8 @@ import {
   buildPreeditPangoMarkup,
   computeOverlayPosition,
   normalizeOverlayPayload,
+  resolveIsDarkTheme,
+  resolveOverlayPalette,
 } from './preedit_overlay_helper.js';
 
 const DBUS_NAME = 'io.github.lambda_haru.Mozenz.AppTracker';
@@ -114,6 +116,8 @@ export default class MozenzAppTrackerExtension extends Extension {
       readExeTarget: (pid) => this._readExeTarget(pid),
       readComm: (pid) => this._readComm(pid),
     };
+    this._lastOverlayPayload = null;
+    this._initThemeMonitoring();
     this._createPreeditOverlay();
 
     this._dbusImpl = Gio.DBusExportedObject.wrapJSObject(
@@ -167,6 +171,7 @@ export default class MozenzAppTrackerExtension extends Extension {
 
   disable() {
     this._destroyPreeditOverlay();
+    this._destroyThemeMonitoring();
     this._disconnectWindowSignals();
 
     if (this._windowCreatedSignalId) {
@@ -250,6 +255,7 @@ export default class MozenzAppTrackerExtension extends Extension {
         this.ClearPreeditOverlay();
         return;
       }
+      this._lastOverlayPayload = payload;
       this._renderPreeditOverlay(payload);
     } catch (e) {
       console.error(`[Mozenz] SetPreeditOverlay failed: ${e}`);
@@ -260,20 +266,123 @@ export default class MozenzAppTrackerExtension extends Extension {
    * D-Bus method: hides the floating preedit highlight overlay.
    */
   ClearPreeditOverlay() {
+    this._lastOverlayPayload = null;
     if (this._overlayBox) {
       this._overlayBox.visible = false;
     }
   }
 
+  _initThemeMonitoring() {
+    this._stThemeSettings = null;
+    this._stThemeSignalId = 0;
+    this._interfaceSettings = null;
+    this._interfaceColorSignalId = 0;
+    this._interfaceGtkThemeSignalId = 0;
+
+    try {
+      this._stThemeSettings = St.Settings.get();
+      if (this._stThemeSettings) {
+        this._stThemeSignalId = this._stThemeSettings.connect(
+          'notify::color-scheme',
+          () => this._onSystemThemeChanged()
+        );
+      }
+    } catch (_e) {
+      this._stThemeSettings = null;
+    }
+
+    try {
+      this._interfaceSettings = new Gio.Settings({
+        schema_id: 'org.gnome.desktop.interface',
+      });
+      this._interfaceColorSignalId = this._interfaceSettings.connect(
+        'changed::color-scheme',
+        () => this._onSystemThemeChanged()
+      );
+      this._interfaceGtkThemeSignalId = this._interfaceSettings.connect(
+        'changed::gtk-theme',
+        () => this._onSystemThemeChanged()
+      );
+    } catch (_e) {
+      this._interfaceSettings = null;
+    }
+  }
+
+  _destroyThemeMonitoring() {
+    if (this._stThemeSettings && this._stThemeSignalId) {
+      try {
+        this._stThemeSettings.disconnect(this._stThemeSignalId);
+      } catch (_e) {
+        // Settings object may already be finalized.
+      }
+    }
+    this._stThemeSignalId = 0;
+    this._stThemeSettings = null;
+
+    if (this._interfaceSettings) {
+      for (const sigId of [
+        this._interfaceColorSignalId,
+        this._interfaceGtkThemeSignalId,
+      ]) {
+        if (sigId) {
+          try {
+            this._interfaceSettings.disconnect(sigId);
+          } catch (_e) {
+            // Ignore teardown errors.
+          }
+        }
+      }
+    }
+    this._interfaceColorSignalId = 0;
+    this._interfaceGtkThemeSignalId = 0;
+    this._interfaceSettings = null;
+  }
+
+  _onSystemThemeChanged() {
+    if (this._overlayBox?.visible && this._lastOverlayPayload?.visible) {
+      this._renderPreeditOverlay(this._lastOverlayPayload);
+    }
+  }
+
+  _isDarkThemeActive() {
+    let colorScheme = '';
+    if (this._stThemeSettings && 'color_scheme' in this._stThemeSettings) {
+      const val = this._stThemeSettings.color_scheme;
+      if (St.SystemColorScheme?.PREFER_DARK !== undefined &&
+          val === St.SystemColorScheme.PREFER_DARK) {
+        colorScheme = 'prefer-dark';
+      } else if (St.SystemColorScheme?.PREFER_LIGHT !== undefined &&
+          val === St.SystemColorScheme.PREFER_LIGHT) {
+        colorScheme = 'prefer-light';
+      }
+    }
+    let gtkTheme = '';
+    if (this._interfaceSettings) {
+      try {
+        if (!colorScheme) {
+          colorScheme = this._interfaceSettings.get_string('color-scheme') ?? '';
+        }
+        gtkTheme = this._interfaceSettings.get_string('gtk-theme') ?? '';
+      } catch (_e) {
+        // Fall back gracefully if keys are unavailable.
+      }
+    }
+    return resolveIsDarkTheme({colorScheme, gtkTheme});
+  }
+
   _createPreeditOverlay() {
     this._destroyPreeditOverlay();
+    const palette = resolveOverlayPalette({
+      isDark: this._isDarkThemeActive(),
+      isLiveAlert: false,
+    });
     const boxProps = {
       reactive: false,
       can_focus: false,
       visible: false,
       style:
-        'background-color: rgba(24, 24, 27, 0.94); ' +
-        'border: 1px solid rgba(255, 255, 255, 0.24); ' +
+        `background-color: ${palette.boxBg}; ` +
+        `border: ${palette.boxBorder}; ` +
         'border-radius: 8px; padding: 6px 10px; max-width: 560px;',
     };
     if (Clutter.Orientation?.VERTICAL !== undefined) {
@@ -286,18 +395,18 @@ export default class MozenzAppTrackerExtension extends Extension {
     this._overlayHintLabel = new St.Label({
       visible: false,
       style:
-        'color: #FCD34D; font-size: 9.5pt; font-weight: bold; margin-bottom: 3px;',
+        `color: ${palette.hintColor}; font-size: 9.5pt; font-weight: bold; margin-bottom: 3px;`,
     });
     this._overlayCompareLabel = new St.Label({
       visible: false,
-      style: 'color: #E5E7EB; font-size: 10.5pt; margin-bottom: 4px;',
+      style: `color: ${palette.compareColor}; font-size: 10.5pt; margin-bottom: 4px;`,
     });
     this._overlayCompareLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
     this._overlayCompareLabel.clutter_text.line_wrap = true;
     this._overlayCompareLabel.clutter_text.line_wrap_mode =
       Pango.WrapMode.WORD_CHAR;
     this._overlayPreeditLabel = new St.Label({
-      style: 'color: #F9FAFB; font-size: 12pt;',
+      style: `color: ${palette.preeditColor}; font-size: 12pt;`,
     });
     this._overlayPreeditLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
     this._overlayPreeditLabel.clutter_text.line_wrap = true;
@@ -415,15 +524,19 @@ export default class MozenzAppTrackerExtension extends Extension {
       return;
     }
 
+    const isDark = this._isDarkThemeActive();
+    const palette = resolveOverlayPalette({
+      isDark,
+      isLiveAlert: payload.isLiveAlert,
+    });
     this._overlayBox.style =
-      (payload.isLiveAlert
-        ? 'background-color: rgba(24, 24, 27, 0.95); ' +
-          'border: 2px solid rgba(245, 158, 11, 0.95); '
-        : 'background-color: rgba(24, 24, 27, 0.92); ' +
-          'border: 1px solid rgba(96, 165, 250, 0.78); ') +
+      `background-color: ${palette.boxBg}; ` +
+      `border: ${palette.boxBorder}; ` +
       'border-radius: 8px; padding: 6px 10px; max-width: 560px;';
 
     if (this._overlayHintLabel) {
+      this._overlayHintLabel.style =
+        `color: ${palette.hintColor}; font-size: 9.5pt; font-weight: bold; margin-bottom: 3px;`;
       if (payload.isLiveAlert && payload.hintText) {
         this._overlayHintLabel.set_text(payload.hintText);
         this._overlayHintLabel.visible = true;
@@ -433,8 +546,10 @@ export default class MozenzAppTrackerExtension extends Extension {
     }
 
     if (this._overlayCompareLabel) {
+      this._overlayCompareLabel.style =
+        `color: ${palette.compareColor}; font-size: 10.5pt; margin-bottom: 4px;`;
       const diffMarkup = payload.isLiveAlert
-        ? buildAlertDiffPangoMarkup(payload.alertDiffs)
+        ? buildAlertDiffPangoMarkup(payload.alertDiffs, {isDark})
         : '';
       if (diffMarkup) {
         this._overlayCompareLabel.clutter_text.set_markup(diffMarkup);
@@ -444,8 +559,10 @@ export default class MozenzAppTrackerExtension extends Extension {
       }
     }
 
+    this._overlayPreeditLabel.style = `color: ${palette.preeditColor}; font-size: 12pt;`;
     const markup = buildPreeditPangoMarkup(payload.segments, {
       isLiveAlert: payload.isLiveAlert,
+      isDark,
     });
     this._overlayPreeditLabel.clutter_text.set_markup(markup);
 

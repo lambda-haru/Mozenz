@@ -775,6 +775,8 @@ std::map<std::string, GruPenaltyConfig> GruConfigManager::GetBuiltinDefaultProfi
   coding.online_learning_rate = 0.08000;
   coding.resegment_threshold = 500.0;
   coding.zenzai_topic = "プログラミング・技術";
+  coding.enable_typo_context_detection = false;
+  coding.typo_auto_fix_margin = 2400.0;
   map["coding"] = coding;
 
   // 3. Casual / SNS profile: relaxed emoji penalty, slangs, colloquial speech
@@ -970,6 +972,8 @@ GruPenaltyConfig GruConfigManager::GetEffectiveProfileConfig(
     if (!p.zenzai_style.empty()) eff.zenzai_style = p.zenzai_style;
     if (!p.zenzai_profile.empty()) eff.zenzai_profile = p.zenzai_profile;
     if (!p.zenzai_preference.empty()) eff.zenzai_preference = p.zenzai_preference;
+    eff.enable_typo_context_detection = p.enable_typo_context_detection;
+    eff.typo_auto_fix_margin = p.typo_auto_fix_margin;
   }
 
   auto it_custom = root_config.profiles.find(profile_name);
@@ -1030,6 +1034,26 @@ GruPenaltyConfig GruConfigManager::GetEffectiveProfileConfig(
     eff.zenzai_personalization_learning_rate =
         p.zenzai_personalization_learning_rate;
     eff.zenzai_instant_boost = p.zenzai_instant_boost;
+    eff.enable_typo_correction = p.enable_typo_correction;
+    eff.enable_live_typo_correction = p.enable_live_typo_correction;
+    eff.enable_typo_context_detection = p.enable_typo_context_detection;
+    eff.enable_typo_live_alert = p.enable_typo_live_alert;
+    eff.typo_max_edit_distance = p.typo_max_edit_distance;
+    eff.typo_edit_cost_weight = p.typo_edit_cost_weight;
+    eff.typo_trigger_viterbi_cost = p.typo_trigger_viterbi_cost;
+    eff.typo_context_trigger_log_prob_per_char =
+        p.typo_context_trigger_log_prob_per_char;
+    eff.typo_auto_fix_margin = p.typo_auto_fix_margin;
+    eff.typo_alert_margin = p.typo_alert_margin;
+    eff.typo_suggest_margin = p.typo_suggest_margin;
+    eff.typo_live_budget_ms = p.typo_live_budget_ms;
+    eff.typo_max_viterbi_candidates_live = p.typo_max_viterbi_candidates_live;
+    eff.typo_max_viterbi_candidates_conv = p.typo_max_viterbi_candidates_conv;
+    eff.typo_enable_zenzai_refinement = p.typo_enable_zenzai_refinement;
+    eff.typo_keyboard_layout = p.typo_keyboard_layout;
+    eff.typo_custom_keyboard_rows = p.typo_custom_keyboard_rows;
+    eff.typo_custom_vowel_keys = p.typo_custom_vowel_keys;
+    eff.typo_custom_yoon_keys = p.typo_custom_yoon_keys;
   }
 
   eff.gru_user_model_path = ResolveProfileUserModelFilePath(profile_name, root_config.gru_user_model_path);
@@ -1780,7 +1804,28 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
       "zenzai_personalization_scale = %.2f\n"
       "zenzai_personalization_learning_rate = %.2f\n"
       "zenzai_instant_boost = %.2f\n"
-      "zenzai_user_ngram_path = %s\n",
+      "zenzai_user_ngram_path = %s\n"
+      "\n"
+      "# 【ローマ字打鍵ミス検知・修正設定】\n"
+      "enable_typo_correction = %s\n"
+      "enable_live_typo_correction = %s\n"
+      "enable_typo_context_detection = %s\n"
+      "enable_typo_live_alert = %s\n"
+      "typo_max_edit_distance = %d\n"
+      "typo_edit_cost_weight = %.1f\n"
+      "typo_trigger_viterbi_cost = %d\n"
+      "typo_context_trigger_log_prob_per_char = %.2f\n"
+      "typo_auto_fix_margin = %.1f\n"
+      "typo_alert_margin = %.1f\n"
+      "typo_suggest_margin = %.1f\n"
+      "typo_live_budget_ms = %d\n"
+      "typo_max_viterbi_candidates_live = %d\n"
+      "typo_max_viterbi_candidates_conv = %d\n"
+      "typo_enable_zenzai_refinement = %s\n"
+      "typo_keyboard_layout = %s\n"
+      "typo_custom_keyboard_rows = %s\n"
+      "typo_custom_vowel_keys = %s\n"
+      "typo_custom_yoon_keys = %s\n",
       config.neural_engine_mode.empty() ? "auto" : config.neural_engine_mode.c_str(),
       config.enable_zenzai_rewriter ? "true" : "false",
       config.zenzai_model_path,
@@ -1812,7 +1857,27 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
       config.zenzai_personalization_scale,
       config.zenzai_personalization_learning_rate,
       config.zenzai_instant_boost,
-      config.zenzai_user_ngram_path);
+      config.zenzai_user_ngram_path,
+      config.enable_typo_correction ? "true" : "false",
+      config.enable_live_typo_correction ? "true" : "false",
+      config.enable_typo_context_detection ? "true" : "false",
+      config.enable_typo_live_alert ? "true" : "false",
+      config.typo_max_edit_distance,
+      config.typo_edit_cost_weight,
+      config.typo_trigger_viterbi_cost,
+      config.typo_context_trigger_log_prob_per_char,
+      config.typo_auto_fix_margin,
+      config.typo_alert_margin,
+      config.typo_suggest_margin,
+      config.typo_live_budget_ms,
+      config.typo_max_viterbi_candidates_live,
+      config.typo_max_viterbi_candidates_conv,
+      config.typo_enable_zenzai_refinement ? "true" : "false",
+      config.typo_keyboard_layout.empty() ? "qwerty"
+                                          : config.typo_keyboard_layout.c_str(),
+      config.typo_custom_keyboard_rows,
+      config.typo_custom_vowel_keys,
+      config.typo_custom_yoon_keys);
 
   std::map<std::string, GruPenaltyConfig> effective_profiles;
   for (const auto& kv : GetBuiltinDefaultProfiles(config)) {
@@ -1991,6 +2056,90 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
     if (p.zenzai_instant_boost != config.zenzai_instant_boost) {
       result += absl::StrFormat("zenzai_instant_boost = %.2f\n",
                                 p.zenzai_instant_boost);
+    }
+    if (p.enable_typo_correction != config.enable_typo_correction) {
+      result += absl::StrFormat("enable_typo_correction = %s\n",
+                                p.enable_typo_correction ? "true" : "false");
+    }
+    if (p.enable_live_typo_correction != config.enable_live_typo_correction) {
+      result += absl::StrFormat(
+          "enable_live_typo_correction = %s\n",
+          p.enable_live_typo_correction ? "true" : "false");
+    }
+    if (p.enable_typo_context_detection !=
+        config.enable_typo_context_detection) {
+      result += absl::StrFormat(
+          "enable_typo_context_detection = %s\n",
+          p.enable_typo_context_detection ? "true" : "false");
+    }
+    if (p.enable_typo_live_alert != config.enable_typo_live_alert) {
+      result += absl::StrFormat("enable_typo_live_alert = %s\n",
+                                p.enable_typo_live_alert ? "true" : "false");
+    }
+    if (p.typo_max_edit_distance != config.typo_max_edit_distance) {
+      result += absl::StrFormat("typo_max_edit_distance = %d\n",
+                                p.typo_max_edit_distance);
+    }
+    if (p.typo_edit_cost_weight != config.typo_edit_cost_weight) {
+      result += absl::StrFormat("typo_edit_cost_weight = %.1f\n",
+                                p.typo_edit_cost_weight);
+    }
+    if (p.typo_trigger_viterbi_cost != config.typo_trigger_viterbi_cost) {
+      result += absl::StrFormat("typo_trigger_viterbi_cost = %d\n",
+                                p.typo_trigger_viterbi_cost);
+    }
+    if (p.typo_context_trigger_log_prob_per_char !=
+        config.typo_context_trigger_log_prob_per_char) {
+      result += absl::StrFormat("typo_context_trigger_log_prob_per_char = %.2f\n",
+                                p.typo_context_trigger_log_prob_per_char);
+    }
+    if (p.typo_auto_fix_margin != config.typo_auto_fix_margin) {
+      result += absl::StrFormat("typo_auto_fix_margin = %.1f\n",
+                                p.typo_auto_fix_margin);
+    }
+    if (p.typo_alert_margin != config.typo_alert_margin) {
+      result += absl::StrFormat("typo_alert_margin = %.1f\n",
+                                p.typo_alert_margin);
+    }
+    if (p.typo_suggest_margin != config.typo_suggest_margin) {
+      result += absl::StrFormat("typo_suggest_margin = %.1f\n",
+                                p.typo_suggest_margin);
+    }
+    if (p.typo_live_budget_ms != config.typo_live_budget_ms) {
+      result += absl::StrFormat("typo_live_budget_ms = %d\n",
+                                p.typo_live_budget_ms);
+    }
+    if (p.typo_max_viterbi_candidates_live !=
+        config.typo_max_viterbi_candidates_live) {
+      result += absl::StrFormat("typo_max_viterbi_candidates_live = %d\n",
+                                p.typo_max_viterbi_candidates_live);
+    }
+    if (p.typo_max_viterbi_candidates_conv !=
+        config.typo_max_viterbi_candidates_conv) {
+      result += absl::StrFormat("typo_max_viterbi_candidates_conv = %d\n",
+                                p.typo_max_viterbi_candidates_conv);
+    }
+    if (p.typo_enable_zenzai_refinement !=
+        config.typo_enable_zenzai_refinement) {
+      result += absl::StrFormat(
+          "typo_enable_zenzai_refinement = %s\n",
+          p.typo_enable_zenzai_refinement ? "true" : "false");
+    }
+    if (p.typo_keyboard_layout != config.typo_keyboard_layout) {
+      result += absl::StrFormat("typo_keyboard_layout = %s\n",
+                                p.typo_keyboard_layout);
+    }
+    if (p.typo_custom_keyboard_rows != config.typo_custom_keyboard_rows) {
+      result += absl::StrFormat("typo_custom_keyboard_rows = %s\n",
+                                p.typo_custom_keyboard_rows);
+    }
+    if (p.typo_custom_vowel_keys != config.typo_custom_vowel_keys) {
+      result += absl::StrFormat("typo_custom_vowel_keys = %s\n",
+                                p.typo_custom_vowel_keys);
+    }
+    if (p.typo_custom_yoon_keys != config.typo_custom_yoon_keys) {
+      result += absl::StrFormat("typo_custom_yoon_keys = %s\n",
+                                p.typo_custom_yoon_keys);
     }
   }
 
@@ -2380,6 +2529,66 @@ void GruConfigManager::EnsureConfigFileExists(const std::string& path) {
   if (content.find("zenzai_gen_promotion_cost_penalty") == std::string::npos) {
     append_content += "zenzai_gen_promotion_cost_penalty = 1000.0\n";
   }
+  if (content.find("enable_typo_correction") == std::string::npos) {
+    append_content +=
+        "\n# 【ローマ字打鍵ミス検知・修正設定】\n"
+        "enable_typo_correction = true\n";
+  }
+  if (content.find("enable_live_typo_correction") == std::string::npos) {
+    append_content += "enable_live_typo_correction = true\n";
+  }
+  if (content.find("enable_typo_context_detection") == std::string::npos) {
+    append_content += "enable_typo_context_detection = false\n";
+  }
+  if (content.find("enable_typo_live_alert") == std::string::npos) {
+    append_content += "enable_typo_live_alert = true\n";
+  }
+  if (content.find("typo_max_edit_distance") == std::string::npos) {
+    append_content += "typo_max_edit_distance = 2\n";
+  }
+  if (content.find("typo_edit_cost_weight") == std::string::npos) {
+    append_content += "typo_edit_cost_weight = 2400.0\n";
+  }
+  if (content.find("typo_trigger_viterbi_cost") == std::string::npos) {
+    append_content += "typo_trigger_viterbi_cost = 5000\n";
+  }
+  if (content.find("typo_context_trigger_log_prob_per_char") ==
+      std::string::npos) {
+    append_content += "typo_context_trigger_log_prob_per_char = -3.40\n";
+  }
+  if (content.find("typo_auto_fix_margin") == std::string::npos) {
+    append_content += "typo_auto_fix_margin = 1800.0\n";
+  }
+  if (content.find("typo_alert_margin") == std::string::npos) {
+    append_content += "typo_alert_margin = 600.0\n";
+  }
+  if (content.find("typo_suggest_margin") == std::string::npos) {
+    append_content += "typo_suggest_margin = 1500.0\n";
+  }
+  if (content.find("typo_live_budget_ms") == std::string::npos) {
+    append_content += "typo_live_budget_ms = 5\n";
+  }
+  if (content.find("typo_max_viterbi_candidates_live") == std::string::npos) {
+    append_content += "typo_max_viterbi_candidates_live = 4\n";
+  }
+  if (content.find("typo_max_viterbi_candidates_conv") == std::string::npos) {
+    append_content += "typo_max_viterbi_candidates_conv = 8\n";
+  }
+  if (content.find("typo_enable_zenzai_refinement") == std::string::npos) {
+    append_content += "typo_enable_zenzai_refinement = true\n";
+  }
+  if (content.find("typo_keyboard_layout") == std::string::npos) {
+    append_content += "typo_keyboard_layout = qwerty\n";
+  }
+  if (content.find("typo_custom_keyboard_rows") == std::string::npos) {
+    append_content += "typo_custom_keyboard_rows = \n";
+  }
+  if (content.find("typo_custom_vowel_keys") == std::string::npos) {
+    append_content += "typo_custom_vowel_keys = \n";
+  }
+  if (content.find("typo_custom_yoon_keys") == std::string::npos) {
+    append_content += "typo_custom_yoon_keys = \n";
+  }
 
   if (!append_content.empty()) {
     std::ofstream ofs(path, std::ios::app);
@@ -2731,6 +2940,86 @@ void ApplyConfigKeyValue(GruPenaltyConfig* config,
     if (absl::SimpleAtoi(val, &v) && v >= 1) config->zenzai_live_escalation_min_chars = v;
     return;
   }
+  if (key == "enable_typo_correction") {
+    bool b = true;
+    if (absl::SimpleAtob(val, &b)) config->enable_typo_correction = b;
+    return;
+  }
+  if (key == "enable_live_typo_correction") {
+    bool b = true;
+    if (absl::SimpleAtob(val, &b)) config->enable_live_typo_correction = b;
+    return;
+  }
+  if (key == "enable_typo_context_detection") {
+    bool b = true;
+    if (absl::SimpleAtob(val, &b)) config->enable_typo_context_detection = b;
+    return;
+  }
+  if (key == "enable_typo_live_alert") {
+    bool b = true;
+    if (absl::SimpleAtob(val, &b)) config->enable_typo_live_alert = b;
+    return;
+  }
+  if (key == "typo_enable_zenzai_refinement") {
+    bool b = true;
+    if (absl::SimpleAtob(val, &b)) config->typo_enable_zenzai_refinement = b;
+    return;
+  }
+  if (key == "typo_keyboard_layout") {
+    std::string lower = absl::AsciiStrToLower(val);
+    if (lower == "qwerty" || lower == "dvorak" || lower == "colemak" ||
+        lower == "onishi" || lower == "custom") {
+      config->typo_keyboard_layout = std::move(lower);
+    }
+    return;
+  }
+  if (key == "typo_custom_keyboard_rows") {
+    config->typo_custom_keyboard_rows = std::string(val);
+    return;
+  }
+  if (key == "typo_custom_vowel_keys") {
+    config->typo_custom_vowel_keys = std::string(val);
+    return;
+  }
+  if (key == "typo_custom_yoon_keys") {
+    config->typo_custom_yoon_keys = std::string(val);
+    return;
+  }
+  if (key == "typo_max_edit_distance") {
+    int32_t v = 2;
+    if (absl::SimpleAtoi(val, &v)) {
+      config->typo_max_edit_distance = std::clamp<int32_t>(v, 1, 2);
+    }
+    return;
+  }
+  if (key == "typo_trigger_viterbi_cost") {
+    int32_t v = 10000;
+    if (absl::SimpleAtoi(val, &v)) {
+      config->typo_trigger_viterbi_cost = std::clamp<int32_t>(v, 0, 100000);
+    }
+    return;
+  }
+  if (key == "typo_live_budget_ms") {
+    int32_t v = 5;
+    if (absl::SimpleAtoi(val, &v)) {
+      config->typo_live_budget_ms = std::clamp<int32_t>(v, 1, 100);
+    }
+    return;
+  }
+  if (key == "typo_max_viterbi_candidates_live") {
+    int32_t v = 6;
+    if (absl::SimpleAtoi(val, &v)) {
+      config->typo_max_viterbi_candidates_live = std::clamp<int32_t>(v, 1, 16);
+    }
+    return;
+  }
+  if (key == "typo_max_viterbi_candidates_conv") {
+    int32_t v = 10;
+    if (absl::SimpleAtoi(val, &v)) {
+      config->typo_max_viterbi_candidates_conv = std::clamp<int32_t>(v, 1, 32);
+    }
+    return;
+  }
 
   double d = 0.0;
   if (absl::SimpleAtod(val, &d)) {
@@ -2748,6 +3037,16 @@ void ApplyConfigKeyValue(GruPenaltyConfig* config,
       config->zenzai_gen_trigger_log_prob_per_char = std::clamp(d, -10.0, 0.0);
     } else if (key == "zenzai_gen_promotion_cost_penalty") {
       config->zenzai_gen_promotion_cost_penalty = std::clamp(d, 0.0, 50000.0);
+    } else if (key == "typo_edit_cost_weight") {
+      config->typo_edit_cost_weight = std::clamp(d, 0.0, 50000.0);
+    } else if (key == "typo_context_trigger_log_prob_per_char") {
+      config->typo_context_trigger_log_prob_per_char = std::clamp(d, -10.0, 0.0);
+    } else if (key == "typo_auto_fix_margin") {
+      config->typo_auto_fix_margin = std::clamp(d, 0.0, 50000.0);
+    } else if (key == "typo_alert_margin") {
+      config->typo_alert_margin = std::clamp(d, 0.0, 50000.0);
+    } else if (key == "typo_suggest_margin") {
+      config->typo_suggest_margin = std::clamp(d, 0.0, 50000.0);
     } else if (key == "zenzai_personalization_scale") {
       config->zenzai_personalization_scale = std::clamp(d, 0.0, 10.0);
     } else if (key == "zenzai_personalization_learning_rate") {
@@ -2805,12 +3104,27 @@ GruPenaltyConfig GruConfigManager::ParseConfigFile(
   std::string active_section = "";
   std::string line;
   while (std::getline(ifs, line)) {
-    absl::string_view sv = line;
-    const size_t comment_pos = sv.find_first_of("#;");
-    if (comment_pos != absl::string_view::npos) {
-      sv = sv.substr(0, comment_pos);
+    absl::string_view raw_sv = absl::StripAsciiWhitespace(line);
+    if (raw_sv.empty() || raw_sv.front() == '#' || raw_sv.front() == ';') {
+      continue;
     }
-    sv = absl::StripAsciiWhitespace(sv);
+    // Raw-character typo layout/key fields may legitimately contain ';' or '#'.
+    bool preserve_raw_val = false;
+    if (const size_t raw_eq = raw_sv.find('=');
+        raw_eq != absl::string_view::npos) {
+      const absl::string_view raw_key =
+          absl::StripAsciiWhitespace(raw_sv.substr(0, raw_eq));
+      preserve_raw_val = (raw_key == "typo_custom_keyboard_rows" ||
+                          raw_key == "typo_custom_vowel_keys" ||
+                          raw_key == "typo_custom_yoon_keys");
+    }
+    absl::string_view sv = raw_sv;
+    if (!preserve_raw_val) {
+      const size_t comment_pos = sv.find_first_of("#;");
+      if (comment_pos != absl::string_view::npos) {
+        sv = absl::StripAsciiWhitespace(sv.substr(0, comment_pos));
+      }
+    }
     if (sv.empty()) continue;
 
     if (sv.front() == '[' && sv.back() == ']') {
@@ -3060,6 +3374,22 @@ void GruConfigManager::ApplyEnvOverrides(GruPenaltyConfig* config) {
   }
   if (const char* e = std::getenv("MOZC_ZENZAI_USER_NGRAM_PATH")) {
     if (e[0] != '\0') config->zenzai_user_ngram_path = e;
+  }
+  if (const char* e = std::getenv("MOZC_TYPO_ENABLE")) {
+    bool b = true;
+    if (absl::SimpleAtob(e, &b)) config->enable_typo_correction = b;
+  }
+  if (const char* e = std::getenv("MOZC_TYPO_LIVE_ENABLE")) {
+    bool b = true;
+    if (absl::SimpleAtob(e, &b)) config->enable_live_typo_correction = b;
+  }
+  if (const char* e = std::getenv("MOZC_TYPO_CONTEXT_ENABLE")) {
+    bool b = true;
+    if (absl::SimpleAtob(e, &b)) config->enable_typo_context_detection = b;
+  }
+  if (const char* e = std::getenv("MOZC_TYPO_LIVE_ALERT")) {
+    bool b = true;
+    if (absl::SimpleAtob(e, &b)) config->enable_typo_live_alert = b;
   }
 }
 
@@ -3501,6 +3831,51 @@ bool GruConfigManager::IsConversionStatsEnabled(
     GruPenaltyConfig parsed = ParseConfigFile(path, base);
     ApplyEnvOverrides(&parsed);
     cached_value = parsed.enable_conversion_stats;
+    has_cached = true;
+  }
+  return cached_value;
+}
+
+bool GruConfigManager::IsTypoLiveAlertEnabled(
+    bool flag_default,
+    const std::string& explicit_config_path) {
+  static absl::NoDestructor<absl::Mutex> mutex;
+  static absl::Time last_check_time = absl::InfinitePast();
+  static int64_t last_mtime = -1;
+  static std::string last_path;
+  static bool cached_value = true;
+  static bool has_cached = false;
+
+  absl::MutexLock lock(*mutex);
+  const std::string path =
+      ResolveConfigFilePath(explicit_config_path, /*allow_in_test=*/false);
+  if (path.empty() || IsInTestEnvironment()) {
+    GruPenaltyConfig cfg;
+    cfg.enable_typo_live_alert = flag_default;
+    if (!path.empty()) {
+      cfg = ParseConfigFile(path, cfg);
+    }
+    ApplyEnvOverrides(&cfg);
+    return cfg.enable_typo_live_alert;
+  }
+
+  const absl::Time now = absl::Now();
+  if (has_cached && path == last_path &&
+      (now - last_check_time) < absl::Seconds(1)) {
+    return cached_value;
+  }
+  last_check_time = now;
+
+  EnsureConfigFileExists(path);
+  const int64_t mtime = GetFileMtime(path);
+  if (!has_cached || path != last_path || mtime != last_mtime) {
+    last_path = path;
+    last_mtime = mtime;
+    GruPenaltyConfig base;
+    base.enable_typo_live_alert = flag_default;
+    GruPenaltyConfig parsed = ParseConfigFile(path, base);
+    ApplyEnvOverrides(&parsed);
+    cached_value = parsed.enable_typo_live_alert;
     has_cached = true;
   }
   return cached_value;

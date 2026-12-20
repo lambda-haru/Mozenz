@@ -571,7 +571,9 @@ bool SortSegmentCandidates(Segment* seg,
 }  // namespace
 
 GruRewriter::GruRewriter(const ImmutableConverterInterface* immutable_converter)
-    : immutable_converter_(immutable_converter) {}
+    : immutable_converter_(immutable_converter),
+      typo_corrector_(
+          std::make_unique<TypoCorrector>(nullptr, immutable_converter)) {}
 GruRewriter::~GruRewriter() {
   Sync();
 }
@@ -973,9 +975,15 @@ bool GruRewriter::UpdateAlphaOnFinishLocked(
   double total_delta = 0.0;
   bool any_signal = false;
 
-  for (size_t i = start_seg_idx; i < num_total; ++i) {
+  for (size_t i = start_seg_idx; i < num_total;) {
     const Segment& seg = segments.segment(i);
+    const size_t step =
+        seg.candidates_size() > 0
+            ? std::max<size_t>(
+                  1, seg.candidate(0).effective_converted_segment_count())
+            : 1;
     if (seg.candidates_size() == 0 || seg.segment_type() != Segment::FIXED_VALUE) {
+      i += std::min(step, num_total - i);
       continue;
     }
     const Segment::Candidate& chosen = seg.candidate(0);
@@ -988,6 +996,7 @@ bool GruRewriter::UpdateAlphaOnFinishLocked(
                                converter::Attribute::COMMAND_CANDIDATE)) != 0);
     if (skip_seg) {
       accum_text.append(chosen_val);
+      i += std::min(step, num_total - i);
       continue;
     }
 
@@ -995,6 +1004,7 @@ bool GruRewriter::UpdateAlphaOnFinishLocked(
     const int32_t min_cost = ComputeSegmentMinCost(seg, num_eval);
     if (chosen.cost > min_cost + kMaxCostDiff) {
       accum_text.append(chosen_val);
+      i += std::min(step, num_total - i);
       continue;
     }
 
@@ -1022,6 +1032,7 @@ bool GruRewriter::UpdateAlphaOnFinishLocked(
 
     if (!found_rival) {
       accum_text.append(chosen_val);
+      i += std::min(step, num_total - i);
       continue;
     }
 
@@ -1063,6 +1074,7 @@ bool GruRewriter::UpdateAlphaOnFinishLocked(
     }
 
     accum_text.append(chosen_val);
+    i += std::min(step, num_total - i);
   }
 
   if (!any_signal) {
@@ -1145,6 +1157,11 @@ void GruRewriter::Finish(const ConversionRequest& request,
   if (request.incognito_mode()) {
     return;
   }
+
+  if (typo_corrector_) {
+    typo_corrector_->OnFinish(segments);
+  }
+
   if (request.config().history_learning_level() != config::Config::DEFAULT_HISTORY) {
     return;
   }
@@ -1168,18 +1185,28 @@ void GruRewriter::Finish(const ConversionRequest& request,
 
   std::string committed_text;
   const size_t start_seg_idx = segments.history_segments_size();
-  for (size_t i = start_seg_idx; i < segments.segments_size(); ++i) {
+  for (size_t i = start_seg_idx; i < segments.segments_size();) {
     const Segment& seg = segments.segment(i);
+    const size_t step =
+        seg.candidates_size() > 0
+            ? std::max<size_t>(
+                  1, seg.candidate(0).effective_converted_segment_count())
+            : 1;
     if (seg.candidates_size() <= 0 ||
         seg.segment_type() != Segment::FIXED_VALUE) {
+      i += std::min(step, segments.segments_size() - i);
       continue;
     }
     const Segment::Candidate& cand = seg.candidate(0);
-    if (cand.attributes & (converter::Attribute::NO_HISTORY_LEARNING |
-                           converter::Attribute::COMMAND_CANDIDATE)) {
+    const bool is_typo_corr =
+        (cand.attributes & converter::Attribute::TYPING_CORRECTION) != 0;
+    if ((cand.attributes & converter::Attribute::COMMAND_CANDIDATE) != 0 ||
+        (!is_typo_corr &&
+         (cand.attributes & converter::Attribute::NO_HISTORY_LEARNING) != 0)) {
       return;
     }
     committed_text.append(cand.value);
+    i += std::min(step, segments.segments_size() - i);
   }
 
   if (committed_text.empty()) {
@@ -1263,10 +1290,17 @@ void GruRewriter::Finish(const ConversionRequest& request,
 
   if (alpha_updated || eff_run_weight_learning) {
     last_revert_id_ = segments.revert_id();
+    if (typo_corrector_) {
+      typo_corrector_->InvalidateCache();
+    }
   }
 }
 
 void GruRewriter::Revert(const Segments& segments) {
+  if (typo_corrector_) {
+    typo_corrector_->OnRevert(segments);
+    typo_corrector_->InvalidateCache();
+  }
   absl::MutexLock l(mutex_);
   if (segments.revert_id() != 0 && segments.revert_id() != last_revert_id_) {
     return;
@@ -1331,6 +1365,9 @@ bool GruRewriter::Sync() {
 }
 
 void GruRewriter::Clear() {
+  if (typo_corrector_) {
+    typo_corrector_->ClearSessionState();
+  }
   absl::MutexLock l(mutex_);
   if (model_ && model_->is_loaded()) {
     model_->ResetToBaseWeights();
@@ -1375,29 +1412,66 @@ bool GruRewriter::Rewrite(const ConversionRequest& request,
     return false;
   }
 
+  const bool is_live_conversion =
+      (request.options().composer_key_selection ==
+       ConversionRequest::PREDICTION_KEY);
+
   GruPenaltyConfig penalty_config;
   double alpha_base = 800.0;
   bool enable_auto_alpha = true;
-  if (!PrepareRuntimeTuning(&request.context(), &penalty_config, &alpha_base,
-                            &enable_auto_alpha)) {
-    return false;
+  bool modified = false;
+  if (PrepareRuntimeTuning(&request.context(), &penalty_config, &alpha_base,
+                           &enable_auto_alpha)) {
+    const std::string hist_prefix = GetHistoryPrefix(&request, *segments);
+    const bool show_score = penalty_config.show_gru_score;
+
+    const size_t start_seg_idx = segments->history_segments_size();
+    modified = RerankSegmentsWithBeamSearch(
+        segments, start_seg_idx, hist_prefix, penalty_config, alpha_base,
+        enable_auto_alpha, show_score);
+
+    const bool is_live_typo_mode =
+        is_live_conversion || request.options().force_live_typo_mode;
+    if (request.request_type() == ConversionRequest::CONVERSION &&
+        typo_corrector_) {
+      if (!is_live_typo_mode) {
+        modified |= typo_corrector_->ApplyNormalConversionCorrections(
+            request, penalty_config, alpha_base, active_profile(), model_.get(),
+            indexer_.get(), segments);
+      } else if (penalty_config.enable_live_typo_correction) {
+        modified |= typo_corrector_->ApplyLiveConversionCorrections(
+            request, penalty_config, alpha_base, active_profile(), model_.get(),
+            indexer_.get(), segments);
+      }
+    }
+  } else {
+    penalty_config = GetPenaltyConfig();
+    if (!penalty_config.enable_gru_rewriter) {
+      return false;
+    }
+    const bool is_live_typo_mode =
+        is_live_conversion || request.options().force_live_typo_mode;
+    if (request.request_type() == ConversionRequest::CONVERSION &&
+        penalty_config.enable_typo_correction && typo_corrector_) {
+      const std::string prof =
+          config::GruConfigManager::ResolveActiveProfileForContext(
+              penalty_config, &request.context());
+      if (!is_live_typo_mode) {
+        modified |= typo_corrector_->ApplyNormalConversionCorrections(
+            request, penalty_config, penalty_config.gru_score_weight, prof,
+            nullptr, nullptr, segments);
+      } else if (penalty_config.enable_live_typo_correction) {
+        modified |= typo_corrector_->ApplyLiveConversionCorrections(
+            request, penalty_config, penalty_config.gru_score_weight, prof,
+            nullptr, nullptr, segments);
+      }
+    }
   }
-
-  const std::string hist_prefix = GetHistoryPrefix(&request, *segments);
-  const bool show_score = penalty_config.show_gru_score;
-
-  const size_t start_seg_idx = segments->history_segments_size();
-  const bool modified = RerankSegmentsWithBeamSearch(
-      segments, start_seg_idx, hist_prefix, penalty_config, alpha_base,
-      enable_auto_alpha, show_score);
 
   // Inline MoGRU command candidate suggestion:
   // Must NEVER be suggested during Live Conversion (to prevent auto-commit/conversion),
   // and must be added AFTER RerankSegmentsWithBeamSearch so that GRU does not score
   // or sort them to Top-1.
-  const bool is_live_conversion =
-      (request.options().composer_key_selection ==
-       ConversionRequest::PREDICTION_KEY);
   if (!is_live_conversion && segments->conversion_segments_size() == 1) {
     Segment* seg = segments->mutable_conversion_segment(0);
     const absl::string_view key = seg->key();
@@ -1505,6 +1579,32 @@ bool GruRewriter::Rewrite(const ConversionRequest& request,
   }
 
   return modified;
+}
+
+TypoCorrectSpanResult GruRewriter::EvaluateTypoCorrectionForSpan(
+    const ConversionRequest& request, const Segments& segments,
+    size_t seg_start, size_t seg_end, bool force_stage2_trigger) const {
+  if (!typo_corrector_) {
+    return {};
+  }
+  GruPenaltyConfig cfg;
+  double alpha = 800.0;
+  bool enable_auto_alpha = true;
+  const gruscorer::GruModel* model_ptr = nullptr;
+  const charindex::CharIndex* indexer_ptr = nullptr;
+  if (PrepareRuntimeTuning(&request.context(), &cfg, &alpha,
+                           &enable_auto_alpha)) {
+    model_ptr = model_.get();
+    indexer_ptr = indexer_.get();
+  } else {
+    cfg = GetPenaltyConfig();
+    alpha = cfg.gru_score_weight;
+  }
+  const TypoCorrectionOptions opts = TypoCorrectionOptions::FromGruConfig(
+      cfg, /*is_live_conversion=*/false, alpha);
+  return typo_corrector_->CorrectSegmentSpan(
+      request, segments, seg_start, seg_end, opts, active_profile(),
+      model_ptr, indexer_ptr, force_stage2_trigger);
 }
 
 bool GruRewriter::RerankSegmentsWithBeamSearch(

@@ -10,11 +10,25 @@ public final class MoGRULiveAlertDiffItem: NSObject {
   @objc public let reading: String
   @objc public let zenzaiValue: String
   @objc public let gruValue: String
+  @objc public let leftLabel: String
+  @objc public let rightLabel: String
 
-  @objc public init(reading: String, zenzaiValue: String, gruValue: String) {
+  @objc public convenience init(reading: String, zenzaiValue: String, gruValue: String) {
+    self.init(
+      reading: reading, zenzaiValue: zenzaiValue, gruValue: gruValue,
+      leftLabel: "Zenz", rightLabel: "GRU"
+    )
+  }
+
+  @objc public init(
+    reading: String, zenzaiValue: String, gruValue: String,
+    leftLabel: String, rightLabel: String
+  ) {
     self.reading = reading
     self.zenzaiValue = zenzaiValue
     self.gruValue = gruValue
+    self.leftLabel = leftLabel.isEmpty ? "Zenz" : leftLabel
+    self.rightLabel = rightLabel.isEmpty ? "GRU" : rightLabel
     super.init()
   }
 }
@@ -91,49 +105,83 @@ private struct FlowRowLayout: Layout {
 }
 
 private struct DiffBlockView: View {
+  @Environment(\.colorScheme) private var colorScheme
   let diff: MoGRULiveAlertDiffItem
+
+  private var isDark: Bool { colorScheme == .dark }
 
   var body: some View {
     HStack(spacing: 5) {
-      Text("Zenz")
+      Text(diff.leftLabel)
         .font(.system(size: 10.5, weight: .bold))
-        .foregroundStyle(Color(red: 125 / 255, green: 211 / 255, blue: 252 / 255))
+        .foregroundStyle(
+          isDark
+            ? Color(red: 125 / 255, green: 211 / 255, blue: 252 / 255)
+            : Color(red: 29 / 255, green: 78 / 255, blue: 216 / 255)
+        )
         .padding(.horizontal, 5)
         .padding(.vertical, 1.5)
         .background(
-          Color(red: 30 / 255, green: 58 / 255, blue: 95 / 255),
+          isDark
+            ? Color(red: 30 / 255, green: 58 / 255, blue: 95 / 255)
+            : Color(red: 219 / 255, green: 234 / 255, blue: 254 / 255),
           in: RoundedRectangle(cornerRadius: 4)
         )
       Text(diff.zenzaiValue)
         .font(.system(size: 12.5, weight: .semibold))
-        .foregroundStyle(Color(red: 224 / 255, green: 242 / 255, blue: 254 / 255))
+        .foregroundStyle(
+          isDark
+            ? Color(red: 224 / 255, green: 242 / 255, blue: 254 / 255)
+            : Color(red: 17 / 255, green: 24 / 255, blue: 39 / 255)
+        )
       Text("|")
         .font(.system(size: 12))
-        .foregroundStyle(Color(red: 107 / 255, green: 114 / 255, blue: 128 / 255))
-      Text("GRU")
+        .foregroundStyle(
+          isDark
+            ? Color(red: 107 / 255, green: 114 / 255, blue: 128 / 255)
+            : Color(red: 156 / 255, green: 163 / 255, blue: 175 / 255)
+        )
+      Text(diff.rightLabel)
         .font(.system(size: 10.5, weight: .bold))
-        .foregroundStyle(Color(red: 252 / 255, green: 211 / 255, blue: 77 / 255))
+        .foregroundStyle(
+          isDark
+            ? Color(red: 252 / 255, green: 211 / 255, blue: 77 / 255)
+            : Color(red: 146 / 255, green: 64 / 255, blue: 14 / 255)
+        )
         .padding(.horizontal, 5)
         .padding(.vertical, 1.5)
         .background(
-          Color(red: 69 / 255, green: 26 / 255, blue: 3 / 255),
+          isDark
+            ? Color(red: 69 / 255, green: 26 / 255, blue: 3 / 255)
+            : Color(red: 254 / 255, green: 243 / 255, blue: 199 / 255),
           in: RoundedRectangle(cornerRadius: 4)
         )
       Text(diff.gruValue)
         .font(.system(size: 12.5, weight: .semibold))
-        .foregroundStyle(Color(red: 253 / 255, green: 230 / 255, blue: 138 / 255))
+        .foregroundStyle(
+          isDark
+            ? Color(red: 253 / 255, green: 230 / 255, blue: 138 / 255)
+            : Color(red: 17 / 255, green: 24 / 255, blue: 39 / 255)
+        )
     }
   }
 }
 
 private struct LiveAlertSwiftUIView: View {
+  @Environment(\.colorScheme) private var colorScheme
   var model: LiveAlertModel
+
+  private var isDark: Bool { colorScheme == .dark }
 
   private var preeditAttributedString: AttributedString {
     var result = AttributedString()
-    let highlightBg = NSColor(srgbRed: 245 / 255, green: 158 / 255, blue: 11 / 255, alpha: 1)
+    let highlightBg = isDark
+      ? NSColor(srgbRed: 245 / 255, green: 158 / 255, blue: 11 / 255, alpha: 1)
+      : NSColor(srgbRed: 252 / 255, green: 211 / 255, blue: 77 / 255, alpha: 1)
     let highlightFg = NSColor(srgbRed: 17 / 255, green: 24 / 255, blue: 39 / 255, alpha: 1)
-    let normalFg = NSColor(srgbRed: 244 / 255, green: 244 / 255, blue: 245 / 255, alpha: 1)
+    let normalFg = isDark
+      ? NSColor(srgbRed: 244 / 255, green: 244 / 255, blue: 245 / 255, alpha: 1)
+      : NSColor(srgbRed: 17 / 255, green: 24 / 255, blue: 39 / 255, alpha: 1)
 
     for seg in model.segments {
       var part = AttributedString(seg.text)
@@ -154,7 +202,11 @@ private struct LiveAlertSwiftUIView: View {
     VStack(alignment: .leading, spacing: 5) {
       Text("⚠ 確認 (Spaceで候補選択)")
         .font(.system(size: 11.5, weight: .bold))
-        .foregroundStyle(Color(red: 252 / 255, green: 211 / 255, blue: 77 / 255))
+        .foregroundStyle(
+          isDark
+            ? Color(red: 252 / 255, green: 211 / 255, blue: 77 / 255)
+            : Color(red: 180 / 255, green: 83 / 255, blue: 9 / 255)
+        )
 
       if !model.diffs.isEmpty {
         FlowRowLayout(horizontalSpacing: 10, verticalSpacing: 4) {
@@ -173,12 +225,18 @@ private struct LiveAlertSwiftUIView: View {
     .padding(.vertical, 8)
     .background(
       RoundedRectangle(cornerRadius: 10)
-        .fill(Color(red: 24 / 255, green: 24 / 255, blue: 27 / 255, opacity: 0.95))
+        .fill(
+          isDark
+            ? Color(red: 24 / 255, green: 24 / 255, blue: 27 / 255, opacity: 0.95)
+            : Color(red: 255 / 255, green: 255 / 255, blue: 255 / 255, opacity: 0.97)
+        )
     )
     .overlay(
       RoundedRectangle(cornerRadius: 10)
         .strokeBorder(
-          Color(red: 245 / 255, green: 158 / 255, blue: 11 / 255, opacity: 0.95),
+          isDark
+            ? Color(red: 245 / 255, green: 158 / 255, blue: 11 / 255, opacity: 0.95)
+            : Color(red: 217 / 255, green: 119 / 255, blue: 6 / 255, opacity: 0.92),
           lineWidth: 2
         )
     )

@@ -461,8 +461,13 @@ void FillPreedit(const composer::Composer& composer,
 
 namespace {
 size_t GetSegmentSpan(size_t current_index, size_t focused_index,
+                      size_t total_segments,
                       const converter::Candidate& candidate) {
-  const size_t count = candidate.effective_converted_segment_count();
+  const size_t max_remaining =
+      current_index < total_segments ? (total_segments - current_index) : 1;
+  const size_t count =
+      std::min<size_t>(std::max<size_t>(1, candidate.effective_converted_segment_count()),
+                       max_remaining);
   if (current_index < focused_index && current_index + count > focused_index) {
     return focused_index - current_index;
   }
@@ -513,13 +518,15 @@ void FillConversion(const Segments& segments, const size_t segment_index,
         preedit->set_highlighted_position(cursor);
       }
       cursor += Util::CharsLen(candidate.value);
-      i += GetSegmentSpan(i, focused_segment_index, candidate);
+      i += GetSegmentSpan(i, focused_segment_index, conversion_segments.size(),
+                          candidate);
     } else {
       const converter::Candidate& candidate = segment.candidate(0);
       AddSegment(GetKey(segment, candidate), candidate.value, kBaseType,
                  preedit);
       cursor += Util::CharsLen(candidate.value);
-      i += GetSegmentSpan(i, focused_segment_index, candidate);
+      i += GetSegmentSpan(i, focused_segment_index, conversion_segments.size(),
+                          candidate);
     }
   }
   preedit->set_cursor(cursor);

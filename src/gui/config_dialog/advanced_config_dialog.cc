@@ -790,8 +790,21 @@ void AdvancedConfigDialog::SetupMogruUi() {
   neuralEngineModeComboBox->clear();
   zenzaiPromptVersionComboBox->clear();
   liveConversionAutoCommitPriorityComboBox->clear();
+  typoKeyboardLayoutComboBox->clear();
   const bool is_ja = IsJaUi();
   if (is_ja) {
+    typoKeyboardLayoutComboBox->addItem(
+        QString::fromUtf8("QWERTY (標準)"), QString::fromUtf8("qwerty"));
+    typoKeyboardLayoutComboBox->addItem(
+        QString::fromUtf8("Dvorak"), QString::fromUtf8("dvorak"));
+    typoKeyboardLayoutComboBox->addItem(
+        QString::fromUtf8("Colemak"), QString::fromUtf8("colemak"));
+    typoKeyboardLayoutComboBox->addItem(
+        QString::fromUtf8("大西配列 (OS・ハード側を大西配列にしている場合)"),
+        QString::fromUtf8("onishi"));
+    typoKeyboardLayoutComboBox->addItem(
+        QString::fromUtf8("カスタム (下の3段配列を手動指定)"),
+        QString::fromUtf8("custom"));
     neuralEngineModeComboBox->addItem(
         QString::fromUtf8("自動適応 (auto : LiveはGRU＋文節固定時Zenzai検証 / 通常変換はZenzai)"),
         QString::fromUtf8("auto"));
@@ -963,6 +976,45 @@ void AdvancedConfigDialog::SetupMogruUi() {
     userEnglishWordsLabel->setText(QString::fromUtf8(
         "ユーザー追加英単語リスト (1行に1単語、またはカンマ区切り):"));
 
+    gruTypoCorrectionGroupBox->setTitle(QString::fromUtf8(
+        "ローマ字タイプミス自動検知・修正 (mozenz_config.ini)"));
+    enableTypoCorrectionCheckBox->setText(QString::fromUtf8(
+        "打鍵ミス（未変換文字残り・隣接キー誤打鍵等）の自動検知・修正を有効にする"));
+    enableLiveTypoCorrectionCheckBox->setText(QString::fromUtf8(
+        "ライブ変換中も明確な打鍵ミス（tん・っっ等）を入力中に自動修正する"));
+    enableTypoContextDetectionCheckBox->setText(QString::fromUtf8(
+        "文脈からひらがな誤打鍵（例: へんきん→変換）も Space 変換時に提案する"));
+    typoEnableZenzaiRefinementCheckBox->setText(QString::fromUtf8(
+        "修正候補の表記選択に Zenzai 再ランキングを使用する"));
+    typoMaxEditDistanceLabel->setText(QString::fromUtf8(
+        "許容編集距離上限 (typo_max_edit_distance : Space変換時):"));
+    typoEditCostWeightLabel->setText(QString::fromUtf8(
+        "打鍵編集ペナルティ重み (typo_edit_cost_weight):"));
+    typoTriggerViterbiCostLabel->setText(QString::fromUtf8(
+        "発動単語コスト閾値 (typo_trigger_viterbi_cost):"));
+    typoContextTriggerLogProbLabel->setText(QString::fromUtf8(
+        "文脈異常トリガー 対数尤度/文字 (typo_context_trigger_log_prob_per_char):"));
+    typoSuggestMarginLabel->setText(QString::fromUtf8(
+        "Space変換 採用必要スコア改善量 (typo_suggest_margin):"));
+    typoAutoFixMarginLabel->setText(QString::fromUtf8(
+        "ライブ自動修正 必要スコア改善量 (typo_auto_fix_margin):"));
+    typoLiveBudgetMsLabel->setText(QString::fromUtf8(
+        "ライブ変換時の探索時間上限 ms (typo_live_budget_ms):"));
+    typoKeyboardLayoutLabel->setText(QString::fromUtf8(
+        "物理キーボード配列 (typo_keyboard_layout):"));
+    typoCustomKeyboardRowsLabel->setText(QString::fromUtf8(
+        "カスタム物理キー配列 (3段を「|」区切り / typo_custom_keyboard_rows):"));
+    typoCustomVowelKeysLabel->setText(QString::fromUtf8(
+        "母音キー手動指定 (空欄=ローマ字テーブルから自動検出 / typo_custom_vowel_keys):"));
+    typoCustomYoonKeysLabel->setText(QString::fromUtf8(
+        "拗音・修飾キー手動指定 (空欄=ローマ字テーブルから自動検出 / typo_custom_yoon_keys):"));
+    typoCustomKeyboardRowsLineEdit->setPlaceholderText(
+        QString::fromUtf8("qwertyuiop[]|asdfghjkl;'|zxcvbnm,./"));
+    typoCustomVowelKeysLineEdit->setPlaceholderText(
+        QString::fromUtf8("空欄=自動検出 (例: aiueo / eiaou)"));
+    typoCustomYoonKeysLineEdit->setPlaceholderText(
+        QString::fromUtf8("空欄=自動検出 (例: y / yh)"));
+
     gruPenaltyGroupBox->setTitle(
         QString::fromUtf8("文字種ペナルティ設定 (mozenz_config.ini)"));
     gruKatakanaMultiplierLabel->setText(QString::fromUtf8(
@@ -1073,6 +1125,24 @@ void AdvancedConfigDialog::SetupMogruUi() {
     gruOnlineLearningModeComboBox->addItem(
         QString::fromUtf8("Full BPTT (full - higher expressiveness)"),
         QString::fromUtf8("full"));
+    typoKeyboardLayoutComboBox->addItem(
+        QString::fromUtf8("QWERTY (Standard)"), QString::fromUtf8("qwerty"));
+    typoKeyboardLayoutComboBox->addItem(
+        QString::fromUtf8("Dvorak"), QString::fromUtf8("dvorak"));
+    typoKeyboardLayoutComboBox->addItem(
+        QString::fromUtf8("Colemak"), QString::fromUtf8("colemak"));
+    typoKeyboardLayoutComboBox->addItem(
+        QString::fromUtf8("Onishi (OS/Hardware Layout)"),
+        QString::fromUtf8("onishi"));
+    typoKeyboardLayoutComboBox->addItem(
+        QString::fromUtf8("Custom (3-row manual layout below)"),
+        QString::fromUtf8("custom"));
+    typoCustomKeyboardRowsLineEdit->setPlaceholderText(
+        QString::fromUtf8("qwertyuiop[]|asdfghjkl;'|zxcvbnm,./"));
+    typoCustomVowelKeysLineEdit->setPlaceholderText(
+        QString::fromUtf8("Empty = auto-detect (e.g. aiueo / eiaou)"));
+    typoCustomYoonKeysLineEdit->setPlaceholderText(
+        QString::fromUtf8("Empty = auto-detect (e.g. y / yh)"));
   }
 
   gruModelPathLineEdit->setPlaceholderText(QString::fromUtf8(
@@ -1135,6 +1205,16 @@ void AdvancedConfigDialog::SetupMogruUi() {
                    });
   QObject::connect(enableEnglishFallbackCheckBox, &QCheckBox::toggled, this,
                    [this](bool) { UpdateZenzaiAndLiveUiStates(); });
+  QObject::connect(enableTypoCorrectionCheckBox, &QCheckBox::toggled, this,
+                   [this](bool) { UpdateZenzaiAndLiveUiStates(); });
+  QObject::connect(enableLiveTypoCorrectionCheckBox, &QCheckBox::toggled, this,
+                   [this](bool) { UpdateZenzaiAndLiveUiStates(); });
+  QObject::connect(enableTypoContextDetectionCheckBox, &QCheckBox::toggled,
+                   this, [this](bool) { UpdateZenzaiAndLiveUiStates(); });
+  QObject::connect(
+      typoKeyboardLayoutComboBox,
+      QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+      [this](int) { UpdateZenzaiAndLiveUiStates(); });
   QObject::connect(refreshConversionStatsButton, &QPushButton::clicked, this,
                    &AdvancedConfigDialog::RefreshConversionStatsUi);
   QObject::connect(resetConversionStatsButton, &QPushButton::clicked, this,
@@ -1203,6 +1283,29 @@ void AdvancedConfigDialog::UpdateZenzaiAndLiveUiStates() {
   englishFallbackCostThresholdSpinBox->setEnabled(en_fallback);
   englishFallbackMinWordLengthSpinBox->setEnabled(en_fallback);
   userEnglishWordsPlainTextEdit->setEnabled(en_fallback);
+
+  const bool typo_on = enableTypoCorrectionCheckBox->isChecked();
+  const bool typo_live_on =
+      typo_on && live_enabled && enableLiveTypoCorrectionCheckBox->isChecked();
+  const bool typo_ctx_on =
+      typo_on && enableTypoContextDetectionCheckBox->isChecked();
+  enableLiveTypoCorrectionCheckBox->setEnabled(typo_on && live_enabled);
+  enableTypoContextDetectionCheckBox->setEnabled(typo_on);
+  typoEnableZenzaiRefinementCheckBox->setEnabled(typo_on && zenz_enabled);
+  typoMaxEditDistanceSpinBox->setEnabled(typo_on);
+  typoEditCostWeightSpinBox->setEnabled(typo_on);
+  typoTriggerViterbiCostSpinBox->setEnabled(typo_on);
+  typoSuggestMarginSpinBox->setEnabled(typo_on);
+  typoContextTriggerLogProbSpinBox->setEnabled(typo_ctx_on);
+  typoAutoFixMarginSpinBox->setEnabled(typo_live_on);
+  typoLiveBudgetMsSpinBox->setEnabled(typo_live_on);
+  const QString typo_layout =
+      typoKeyboardLayoutComboBox->currentData().toString();
+  typoKeyboardLayoutComboBox->setEnabled(typo_on);
+  typoCustomKeyboardRowsLineEdit->setEnabled(
+      typo_on && typo_layout == QLatin1String("custom"));
+  typoCustomVowelKeysLineEdit->setEnabled(typo_on);
+  typoCustomYoonKeysLineEdit->setEnabled(typo_on);
 }
 
 void AdvancedConfigDialog::PopulateProfileComboBox(
@@ -1341,6 +1444,33 @@ void AdvancedConfigDialog::SaveWidgetsToProfile(GruPenaltyConfig* p) const {
 
   p->user_english_words = ParseUserEnglishWords(
       userEnglishWordsPlainTextEdit->toPlainText().toStdString());
+
+  p->enable_typo_correction = enableTypoCorrectionCheckBox->isChecked();
+  p->enable_live_typo_correction =
+      enableLiveTypoCorrectionCheckBox->isChecked();
+  p->enable_typo_context_detection =
+      enableTypoContextDetectionCheckBox->isChecked();
+  p->typo_enable_zenzai_refinement =
+      typoEnableZenzaiRefinementCheckBox->isChecked();
+  p->typo_max_edit_distance = typoMaxEditDistanceSpinBox->value();
+  p->typo_edit_cost_weight = typoEditCostWeightSpinBox->value();
+  p->typo_trigger_viterbi_cost = typoTriggerViterbiCostSpinBox->value();
+  p->typo_context_trigger_log_prob_per_char =
+      typoContextTriggerLogProbSpinBox->value();
+  p->typo_suggest_margin = typoSuggestMarginSpinBox->value();
+  p->typo_auto_fix_margin = typoAutoFixMarginSpinBox->value();
+  p->typo_live_budget_ms = typoLiveBudgetMsSpinBox->value();
+  p->typo_keyboard_layout =
+      typoKeyboardLayoutComboBox->currentData().toString().toStdString();
+  if (p->typo_keyboard_layout.empty()) {
+    p->typo_keyboard_layout = "qwerty";
+  }
+  p->typo_custom_keyboard_rows =
+      typoCustomKeyboardRowsLineEdit->text().trimmed().toStdString();
+  p->typo_custom_vowel_keys =
+      typoCustomVowelKeysLineEdit->text().trimmed().toStdString();
+  p->typo_custom_yoon_keys =
+      typoCustomYoonKeysLineEdit->text().trimmed().toStdString();
 }
 
 void AdvancedConfigDialog::PopulateWidgetsFromProfile(
@@ -1357,6 +1487,21 @@ void AdvancedConfigDialog::PopulateWidgetsFromProfile(
   enableEnglishFallbackCheckBox->blockSignals(true);
   englishFallbackCostThresholdSpinBox->blockSignals(true);
   userEnglishWordsPlainTextEdit->blockSignals(true);
+  enableTypoCorrectionCheckBox->blockSignals(true);
+  enableLiveTypoCorrectionCheckBox->blockSignals(true);
+  enableTypoContextDetectionCheckBox->blockSignals(true);
+  typoEnableZenzaiRefinementCheckBox->blockSignals(true);
+  typoMaxEditDistanceSpinBox->blockSignals(true);
+  typoEditCostWeightSpinBox->blockSignals(true);
+  typoTriggerViterbiCostSpinBox->blockSignals(true);
+  typoContextTriggerLogProbSpinBox->blockSignals(true);
+  typoSuggestMarginSpinBox->blockSignals(true);
+  typoAutoFixMarginSpinBox->blockSignals(true);
+  typoLiveBudgetMsSpinBox->blockSignals(true);
+  typoKeyboardLayoutComboBox->blockSignals(true);
+  typoCustomKeyboardRowsLineEdit->blockSignals(true);
+  typoCustomVowelKeysLineEdit->blockSignals(true);
+  typoCustomYoonKeysLineEdit->blockSignals(true);
   enableGruOnlineLearningCheckBox->blockSignals(true);
   gruOnlineLearningModeComboBox->blockSignals(true);
   gruOnlineLearningRateSpinBox->blockSignals(true);
@@ -1399,6 +1544,38 @@ void AdvancedConfigDialog::PopulateWidgetsFromProfile(
       p.english_fallback_cost_threshold);
   userEnglishWordsPlainTextEdit->setPlainText(
       QString::fromUtf8(FormatUserEnglishWords(p.user_english_words).c_str()));
+
+  enableTypoCorrectionCheckBox->setChecked(p.enable_typo_correction);
+  enableLiveTypoCorrectionCheckBox->setChecked(p.enable_live_typo_correction);
+  enableTypoContextDetectionCheckBox->setChecked(
+      p.enable_typo_context_detection);
+  typoEnableZenzaiRefinementCheckBox->setChecked(
+      p.typo_enable_zenzai_refinement);
+  typoMaxEditDistanceSpinBox->setValue(
+      std::clamp<int>(p.typo_max_edit_distance, 1, 2));
+  typoEditCostWeightSpinBox->setValue(p.typo_edit_cost_weight);
+  typoTriggerViterbiCostSpinBox->setValue(p.typo_trigger_viterbi_cost);
+  typoContextTriggerLogProbSpinBox->setValue(
+      p.typo_context_trigger_log_prob_per_char);
+  typoSuggestMarginSpinBox->setValue(p.typo_suggest_margin);
+  typoAutoFixMarginSpinBox->setValue(p.typo_auto_fix_margin);
+  typoLiveBudgetMsSpinBox->setValue(std::clamp<int>(p.typo_live_budget_ms, 1, 100));
+  {
+    const QString layout_key =
+        QString::fromUtf8(p.typo_keyboard_layout.empty()
+                              ? "qwerty"
+                              : p.typo_keyboard_layout.c_str())
+            .trimmed()
+            .toLower();
+    const int layout_idx = typoKeyboardLayoutComboBox->findData(layout_key);
+    typoKeyboardLayoutComboBox->setCurrentIndex(layout_idx >= 0 ? layout_idx : 0);
+  }
+  typoCustomKeyboardRowsLineEdit->setText(
+      QString::fromUtf8(p.typo_custom_keyboard_rows.c_str()));
+  typoCustomVowelKeysLineEdit->setText(
+      QString::fromUtf8(p.typo_custom_vowel_keys.c_str()));
+  typoCustomYoonKeysLineEdit->setText(
+      QString::fromUtf8(p.typo_custom_yoon_keys.c_str()));
 
   enableGruOnlineLearningCheckBox->setChecked(p.enable_online_learning);
   const int mode_index =
@@ -1483,6 +1660,21 @@ void AdvancedConfigDialog::PopulateWidgetsFromProfile(
   enableEnglishFallbackCheckBox->blockSignals(false);
   englishFallbackCostThresholdSpinBox->blockSignals(false);
   userEnglishWordsPlainTextEdit->blockSignals(false);
+  enableTypoCorrectionCheckBox->blockSignals(false);
+  enableLiveTypoCorrectionCheckBox->blockSignals(false);
+  enableTypoContextDetectionCheckBox->blockSignals(false);
+  typoEnableZenzaiRefinementCheckBox->blockSignals(false);
+  typoMaxEditDistanceSpinBox->blockSignals(false);
+  typoEditCostWeightSpinBox->blockSignals(false);
+  typoTriggerViterbiCostSpinBox->blockSignals(false);
+  typoContextTriggerLogProbSpinBox->blockSignals(false);
+  typoSuggestMarginSpinBox->blockSignals(false);
+  typoAutoFixMarginSpinBox->blockSignals(false);
+  typoLiveBudgetMsSpinBox->blockSignals(false);
+  typoKeyboardLayoutComboBox->blockSignals(false);
+  typoCustomKeyboardRowsLineEdit->blockSignals(false);
+  typoCustomVowelKeysLineEdit->blockSignals(false);
+  typoCustomYoonKeysLineEdit->blockSignals(false);
   enableGruOnlineLearningCheckBox->blockSignals(false);
   gruOnlineLearningModeComboBox->blockSignals(false);
   gruOnlineLearningRateSpinBox->blockSignals(false);

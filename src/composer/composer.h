@@ -131,6 +131,8 @@ class ComposerData {
 
   const Composition& composition() const { return composition_; }
 
+  std::shared_ptr<const Table> table() const { return composition_.table(); }
+
   std::vector<ChunkSpan> GetChunkSpans() const;
 
  private:
@@ -371,6 +373,8 @@ class Composer final {
   bool SeparateChunksAtRawBoundaries(absl::Span<const size_t> raw_boundaries);
 
   const Composition& composition() const { return composition_; }
+
+  std::shared_ptr<const Table> table() const { return composition_.table(); }
 
   std::vector<ChunkSpan> GetChunkSpans() const;
 

@@ -48,6 +48,19 @@ constexpr int kBaseAnchorGap = 6;
 constexpr std::wstring_view kAlertHeaderText =
     L"\u26A0 \u78BA\u8A8D (Space\u3067\u5019\u88DC\u9078\u629E)";
 
+bool IsWindowsDarkTheme() {
+  DWORD apps_use_light = 1;
+  DWORD size = sizeof(apps_use_light);
+  if (::RegGetValueW(
+          HKEY_CURRENT_USER,
+          L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+          L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &apps_use_light,
+          &size) == ERROR_SUCCESS) {
+    return apps_use_light == 0;
+  }
+  return false;
+}
+
 struct ScopedScreenDC {
   HDC dc = ::GetDC(nullptr);
   ~ScopedScreenDC() {
@@ -290,9 +303,18 @@ void LiveAlertWindow::UpdateLayout(const commands::Preedit& preedit,
     if (zenz_text.empty() || gru_text.empty()) {
       continue;
     }
+    const std::wstring left_badge =
+        diff.has_left_label() && !diff.left_label().empty()
+            ? ::mozc::win32::Utf8ToWide(diff.left_label())
+            : L"Zenz";
+    const std::wstring right_badge =
+        diff.has_right_label() && !diff.right_label().empty()
+            ? ::mozc::win32::Utf8ToWide(diff.right_label())
+            : L"GRU";
     DiffBlockLayout block;
     if (FAILED(render_state_->dwrite_factory->CreateTextLayout(
-            L"Zenz", 4, badge_fmt.get(), max_content_w, 1000.0f * scale,
+            left_badge.c_str(), static_cast<UINT32>(left_badge.size()),
+            badge_fmt.get(), max_content_w, 1000.0f * scale,
             block.zenz_badge.put())) ||
         FAILED(render_state_->dwrite_factory->CreateTextLayout(
             zenz_text.c_str(), static_cast<UINT32>(zenz_text.size()),
@@ -302,7 +324,8 @@ void LiveAlertWindow::UpdateLayout(const commands::Preedit& preedit,
             L"|", 1, diff_val_fmt.get(), max_content_w, 1000.0f * scale,
             block.sep.put())) ||
         FAILED(render_state_->dwrite_factory->CreateTextLayout(
-            L"GRU", 3, badge_fmt.get(), max_content_w, 1000.0f * scale,
+            right_badge.c_str(), static_cast<UINT32>(right_badge.size()),
+            badge_fmt.get(), max_content_w, 1000.0f * scale,
             block.gru_badge.put())) ||
         FAILED(render_state_->dwrite_factory->CreateTextLayout(
             gru_text.c_str(), static_cast<UINT32>(gru_text.size()),
@@ -448,31 +471,48 @@ void LiveAlertWindow::UpdateLayout(const commands::Preedit& preedit,
   wil::com_ptr<ID2D1SolidColorBrush> highlight_bg_brush;
   wil::com_ptr<ID2D1SolidColorBrush> highlight_fg_brush;
 
-  if (FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(0x18181B, 0.95f),
-                                       bg_brush.put())) ||
-      FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(0xF59E0B, 0.95f),
-                                       border_brush.put())) ||
-      FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(0xFCD34D, 1.0f),
-                                       header_brush.put())) ||
-      FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(0x1E3A5F, 1.0f),
-                                       zenz_bg_brush.put())) ||
-      FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(0x7DD3FC, 1.0f),
-                                       zenz_fg_brush.put())) ||
-      FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(0xE0F2FE, 1.0f),
-                                       zenz_val_brush.put())) ||
-      FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(0x6B7280, 1.0f),
-                                       sep_brush.put())) ||
-      FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(0x451A03, 1.0f),
-                                       gru_bg_brush.put())) ||
-      FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(0xFCD34D, 1.0f),
-                                       gru_fg_brush.put())) ||
-      FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(0xFDE68A, 1.0f),
-                                       gru_val_brush.put())) ||
-      FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(0xF4F4F5, 1.0f),
-                                       preedit_brush.put())) ||
-      FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(0xF59E0B, 1.0f),
+  const bool is_dark = IsWindowsDarkTheme();
+  const D2D1::ColorF bg_color = is_dark ? D2D1::ColorF(0x18181B, 0.95f)
+                                        : D2D1::ColorF(0xFFFFFF, 0.97f);
+  const D2D1::ColorF border_color = is_dark ? D2D1::ColorF(0xF59E0B, 0.95f)
+                                            : D2D1::ColorF(0xD97706, 0.92f);
+  const D2D1::ColorF header_color =
+      is_dark ? D2D1::ColorF(0xFCD34D, 1.0f) : D2D1::ColorF(0xB45309, 1.0f);
+  const D2D1::ColorF left_bg_color =
+      is_dark ? D2D1::ColorF(0x1E3A5F, 1.0f) : D2D1::ColorF(0xDBEAFE, 1.0f);
+  const D2D1::ColorF left_fg_color =
+      is_dark ? D2D1::ColorF(0x7DD3FC, 1.0f) : D2D1::ColorF(0x1D4ED8, 1.0f);
+  const D2D1::ColorF left_val_color =
+      is_dark ? D2D1::ColorF(0xE0F2FE, 1.0f) : D2D1::ColorF(0x111827, 1.0f);
+  const D2D1::ColorF sep_color =
+      is_dark ? D2D1::ColorF(0x6B7280, 1.0f) : D2D1::ColorF(0x9CA3AF, 1.0f);
+  const D2D1::ColorF right_bg_color =
+      is_dark ? D2D1::ColorF(0x451A03, 1.0f) : D2D1::ColorF(0xFEF3C7, 1.0f);
+  const D2D1::ColorF right_fg_color =
+      is_dark ? D2D1::ColorF(0xFCD34D, 1.0f) : D2D1::ColorF(0x92400E, 1.0f);
+  const D2D1::ColorF right_val_color =
+      is_dark ? D2D1::ColorF(0xFDE68A, 1.0f) : D2D1::ColorF(0x111827, 1.0f);
+  const D2D1::ColorF preedit_color =
+      is_dark ? D2D1::ColorF(0xF4F4F5, 1.0f) : D2D1::ColorF(0x111827, 1.0f);
+  const D2D1::ColorF highlight_bg_color =
+      is_dark ? D2D1::ColorF(0xF59E0B, 1.0f) : D2D1::ColorF(0xFCD34D, 1.0f);
+  const D2D1::ColorF highlight_fg_color = D2D1::ColorF(0x111827, 1.0f);
+
+  if (FAILED(rt->CreateSolidColorBrush(bg_color, bg_brush.put())) ||
+      FAILED(rt->CreateSolidColorBrush(border_color, border_brush.put())) ||
+      FAILED(rt->CreateSolidColorBrush(header_color, header_brush.put())) ||
+      FAILED(rt->CreateSolidColorBrush(left_bg_color, zenz_bg_brush.put())) ||
+      FAILED(rt->CreateSolidColorBrush(left_fg_color, zenz_fg_brush.put())) ||
+      FAILED(
+          rt->CreateSolidColorBrush(left_val_color, zenz_val_brush.put())) ||
+      FAILED(rt->CreateSolidColorBrush(sep_color, sep_brush.put())) ||
+      FAILED(rt->CreateSolidColorBrush(right_bg_color, gru_bg_brush.put())) ||
+      FAILED(rt->CreateSolidColorBrush(right_fg_color, gru_fg_brush.put())) ||
+      FAILED(rt->CreateSolidColorBrush(right_val_color, gru_val_brush.put())) ||
+      FAILED(rt->CreateSolidColorBrush(preedit_color, preedit_brush.put())) ||
+      FAILED(rt->CreateSolidColorBrush(highlight_bg_color,
                                        highlight_bg_brush.put())) ||
-      FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(0x111827, 1.0f),
+      FAILED(rt->CreateSolidColorBrush(highlight_fg_color,
                                        highlight_fg_brush.put()))) {
     ::SelectObject(mem_dc.get(), prev_bmp);
     ShowWindow(SW_HIDE);

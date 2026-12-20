@@ -7126,5 +7126,442 @@ TEST_F(EngineConverterTest,
   unsetenv("MOZC_GRU_LIVE_CONVERSION_LENGTH_THRESHOLD");
 }
 
+TEST_F(EngineConverterTest,
+       LiveConversionFrozenMultiSegmentTypoDoesNotDuplicateKeyOrValue) {
+  absl::SetFlag(&FLAGS_enable_live_conversion, true);
+  setenv("MOZC_GRU_SHOW_SEGMENT_SEPARATOR_IN_LIVE_CONVERSION", "false", 1);
+  setenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_PREFIX_FREEZING", "true", 1);
+  setenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_AUTO_COMMIT", "true", 1);
+  setenv("MOZC_GRU_LIVE_CONVERSION_LENGTH_THRESHOLD", "12", 1);
+  setenv("MOZC_TYPO_LIVE_ALERT", "false", 1);
+
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+
+  InsertASCIISequence("kyounotnkihaharedesuga", composer_.get());
+  Segments live_segs;
+  {
+    Segment* s0 = live_segs.add_segment();
+    s0->set_key("きょうの");
+    converter::Candidate* c0 = s0->add_candidate();
+    c0->key = "きょうのてんきは";
+    c0->content_key = "きょうの";
+    c0->value = "今日の天気は";
+    c0->content_value = "今日";
+    c0->converted_segment_count = 3;
+    c0->attributes = converter::Attribute::TYPING_CORRECTION;
+
+    Segment* s1 = live_segs.add_segment();
+    s1->set_key("tん");
+    converter::Candidate* c1 = s1->add_candidate();
+    c1->key = "tん";
+    c1->value = "tん";
+
+    Segment* s2 = live_segs.add_segment();
+    s2->set_key("きは");
+    converter::Candidate* c2 = s2->add_candidate();
+    c2->key = "きは";
+    c2->value = "きは";
+
+    Segment* s3 = live_segs.add_segment();
+    s3->set_key("はれですが");
+    converter::Candidate* c3 = s3->add_candidate();
+    c3->key = "はれですが";
+    c3->value = "晴れですが";
+  }
+
+  Segments frozen_conv_segs;
+  *frozen_conv_segs.add_segment() = live_segs.conversion_segment(0);
+  *frozen_conv_segs.add_segment() = live_segs.conversion_segment(1);
+  *frozen_conv_segs.add_segment() = live_segs.conversion_segment(2);
+
+  // Prefix freezing must keep the 3-segment TYPING_CORRECTION span atomic
+  // (k == 3), rather than slicing between "今日の天気は" and "tん"/"きは".
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(live_segs), Return(true)))
+      .WillOnce(DoAll(SetArgPointee<1>(frozen_conv_segs), Return(true)));
+  EXPECT_CALL(*mock_converter, ReviewLiveAutoCommit(_, 0, "晴れですが", _, _))
+      .WillOnce([](const ConversionRequest&, size_t, absl::string_view,
+                   Segments* segs, std::vector<bool>* flagged) {
+        EXPECT_EQ(segs->conversion_segments_size(), 3);
+        flagged->assign(3, false);
+        return false;
+      });
+  ASSERT_TRUE(converter.Suggest(*composer_));
+
+  {
+    commands::Output output;
+    converter.FillOutput(*composer_, &output);
+    ASSERT_EQ(output.preedit().segment_size(), 2);
+    EXPECT_EQ(output.preedit().segment(0).value(), "今日の天気は");
+    EXPECT_EQ(output.preedit().segment(0).key(), "きょうのてんきは");
+    EXPECT_EQ(output.preedit().segment(1).value(), "晴れですが");
+  }
+
+  // Auto-commit must emit "今日の天気は" once (never "今日の天気はtんきは")
+  // while consuming the exact raw composer char count (8: "きょうのtんきは").
+  EXPECT_CALL(*mock_converter, CommitSegments(_, _))
+      .WillOnce([](Segments*, absl::Span<const size_t> cand_ids) {
+        EXPECT_EQ(cand_ids.size(), 1);
+        return true;
+      });
+  EXPECT_CALL(*mock_converter, FinishConversion(_, _)).Times(1);
+
+  size_t consumed_chars = 0;
+  ASSERT_TRUE(converter.PopPendingAutoCommit(
+      *composer_, Context::default_instance(), &consumed_chars));
+  EXPECT_EQ(consumed_chars, 8);
+  commands::Output ac_output;
+  converter.FillOutput(*composer_, &ac_output);
+  EXPECT_EQ(ac_output.result().value(), "今日の天気は");
+  EXPECT_EQ(ac_output.result().key(), "きょうのてんきは");
+
+  absl::SetFlag(&FLAGS_enable_live_conversion, false);
+  unsetenv("MOZC_GRU_SHOW_SEGMENT_SEPARATOR_IN_LIVE_CONVERSION");
+  unsetenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_PREFIX_FREEZING");
+  unsetenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_AUTO_COMMIT");
+  unsetenv("MOZC_GRU_LIVE_CONVERSION_LENGTH_THRESHOLD");
+  unsetenv("MOZC_TYPO_LIVE_ALERT");
+}
+
+TEST_F(EngineConverterTest,
+       LiveConversionCommitPreeditWithFrozenMultiSegmentTypoDoesNotDuplicate) {
+  absl::SetFlag(&FLAGS_enable_live_conversion, true);
+  setenv("MOZC_GRU_SHOW_SEGMENT_SEPARATOR_IN_LIVE_CONVERSION", "false", 1);
+  setenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_PREFIX_FREEZING", "true", 1);
+  setenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_AUTO_COMMIT", "false", 1);
+  setenv("MOZC_GRU_LIVE_CONVERSION_LENGTH_THRESHOLD", "12", 1);
+
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+
+  InsertASCIISequence("kyounotnkihaharedesuga", composer_.get());
+  Segments live_segs;
+  {
+    Segment* s0 = live_segs.add_segment();
+    s0->set_key("きょうの");
+    converter::Candidate* c0 = s0->add_candidate();
+    c0->key = "きょうのてんきは";
+    c0->content_key = "きょうの";
+    c0->value = "今日の天気は";
+    c0->content_value = "今日";
+    c0->converted_segment_count = 3;
+    c0->attributes = converter::Attribute::TYPING_CORRECTION;
+
+    Segment* s1 = live_segs.add_segment();
+    s1->set_key("tん");
+    s1->add_candidate()->value = "tん";
+
+    Segment* s2 = live_segs.add_segment();
+    s2->set_key("きは");
+    s2->add_candidate()->value = "きは";
+
+    Segment* s3 = live_segs.add_segment();
+    s3->set_key("はれですが");
+    converter::Candidate* c3 = s3->add_candidate();
+    c3->key = "はれですが";
+    c3->value = "晴れですが";
+    c3->content_key = "はれ";
+    c3->content_value = "晴れ";
+  }
+
+  Segments frozen_segs;
+  *frozen_segs.add_segment() = live_segs.conversion_segment(0);
+  *frozen_segs.add_segment() = live_segs.conversion_segment(1);
+  *frozen_segs.add_segment() = live_segs.conversion_segment(2);
+
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(live_segs), Return(true)))
+      .WillOnce(DoAll(SetArgPointee<1>(frozen_segs), Return(true)));
+  EXPECT_CALL(*mock_converter, ReviewLiveAutoCommit(_, _, _, _, _))
+      .WillOnce(Return(false));
+  ASSERT_TRUE(converter.Suggest(*composer_));
+
+  EXPECT_CALL(*mock_converter, CommitSegments(_, _))
+      .WillOnce([](Segments*, absl::Span<const size_t> cand_ids) {
+        EXPECT_EQ(cand_ids.size(), 1);
+        return true;
+      });
+  EXPECT_CALL(*mock_converter, CommitSegmentValue(_, _, _)).WillOnce(Return(true));
+  EXPECT_CALL(*mock_converter, FinishConversion(_, _)).Times(1);
+  converter.CommitPreedit(*composer_, Context::default_instance());
+
+  commands::Output output;
+  converter.FillOutput(*composer_, &output);
+  EXPECT_EQ(output.result().value(), "今日の天気は晴れですが");
+
+  absl::SetFlag(&FLAGS_enable_live_conversion, false);
+  unsetenv("MOZC_GRU_SHOW_SEGMENT_SEPARATOR_IN_LIVE_CONVERSION");
+  unsetenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_PREFIX_FREEZING");
+  unsetenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_AUTO_COMMIT");
+  unsetenv("MOZC_GRU_LIVE_CONVERSION_LENGTH_THRESHOLD");
+}
+
+TEST_F(EngineConverterTest,
+       LiveConversionTypoCorrectionAlertsImmediatelyAndPausesAutoCommit) {
+  absl::SetFlag(&FLAGS_enable_live_conversion, true);
+  setenv("MOZC_GRU_SHOW_SEGMENT_SEPARATOR_IN_LIVE_CONVERSION", "false", 1);
+  setenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_PREFIX_FREEZING", "true", 1);
+  setenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_AUTO_COMMIT", "true", 1);
+  setenv("MOZC_GRU_LIVE_CONVERSION_LENGTH_THRESHOLD", "8", 1);
+  setenv("MOZC_TYPO_LIVE_ALERT", "true", 1);
+
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+
+  // Part 1: Active live conversion (not yet frozen) highlights typo segment
+  // immediately with "補正" / "原文" diff.
+  InsertASCIISequence("tnkiha", composer_.get());
+  Segments active_live_segs;
+  {
+    Segment* s0 = active_live_segs.add_segment();
+    s0->set_key("tん");
+    converter::Candidate* c0 = s0->add_candidate();
+    c0->key = "てんきは";
+    c0->content_key = "てんき";
+    c0->value = "天気は";
+    c0->content_value = "天気";
+    c0->converted_segment_count = 2;
+    c0->attributes = converter::Attribute::TYPING_CORRECTION;
+
+    Segment* s1 = active_live_segs.add_segment();
+    s1->set_key("きは");
+    s1->add_candidate()->value = "きは";
+  }
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(active_live_segs), Return(true)));
+  ASSERT_TRUE(converter.Suggest(*composer_));
+  {
+    commands::Output output;
+    converter.FillOutput(*composer_, &output);
+    EXPECT_TRUE(output.preedit().is_live_alert());
+    ASSERT_EQ(output.preedit().segment_size(), 1);
+    EXPECT_EQ(output.preedit().segment(0).value(), "天気は");
+    EXPECT_EQ(output.preedit().segment(0).annotation(),
+              commands::Preedit::Segment::HIGHLIGHT);
+    ASSERT_EQ(output.preedit().live_alert_diffs_size(), 1);
+    EXPECT_EQ(output.preedit().live_alert_diffs(0).zenzai_value(), "天気は");
+    EXPECT_EQ(output.preedit().live_alert_diffs(0).gru_value(), "tんきは");
+    EXPECT_EQ(output.preedit().live_alert_diffs(0).left_label(), "補正");
+    EXPECT_EQ(output.preedit().live_alert_diffs(0).right_label(), "原文");
+  }
+
+  // Part 2: When crossing threshold and freezing prefix, CONVERSION_KEY runs
+  // with `force_live_typo_mode == true`, flags the frozen typo, and pauses
+  // PopPendingAutoCommit.
+  InsertASCIISequence("haredesuga", composer_.get());
+  Segments live_segs_with_tail;
+  *live_segs_with_tail.add_segment() = active_live_segs.conversion_segment(0);
+  *live_segs_with_tail.add_segment() = active_live_segs.conversion_segment(1);
+  {
+    Segment* s2 = live_segs_with_tail.add_segment();
+    s2->set_key("はれですが");
+    converter::Candidate* c2 = s2->add_candidate();
+    c2->key = "はれですが";
+    c2->value = "晴れですが";
+    c2->content_key = "はれ";
+    c2->content_value = "晴れ";
+  }
+  Segments frozen_typo_segs;
+  *frozen_typo_segs.add_segment() = active_live_segs.conversion_segment(0);
+  *frozen_typo_segs.add_segment() = active_live_segs.conversion_segment(1);
+
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(live_segs_with_tail), Return(true)))
+      .WillOnce([&](const ConversionRequest& req, Segments* segs) {
+        EXPECT_TRUE(req.options().force_live_typo_mode);
+        *segs = frozen_typo_segs;
+        return true;
+      });
+  EXPECT_CALL(*mock_converter, ReviewLiveAutoCommit(_, _, _, _, _))
+      .WillOnce([](const ConversionRequest& req, size_t, absl::string_view,
+                   Segments*, std::vector<bool>*) {
+        EXPECT_TRUE(req.options().force_live_typo_mode);
+        return false;
+      });
+  ASSERT_TRUE(converter.Suggest(*composer_));
+
+  size_t consumed = 0;
+  EXPECT_FALSE(converter.PopPendingAutoCommit(
+      *composer_, Context::default_instance(), &consumed));
+  EXPECT_EQ(consumed, 0);
+
+  {
+    commands::Output output;
+    converter.FillOutput(*composer_, &output);
+    EXPECT_TRUE(output.preedit().is_live_alert());
+    ASSERT_GE(output.preedit().segment_size(), 2);
+    EXPECT_EQ(output.preedit().segment(0).annotation(),
+              commands::Preedit::Segment::HIGHLIGHT);
+    ASSERT_EQ(output.preedit().live_alert_diffs_size(), 1);
+    EXPECT_EQ(output.preedit().live_alert_diffs(0).left_label(), "補正");
+    EXPECT_EQ(output.preedit().live_alert_diffs(0).right_label(), "原文");
+  }
+
+  absl::SetFlag(&FLAGS_enable_live_conversion, false);
+  unsetenv("MOZC_GRU_SHOW_SEGMENT_SEPARATOR_IN_LIVE_CONVERSION");
+  unsetenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_PREFIX_FREEZING");
+  unsetenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_AUTO_COMMIT");
+  unsetenv("MOZC_GRU_LIVE_CONVERSION_LENGTH_THRESHOLD");
+  unsetenv("MOZC_TYPO_LIVE_ALERT");
+}
+
+TEST_F(EngineConverterTest,
+       SegmentFocusLastAndStepResizeRespectOriginalMultiSpanKeyLength) {
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+
+  InsertASCIISequence("korehatwnki", composer_.get());
+  Segments segs;
+  {
+    Segment* s0 = segs.add_segment();
+    s0->set_key("これは");
+    converter::Candidate* c0 = s0->add_candidate();
+    c0->key = "これは";
+    c0->value = "これは";
+    c0->content_key = "これは";
+    c0->content_value = "これは";
+
+    // Multi-segment typo span covering seg[1..4): original key length is
+    // "tw"(2) + "ん"(1) + "き"(1) = 4 chars, whereas corrected reading "たんき"
+    // is 3 chars.
+    Segment* s1 = segs.add_segment();
+    s1->set_key("tw");
+    converter::Candidate* c1 = s1->add_candidate();
+    c1->key = "たんき";
+    c1->value = "短期";
+    c1->content_key = "たんき";
+    c1->content_value = "短期";
+    c1->converted_segment_count = 3;
+    c1->attributes = converter::Attribute::TYPING_CORRECTION;
+
+    Segment* s2 = segs.add_segment();
+    s2->set_key("ん");
+    s2->add_candidate()->value = "ん";
+
+    Segment* s3 = segs.add_segment();
+    s3->set_key("き");
+    s3->add_candidate()->value = "き";
+  }
+
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segs), Return(true)));
+  ASSERT_TRUE(converter.Convert(*composer_));
+
+  // Wrapping left from head (seg[0]) calls SegmentFocusLast(): must focus
+  // seg[1] (the head of the trailing 3-segment span), NOT covered seg[3].
+  EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 0, 0))
+      .WillOnce(Return(true));
+  converter.SegmentFocusLeft();
+  {
+    commands::Output output;
+    converter.FillOutput(*composer_, &output);
+    ASSERT_EQ(output.preedit().segment_size(), 2);
+    EXPECT_EQ(output.preedit().segment(0).value(), "これは");
+    EXPECT_EQ(output.preedit().segment(1).value(), "短期");
+    EXPECT_EQ(output.preedit().segment(1).annotation(),
+              commands::Preedit::Segment::HIGHLIGHT);
+  }
+
+  // Shrinking seg[1] by 1 step must compute target_len = 4 - 1 = 3 chars
+  // (offset_length = 3 - 2 = +1 from seg[1]'s raw key_len=2), and set
+  // `is_manual_segment_resize = true`.
+  EXPECT_CALL(*mock_converter, ResizeSegment(_, _, 1, 1))
+      .WillOnce([](Segments*, const ConversionRequest& req, size_t, int) {
+        EXPECT_TRUE(req.options().is_manual_segment_resize);
+        return true;
+      });
+  converter.SegmentWidthShrink(*composer_);
+}
+
+TEST_F(EngineConverterTest,
+       ConvertFromLiveTypoSnapsInitialFocusToMergedSpanHead) {
+  absl::SetFlag(&FLAGS_enable_live_conversion, true);
+  setenv("MOZC_GRU_SHOW_SEGMENT_SEPARATOR_IN_LIVE_CONVERSION", "false", 1);
+  setenv("MOZC_TYPO_LIVE_ALERT", "true", 1);
+
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+
+  InsertASCIISequence("korehatestodesu", composer_.get());
+
+  // Live conversion had seg[2] ("sとです") typo-flagged at char offset 4.
+  Segments live_segs;
+  {
+    Segment* s0 = live_segs.add_segment();
+    s0->set_key("これは");
+    s0->add_candidate()->value = "これは";
+
+    Segment* s1 = live_segs.add_segment();
+    s1->set_key("て");
+    s1->add_candidate()->value = "手";
+
+    Segment* s2 = live_segs.add_segment();
+    s2->set_key("sとです");
+    converter::Candidate* c2 = s2->add_candidate();
+    c2->key = "しょです";
+    c2->value = "所です";
+    c2->attributes = converter::Attribute::TYPING_CORRECTION;
+  }
+
+  // Normal Space conversion merges seg[1..3) into a single span=2 candidate
+  // "テストです" anchored at seg[1].
+  Segments conv_segs;
+  {
+    Segment* s0 = conv_segs.add_segment();
+    s0->set_key("これは");
+    s0->add_candidate()->value = "これは";
+
+    Segment* s1 = conv_segs.add_segment();
+    s1->set_key("て");
+    converter::Candidate* c1 = s1->add_candidate();
+    c1->key = "てすとです";
+    c1->value = "テストです";
+    c1->converted_segment_count = 2;
+    c1->attributes = converter::Attribute::TYPING_CORRECTION;
+
+    Segment* s2 = conv_segs.add_segment();
+    s2->set_key("sとです");
+    s2->add_candidate()->value = "sとです";
+  }
+
+  bool returned_live = false;
+  bool returned_conv = false;
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillRepeatedly([&](const ConversionRequest& req, Segments* segs) {
+        if (req.options().composer_key_selection ==
+            ConversionRequest::PREDICTION_KEY) {
+          if (!returned_live) {
+            returned_live = true;
+            *segs = live_segs;
+            return true;
+          }
+          return false;
+        }
+        if (!returned_conv) {
+          returned_conv = true;
+          *segs = conv_segs;
+          return true;
+        }
+        return false;
+      });
+  ASSERT_TRUE(converter.Suggest(*composer_));
+  ASSERT_TRUE(converter.Convert(*composer_));
+
+  // Initial focus must snap to seg[1] (head of span=2), NOT covered seg[2],
+  // preventing duplicate "テストですsとです" rendering.
+  commands::Output output;
+  converter.FillOutput(*composer_, &output);
+  ASSERT_EQ(output.preedit().segment_size(), 2);
+  EXPECT_EQ(output.preedit().segment(0).value(), "これは");
+  EXPECT_EQ(output.preedit().segment(1).value(), "テストです");
+  EXPECT_EQ(output.preedit().segment(1).annotation(),
+            commands::Preedit::Segment::HIGHLIGHT);
+
+  absl::SetFlag(&FLAGS_enable_live_conversion, false);
+  unsetenv("MOZC_GRU_SHOW_SEGMENT_SEPARATOR_IN_LIVE_CONVERSION");
+  unsetenv("MOZC_TYPO_LIVE_ALERT");
+}
+
 }  // namespace engine
 }  // namespace mozc

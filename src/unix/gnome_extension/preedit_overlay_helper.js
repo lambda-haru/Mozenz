@@ -83,10 +83,15 @@ export function normalizeOverlayPayload(rawSegments, rawMeta) {
       ? Boolean(meta.is_live_alert)
       : hasHighlight && !hasCandidateWindow;
 
+  const diffLabels = Array.isArray(meta.alert_diff_labels)
+    ? meta.alert_diff_labels
+    : [];
+
   const alertDiffs = [];
   if (Array.isArray(meta.alert_diffs)) {
     if (meta.alert_diffs.length > 0 && Array.isArray(meta.alert_diffs[0])) {
-      for (const entry of meta.alert_diffs) {
+      for (let d = 0; d < meta.alert_diffs.length; d++) {
+        const entry = meta.alert_diffs[d];
         if (!Array.isArray(entry) || entry.length < 3) {
           continue;
         }
@@ -99,6 +104,8 @@ export function normalizeOverlayPayload(rawSegments, rawMeta) {
           reading: String(entry[0] ?? ''),
           zenzai,
           gru,
+          leftLabel: String(entry[3] ?? diffLabels[d * 2] ?? ''),
+          rightLabel: String(entry[4] ?? diffLabels[d * 2 + 1] ?? ''),
         });
       }
     } else if (
@@ -106,7 +113,8 @@ export function normalizeOverlayPayload(rawSegments, rawMeta) {
       typeof meta.alert_diffs[0] === 'object' &&
       meta.alert_diffs[0] !== null
     ) {
-      for (const entry of meta.alert_diffs) {
+      for (let d = 0; d < meta.alert_diffs.length; d++) {
+        const entry = meta.alert_diffs[d];
         const zenzai = String(entry.zenzai_value ?? entry.zenzai ?? '');
         const gru = String(entry.gru_value ?? entry.gru ?? '');
         if (!zenzai && !gru) {
@@ -116,10 +124,17 @@ export function normalizeOverlayPayload(rawSegments, rawMeta) {
           reading: String(entry.reading ?? ''),
           zenzai,
           gru,
+          leftLabel: String(
+            entry.left_label ?? entry.leftLabel ?? diffLabels[d * 2] ?? ''
+          ),
+          rightLabel: String(
+            entry.right_label ?? entry.rightLabel ?? diffLabels[d * 2 + 1] ?? ''
+          ),
         });
       }
     } else {
       for (let i = 0; i + 2 < meta.alert_diffs.length; i += 3) {
+        const d = Math.floor(i / 3);
         const zenzai = String(meta.alert_diffs[i + 1] ?? '');
         const gru = String(meta.alert_diffs[i + 2] ?? '');
         if (!zenzai && !gru) {
@@ -129,6 +144,8 @@ export function normalizeOverlayPayload(rawSegments, rawMeta) {
           reading: String(meta.alert_diffs[i] ?? ''),
           zenzai,
           gru,
+          leftLabel: String(diffLabels[d * 2] ?? ''),
+          rightLabel: String(diffLabels[d * 2 + 1] ?? ''),
         });
       }
     }
@@ -157,19 +174,92 @@ export function normalizeOverlayPayload(rawSegments, rawMeta) {
 }
 
 /**
+ * Determines whether the desktop environment is using a dark color theme.
+ *
+ * @param {{colorScheme?: *, gtkTheme?: string}} [info]
+ * @returns {boolean}
+ */
+export function resolveIsDarkTheme({colorScheme, gtkTheme} = {}) {
+  const cs = String(colorScheme ?? '').trim().toLowerCase();
+  if (cs === 'prefer-dark' || cs === '1') {
+    return true;
+  }
+  if (cs === 'prefer-light' || cs === '2') {
+    return false;
+  }
+  const gtk = String(gtkTheme ?? '').trim().toLowerCase();
+  if (gtk.includes('-dark') || gtk.endsWith(':dark')) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Returns light/dark overlay color tokens matching system appearance.
+ *
+ * @param {{isDark?: boolean, isLiveAlert?: boolean}} [options]
+ * @returns {object}
+ */
+export function resolveOverlayPalette(options = {}) {
+  const isDark = options.isDark ?? true;
+  const isLiveAlert = Boolean(options.isLiveAlert);
+  if (isDark) {
+    return {
+      isDark: true,
+      boxBg: isLiveAlert ? 'rgba(24, 24, 27, 0.95)' : 'rgba(24, 24, 27, 0.92)',
+      boxBorder: isLiveAlert
+        ? '2px solid rgba(245, 158, 11, 0.95)'
+        : '1px solid rgba(96, 165, 250, 0.78)',
+      hintColor: '#FCD34D',
+      compareColor: '#E5E7EB',
+      preeditColor: '#F9FAFB',
+      mutedColor: '#9CA3AF',
+      sepColor: '#6B7280',
+      highlightBg: isLiveAlert ? '#F59E0B' : '#3B82F6',
+      highlightFg: isLiveAlert ? '#111827' : '#FFFFFF',
+      leftPillBg: '#1E3A5F',
+      leftPillFg: '#7DD3FC',
+      rightPillBg: '#451A03',
+      rightPillFg: '#FCD34D',
+      valueColor: '#F9FAFB',
+    };
+  }
+  return {
+    isDark: false,
+    boxBg: 'rgba(255, 255, 255, 0.97)',
+    boxBorder: isLiveAlert
+      ? '2px solid rgba(217, 119, 6, 0.92)'
+      : '1px solid rgba(37, 99, 235, 0.85)',
+    hintColor: '#B45309',
+    compareColor: '#1F2937',
+    preeditColor: '#111827',
+    mutedColor: '#6B7280',
+    sepColor: '#9CA3AF',
+    highlightBg: isLiveAlert ? '#FCD34D' : '#2563EB',
+    highlightFg: isLiveAlert ? '#111827' : '#FFFFFF',
+    leftPillBg: '#DBEAFE',
+    leftPillFg: '#1D4ED8',
+    rightPillBg: '#FEF3C7',
+    rightPillFg: '#92400E',
+    valueColor: '#111827',
+  };
+}
+
+/**
  * Builds Pango markup highlighting flagged/focused segments inside the preedit.
  *
  * @param {Array<{text: string, flags: number}>} segments
- * @param {{isLiveAlert?: boolean}} [options]
+ * @param {{isLiveAlert?: boolean, isDark?: boolean}} [options]
  * @returns {string}
  */
 export function buildPreeditPangoMarkup(segments, options = {}) {
   if (!Array.isArray(segments) || segments.length === 0) {
     return '';
   }
-  const isLiveAlert = Boolean(options.isLiveAlert);
-  const hlBg = isLiveAlert ? '#F59E0B' : '#3B82F6';
-  const hlFg = isLiveAlert ? '#111827' : '#FFFFFF';
+  const palette = resolveOverlayPalette({
+    isDark: options.isDark ?? true,
+    isLiveAlert: Boolean(options.isLiveAlert),
+  });
 
   const parts = [];
   for (const seg of segments) {
@@ -180,31 +270,36 @@ export function buildPreeditPangoMarkup(segments, options = {}) {
     const flags = Number(seg.flags ?? 0) >>> 0;
     if ((flags & PREEDIT_FLAG_HIGHLIGHT) !== 0) {
       parts.push(
-        `<span background="${hlBg}" foreground="${hlFg}" weight="bold">${escaped}</span>`
+        `<span background="${palette.highlightBg}" foreground="${palette.highlightFg}" weight="bold">${escaped}</span>`
       );
     } else if ((flags & PREEDIT_FLAG_UNDERLINE) !== 0) {
       parts.push(`<span underline="single">${escaped}</span>`);
     } else {
-      parts.push(`<span foreground="#9CA3AF">${escaped}</span>`);
+      parts.push(`<span foreground="${palette.mutedColor}">${escaped}</span>`);
     }
   }
   return parts.join('');
 }
 
 /**
- * Builds Pango markup displaying Zenzai and GRU candidates side by side.
+ * Builds Pango markup displaying comparison candidates side by side.
  *
- * @param {Array<{reading?: string, zenzai?: string, gru?: string}>} alertDiffs
+ * @param {Array<{reading?: string, zenzai?: string, gru?: string, leftLabel?: string, rightLabel?: string}>} alertDiffs
+ * @param {{isDark?: boolean}} [options]
  * @returns {string}
  */
-export function buildAlertDiffPangoMarkup(alertDiffs) {
+export function buildAlertDiffPangoMarkup(alertDiffs, options = {}) {
   if (!Array.isArray(alertDiffs) || alertDiffs.length === 0) {
     return '';
   }
+  const palette = resolveOverlayPalette({
+    isDark: options.isDark ?? true,
+    isLiveAlert: true,
+  });
   const formatVal = (val) =>
     val && val.length > 0
-      ? `<span foreground="#F9FAFB" weight="bold">${escapeMarkupText(val)}</span>`
-      : '<span foreground="#9CA3AF">(省略)</span>';
+      ? `<span foreground="${palette.valueColor}" weight="bold">${escapeMarkupText(val)}</span>`
+      : `<span foreground="${palette.mutedColor}">(省略)</span>`;
 
   const items = [];
   for (const diff of alertDiffs) {
@@ -216,13 +311,15 @@ export function buildAlertDiffPangoMarkup(alertDiffs) {
     if (!zenzai && !gru) {
       continue;
     }
+    const leftLabel = escapeMarkupText(diff.leftLabel || 'Zenz');
+    const rightLabel = escapeMarkupText(diff.rightLabel || 'GRU');
     items.push(
-      `<span background="#1E3A5F" foreground="#7DD3FC" weight="bold"> Zenz </span> ${formatVal(zenzai)}  ` +
-        `<span foreground="#6B7280">|</span>  ` +
-        `<span background="#451A03" foreground="#FCD34D" weight="bold"> GRU </span> ${formatVal(gru)}`
+      `<span background="${palette.leftPillBg}" foreground="${palette.leftPillFg}" weight="bold"> ${leftLabel} </span> ${formatVal(zenzai)}  ` +
+        `<span foreground="${palette.sepColor}">|</span>  ` +
+        `<span background="${palette.rightPillBg}" foreground="${palette.rightPillFg}" weight="bold"> ${rightLabel} </span> ${formatVal(gru)}`
     );
   }
-  return items.join('  <span foreground="#6B7280">/</span>  ');
+  return items.join(`  <span foreground="${palette.sepColor}">/</span>  `);
 }
 
 /**

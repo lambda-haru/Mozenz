@@ -67,10 +67,24 @@ void LiveAlertWindow::SetPreedit(const commands::Preedit &preedit) {
     if (!zenz_val || !gru_val) {
       continue;
     }
+    NSString *left_label =
+        diff.has_left_label() && !diff.left_label().empty()
+            ? [[NSString alloc] initWithBytes:diff.left_label().data()
+                                       length:diff.left_label().size()
+                                     encoding:NSUTF8StringEncoding]
+            : @"Zenz";
+    NSString *right_label =
+        diff.has_right_label() && !diff.right_label().empty()
+            ? [[NSString alloc] initWithBytes:diff.right_label().data()
+                                       length:diff.right_label().size()
+                                     encoding:NSUTF8StringEncoding]
+            : @"GRU";
     [diff_items addObject:[[MoGRULiveAlertDiffItem alloc]
                               initWithReading:(reading ? reading : @"")
                                   zenzaiValue:zenz_val
-                                     gruValue:gru_val]];
+                                     gruValue:gru_val
+                                    leftLabel:(left_label ? left_label : @"Zenz")
+                                   rightLabel:(right_label ? right_label : @"GRU")]];
   }
 
   NSMutableArray<MoGRUPreeditSegmentItem *> *seg_items =

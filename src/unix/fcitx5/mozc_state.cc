@@ -505,9 +505,16 @@ void MozcState::DrawAll() {
           aux += " / ";
         }
         const auto& diff = live_alert_diffs_[i];
-        aux += "Zenz: ";
+        const std::string& left_lbl =
+            diff.left_label.empty() ? std::string("Zenz") : diff.left_label;
+        const std::string& right_lbl =
+            diff.right_label.empty() ? std::string("GRU") : diff.right_label;
+        aux += left_lbl;
+        aux += ": ";
         aux += diff.zenzai_value.empty() ? "(省略)" : diff.zenzai_value;
-        aux += " | GRU: ";
+        aux += " | ";
+        aux += right_lbl;
+        aux += ": ";
         aux += diff.gru_value.empty() ? "(省略)" : diff.gru_value;
       }
     }

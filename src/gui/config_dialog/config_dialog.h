@@ -143,6 +143,9 @@ class ConfigDialog : public QDialog {
   ToggleSwitch* live_auto_commit_toggle_ = nullptr;
   ToggleSwitch* separator_conversion_toggle_ = nullptr;
   ToggleSwitch* separator_live_toggle_ = nullptr;
+  ToggleSwitch* typo_correction_toggle_ = nullptr;
+  ToggleSwitch* live_typo_correction_toggle_ = nullptr;
+  ToggleSwitch* typo_context_detection_toggle_ = nullptr;
   QLabel* english_fallback_badge_ = nullptr;
   ToggleSwitch* english_fallback_toggle_ = nullptr;
   QPlainTextEdit* user_english_words_edit_ = nullptr;

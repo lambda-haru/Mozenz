@@ -246,12 +246,24 @@ void GnomeAppTracker::SetPreeditOverlay(const PreeditOverlayPayload& payload) {
   if (!payload.alert_diffs.empty()) {
     std::vector<std::string> packed_diffs;
     packed_diffs.reserve(payload.alert_diffs.size() * 3);
+    bool any_custom_labels = false;
+    std::vector<std::string> packed_labels;
+    packed_labels.reserve(payload.alert_diffs.size() * 2);
     for (const auto& diff : payload.alert_diffs) {
       packed_diffs.push_back(diff.reading);
       packed_diffs.push_back(diff.zenzai_value);
       packed_diffs.push_back(diff.gru_value);
+      if (!diff.left_label.empty() || !diff.right_label.empty()) {
+        any_custom_labels = true;
+      }
+      packed_labels.push_back(diff.left_label);
+      packed_labels.push_back(diff.right_label);
     }
     meta.emplace_back("alert_diffs", dbus::Variant(std::move(packed_diffs)));
+    if (any_custom_labels) {
+      meta.emplace_back("alert_diff_labels",
+                        dbus::Variant(std::move(packed_labels)));
+    }
   }
   meta.emplace_back("cursor_x", dbus::Variant(payload.cursor_x));
   meta.emplace_back("cursor_y", dbus::Variant(payload.cursor_y));

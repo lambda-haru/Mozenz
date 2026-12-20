@@ -512,6 +512,8 @@ void MozcResponseParser::ParsePreedit(const mozc::commands::Preedit& preedit,
         diff.has_reading() ? diff.reading() : "",
         diff.has_zenzai_value() ? diff.zenzai_value() : "",
         diff.has_gru_value() ? diff.gru_value() : "",
+        diff.has_left_label() ? diff.left_label() : "",
+        diff.has_right_label() ? diff.right_label() : "",
     });
   }
 

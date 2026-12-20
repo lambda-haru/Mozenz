@@ -168,6 +168,7 @@ class ZenzaiRewriter : public RewriterInterface {
     bool used_zenzai = false;
     bool speculative_hit = false;
     bool timed_out = false;
+    std::optional<float> best_zenzai_lp_per_char;
   };
 
   struct RuntimeSnapshot {
@@ -220,6 +221,10 @@ class ZenzaiRewriter : public RewriterInterface {
       Segments* segments, size_t span_start, size_t span_end,
       const zenzai::PromptInput& prompt, const RuntimeSnapshot& snap,
       int32_t timeout_ms, bool is_live_conversion) const;
+
+  SpanRerankOutcome RefineTypoSpanWithZenzai(
+      const ConversionRequest& request, Segments* segments, size_t seg_idx,
+      size_t span_count, const RuntimeSnapshot& snap) const;
 
   std::optional<ResizeSegmentsRequest> CheckResizeInternal(
       const ConversionRequest& request, const Segments& segments,

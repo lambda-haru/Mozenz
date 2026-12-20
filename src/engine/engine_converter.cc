@@ -217,32 +217,80 @@ bool EngineConverter::ConvertInternal(
   };
   std::vector<FlaggedSpanInfo> flagged_spans;
   std::vector<Segment> saved_frozen_segments;
+  std::optional<size_t> first_typo_alert_offset;
   if (allow_cross_boundary_fallback) {
     size_t cum_key_chars = 0;
-    for (size_t i = 0; i < live_conversion_frozen_segments_.size(); ++i) {
+    for (size_t i = 0; i < live_conversion_frozen_segments_.size();) {
       const Segment& fseg = live_conversion_frozen_segments_[i];
-      const size_t fchars = Util::CharsLen(fseg.key());
-      if (i < live_conversion_frozen_flagged_.size() &&
-          live_conversion_frozen_flagged_[i]) {
-        FlaggedSpanInfo info;
-        info.char_offset = cum_key_chars;
-        info.char_len = fchars;
-        info.key = std::string(fseg.key());
-        const size_t limit = std::min<size_t>(fseg.candidates_size(), 2);
-        for (size_t ci = 0; ci < limit; ++ci) {
-          const std::string& val = fseg.candidate(ci).value;
-          if (!val.empty()) {
-            if (ci == 0) {
-              info.top_value = val;
-            }
-            info.alt_values.push_back(val);
-          }
-        }
-        if (!info.alt_values.empty()) {
-          flagged_spans.push_back(std::move(info));
+      const bool is_typo_corr =
+          fseg.candidates_size() > 0 &&
+          (fseg.candidate(0).attributes &
+           converter::Attribute::TYPING_CORRECTION) != 0;
+      const size_t span =
+          fseg.candidates_size() > 0
+              ? std::max<size_t>(
+                    1, fseg.candidate(0).effective_converted_segment_count())
+              : 1;
+      const size_t span_end =
+          std::min(i + span, live_conversion_frozen_segments_.size());
+      size_t span_chars = 0;
+      bool any_span_flagged = false;
+      for (size_t k = i; k < span_end; ++k) {
+        span_chars += Util::CharsLen(live_conversion_frozen_segments_[k].key());
+        if (k < live_conversion_frozen_flagged_.size() &&
+            live_conversion_frozen_flagged_[k]) {
+          any_span_flagged = true;
         }
       }
-      cum_key_chars += fchars;
+      if (any_span_flagged) {
+        if (is_typo_corr) {
+          if (!first_typo_alert_offset.has_value()) {
+            first_typo_alert_offset = cum_key_chars;
+          }
+        } else if (span == 1) {
+          FlaggedSpanInfo info;
+          info.char_offset = cum_key_chars;
+          info.char_len = span_chars;
+          info.key = std::string(fseg.key());
+          const size_t limit = std::min<size_t>(fseg.candidates_size(), 2);
+          for (size_t ci = 0; ci < limit; ++ci) {
+            const std::string& val = fseg.candidate(ci).value;
+            if (!val.empty()) {
+              if (ci == 0) {
+                info.top_value = val;
+              }
+              info.alt_values.push_back(val);
+            }
+          }
+          if (!info.alt_values.empty()) {
+            flagged_spans.push_back(std::move(info));
+          }
+        }
+      }
+      cum_key_chars += span_chars;
+      i = span_end;
+    }
+    if (!first_typo_alert_offset.has_value()) {
+      for (size_t i = 0; i < segments_.conversion_segments_size();) {
+        const Segment& aseg = segments_.conversion_segment(i);
+        const size_t span =
+            aseg.candidates_size() > 0
+                ? std::max<size_t>(
+                      1, aseg.candidate(0).effective_converted_segment_count())
+                : 1;
+        const size_t span_end =
+            std::min(i + span, segments_.conversion_segments_size());
+        if (aseg.candidates_size() > 0 &&
+            (aseg.candidate(0).attributes &
+             converter::Attribute::TYPING_CORRECTION) != 0) {
+          first_typo_alert_offset = cum_key_chars;
+          break;
+        }
+        for (size_t k = i; k < span_end; ++k) {
+          cum_key_chars += Util::CharsLen(segments_.conversion_segment(k).key());
+        }
+        i = span_end;
+      }
     }
     saved_frozen_segments = live_conversion_frozen_segments_;
   }
@@ -439,8 +487,25 @@ bool EngineConverter::ConvertInternal(
         }
         // If StartConversion forced sub-segments that lose a Zenzai-merged
         // top candidate (e.g. OOV merge), merge [match_begin, match_end) so
-        // both Zenzai and Mozc candidates remain cleanly selectable.
-        if (!fspan.top_value.empty() && !top_represented) {
+        // both Zenzai and Mozc candidates remain cleanly selectable, unless
+        // a multi-segment candidate overlaps this range.
+        bool overlaps_multi_span = false;
+        for (size_t i = 0; i < conv_count;) {
+          const Segment& s = segments_.conversion_segment(i);
+          const size_t span =
+              s.candidates_size() > 0
+                  ? std::max<size_t>(
+                        1, s.candidate(0).effective_converted_segment_count())
+                  : 1;
+          const size_t span_end = std::min(i + span, conv_count);
+          if (span > 1 && span_end > match_begin && i < match_end) {
+            overlaps_multi_span = true;
+            break;
+          }
+          i = span_end;
+        }
+        if (!overlaps_multi_span && !fspan.top_value.empty() &&
+            !top_represented) {
           Segment* merged = segments_.mutable_conversion_segment(match_begin);
           uint16_t first_lid = 0;
           uint16_t last_rid = 0;
@@ -478,6 +543,55 @@ bool EngineConverter::ConvertInternal(
         }
       }
     }
+  }
+
+  auto snap_to_span_head = [&](size_t target_idx) -> size_t {
+    const size_t conv_count = segments_.conversion_segments_size();
+    if (conv_count == 0) return 0;
+    size_t head = 0;
+    for (size_t i = 0; i < conv_count;) {
+      const Segment& s = segments_.conversion_segment(i);
+      const size_t span =
+          s.candidates_size() > 0
+              ? std::max<size_t>(
+                    1, s.candidate(0).effective_converted_segment_count())
+              : 1;
+      const size_t span_end = std::min(i + span, conv_count);
+      if (target_idx < span_end) {
+        return i;
+      }
+      head = i;
+      i = span_end;
+    }
+    return head;
+  };
+
+  if (!initial_index_set && first_typo_alert_offset.has_value() &&
+      segments_.conversion_segments_size() > 0) {
+    const size_t conv_count = segments_.conversion_segments_size();
+    size_t offset = 0;
+    for (size_t i = 0; i < conv_count;) {
+      const Segment& s = segments_.conversion_segment(i);
+      const size_t span =
+          s.candidates_size() > 0
+              ? std::max<size_t>(
+                    1, s.candidate(0).effective_converted_segment_count())
+              : 1;
+      const size_t span_end = std::min(i + span, conv_count);
+      size_t span_chars = 0;
+      for (size_t k = i; k < span_end; ++k) {
+        span_chars += Util::CharsLen(segments_.conversion_segment(k).key());
+      }
+      if (offset + span_chars > *first_typo_alert_offset) {
+        initial_segment_index = i;
+        initial_index_set = true;
+        break;
+      }
+      offset += span_chars;
+      i = span_end;
+    }
+  } else if (initial_index_set && segments_.conversion_segments_size() > 0) {
+    initial_segment_index = snap_to_span_head(initial_segment_index);
   }
 
   segment_index_ = initial_segment_index;
@@ -667,7 +781,8 @@ bool EngineConverter::ConvertToTransliteration(
            segments_.conversion_segments().drop(segment_index_ + 1)) {
         offset += segment.key_len();
       }
-      ResizeSegmentWidth(composer, last_context_, offset);
+      ResizeSegmentWidth(composer, last_context_, offset,
+                         /*is_step_resize=*/false);
     }
 
     DCHECK(CheckState(CONVERSION));
@@ -1488,6 +1603,7 @@ void EngineConverter::CommitPreedit(const composer::Composer& composer,
             conversion_preferences_.use_history;
         live_options.base_preedit_offset =
             Util::CharsLen(live_conversion_frozen_key_);
+        live_options.force_live_typo_mode = true;
         SetRequestType(ConversionRequest::CONVERSION, live_options);
         const ConversionRequest::Options base_live_options = live_options;
         segments_.clear_conversion_segments();
@@ -1534,10 +1650,22 @@ void EngineConverter::CommitPreedit(const composer::Composer& composer,
 
       std::string frozen_key;
       std::string frozen_val;
-      for (const Segment& seg : live_conversion_frozen_segments_) {
+      size_t logical_frozen_segs = 0;
+      for (size_t i = 0; i < live_conversion_frozen_segments_.size();) {
+        const Segment& seg = live_conversion_frozen_segments_[i];
         if (seg.candidates_size() > 0) {
-          frozen_key += seg.key();
-          frozen_val += seg.candidate(0).value;
+          const converter::Candidate& cand = seg.candidate(0);
+          const size_t span = std::max<size_t>(
+              1, cand.effective_converted_segment_count());
+          if (!cand.value.empty()) {
+            frozen_key +=
+                (span > 1 && !cand.key.empty()) ? cand.key : std::string(seg.key());
+            frozen_val += cand.value;
+          }
+          ++logical_frozen_segs;
+          i += std::min(span, live_conversion_frozen_segments_.size() - i);
+        } else {
+          ++i;
         }
       }
 
@@ -1575,16 +1703,18 @@ void EngineConverter::CommitPreedit(const composer::Composer& composer,
             s->set_segment_type(Segment::FIXED_VALUE);
           }
         }
-        std::vector<size_t> cand_ids(commit_frozen.conversion_segments_size(), 0);
+        std::vector<size_t> cand_ids(logical_frozen_segs, 0);
         converter_->CommitSegments(&commit_frozen, cand_ids);
       }
 
+      size_t active_logical_segs = 0;
       for (size_t i = 0; i < segments_.conversion_segments_size();
            i += GetSegmentSpan(i)) {
         const int cand_idx = GetCandidateIndexForConverter(i);
         if (!converter_->CommitSegmentValue(&segments_, i, cand_idx)) {
           LOG(WARNING) << "Failed to commit segment " << i;
         }
+        ++active_logical_segs;
       }
       CommitSegmentsSize(state_, context);
       if (commit_frozen.segments_size() > 0) {
@@ -1608,8 +1738,7 @@ void EngineConverter::CommitPreedit(const composer::Composer& composer,
               .SetConfigView(*config_)
               .SetOptions(std::move(finish_options))
               .Build();
-      const size_t total_segs = segments_.conversion_segments_size() +
-                                live_conversion_frozen_segments_.size();
+      const size_t total_segs = active_logical_segs + logical_frozen_segs;
       converter_->FinishConversion(conversion_request, &segments_);
       if (config::GruConfigManager::IsConversionStatsEnabled(true)) {
         const size_t total_chars = Util::CharsLen(result_.value());
@@ -1731,8 +1860,20 @@ void EngineConverter::SegmentFocusRight() {
 }
 
 void EngineConverter::SegmentFocusLast() {
-  const size_t r_edge = segments_.conversion_segments_size() - 1;
-  SegmentFocusInternal(r_edge);
+  const size_t conv_count = segments_.conversion_segments_size();
+  if (conv_count == 0) {
+    return;
+  }
+  size_t last_head = 0;
+  for (size_t i = 0; i < conv_count;) {
+    last_head = i;
+    const size_t step = std::max<size_t>(1, GetSegmentSpan(i));
+    if (i + step >= conv_count) {
+      break;
+    }
+    i += step;
+  }
+  SegmentFocusInternal(last_head);
 }
 
 void EngineConverter::SegmentFocusLeft() {
@@ -1757,7 +1898,7 @@ void EngineConverter::SegmentFocusLeftEdge() { SegmentFocusInternal(0); }
 
 void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
                                          const commands::Context& context,
-                                         int delta) {
+                                         int delta, bool is_step_resize) {
   DCHECK(CheckState(PREDICTION | CONVERSION));
   candidate_list_visible_ = false;
   if (CheckState(PREDICTION)) {
@@ -1771,28 +1912,38 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
   commands::Context effective_context_storage;
   const commands::Context& effective_context =
       ResolveContextWithPrecedingText(context, &effective_context_storage);
+  ConversionRequest::Options resize_options;
+  SetRequestType(ConversionRequest::CONVERSION, resize_options);
+  resize_options.is_manual_segment_resize = true;
   const ConversionRequest conversion_request =
       ConversionRequestBuilder()
           .SetComposer(composer)
           .SetRequestView(*request_)
           .SetContextView(effective_context)
           .SetConfigView(*config_)
-          .SetRequestType(ConversionRequest::CONVERSION)
+          .SetOptions(std::move(resize_options))
           .Build();
   const Segment& segment = segments_.conversion_segment(segment_index_);
   const converter::Candidate& candidate = GetSelectedCandidate(segment_index_);
 
-  // For multi-segment candidates with step resize (+/-1), resize based on
-  // the full candidate key length.
-  // e.g. For 2-segment candidate "私の名前は" (key: "わたしのなまえは", 8
-  // chars) when segment(0).key_len() is 4, delta=+1 should target 9 chars
-  // (offset = 9 - 4 = +5) rather than 5 chars (4 + 1).
-  const size_t current_len =
-      (std::abs(delta) == 1 &&
-       candidate.effective_converted_segment_count() > 1 &&
-       !candidate.key.empty())
-          ? Util::CharsLen(candidate.key)
-          : segment.key_len();
+  // For multi-segment candidates with step resize (+/-1), resize based on the
+  // sum of original segment key lengths covered by the selected span rather
+  // than `candidate.key` (whose length can differ from the original raw/kana
+  // key when TYPING_CORRECTION altered character counts, e.g. "tw|ん|き" 4ch ->
+  // "たんき" 3ch).
+  size_t current_len = segment.key_len();
+  if (is_step_resize && candidate.effective_converted_segment_count() > 1) {
+    const size_t span_end = std::min(
+        segment_index_ + candidate.effective_converted_segment_count(),
+        segments_.conversion_segments_size());
+    size_t span_key_len = 0;
+    for (size_t k = segment_index_; k < span_end; ++k) {
+      span_key_len += segments_.conversion_segment(k).key_len();
+    }
+    if (span_key_len > 0) {
+      current_len = span_key_len;
+    }
+  }
 
   // target_len: The desired absolute key length after resizing (+/- delta).
   const int target_len = static_cast<int>(current_len) + delta;
@@ -1870,21 +2021,21 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
 void EngineConverter::SegmentWidthExpand(const composer::Composer& composer,
                                          const commands::Context& context) {
   UpdateLastContext(context, /*preserve_preceding_text=*/true);
-  ResizeSegmentWidth(composer, last_context_, 1);
+  ResizeSegmentWidth(composer, last_context_, 1, /*is_step_resize=*/true);
 }
 
 void EngineConverter::SegmentWidthExpand(const composer::Composer& composer) {
-  ResizeSegmentWidth(composer, last_context_, 1);
+  ResizeSegmentWidth(composer, last_context_, 1, /*is_step_resize=*/true);
 }
 
 void EngineConverter::SegmentWidthShrink(const composer::Composer& composer,
                                          const commands::Context& context) {
   UpdateLastContext(context, /*preserve_preceding_text=*/true);
-  ResizeSegmentWidth(composer, last_context_, -1);
+  ResizeSegmentWidth(composer, last_context_, -1, /*is_step_resize=*/true);
 }
 
 void EngineConverter::SegmentWidthShrink(const composer::Composer& composer) {
-  ResizeSegmentWidth(composer, last_context_, -1);
+  ResizeSegmentWidth(composer, last_context_, -1, /*is_step_resize=*/true);
 }
 
 void EngineConverter::CandidateNext(const composer::Composer& composer) {
@@ -2436,7 +2587,8 @@ size_t EngineConverter::GetConsumedPreeditSize(const size_t index,
     return kConsumedAllCharacters;
   }
   size_t result = 0;
-  for (size_t i = index; i < size; ++i) {
+  const size_t end = index + size;
+  for (size_t i = index; i < end; ++i) {
     const int id = GetCandidateIndexForConverter(i);
     const converter::Candidate& candidate =
         segments_.conversion_segment(i).candidate(id);
@@ -2451,7 +2603,8 @@ bool EngineConverter::MaybePerformCommandCandidate(
     const size_t index, const size_t size, const commands::Context& context) {
   // If a candidate has the command attribute, Cancel is performed
   // instead of Commit after executing the specified action.
-  for (size_t i = index; i < size; ++i) {
+  const size_t end = index + size;
+  for (size_t i = index; i < end; i += GetSegmentSpan(i)) {
     const int id = GetCandidateIndexForConverter(i);
     const converter::Candidate& candidate =
         segments_.conversion_segment(i).candidate(id);
@@ -2635,8 +2788,13 @@ const converter::Candidate& EngineConverter::GetSelectedCandidate(
 }
 
 size_t EngineConverter::GetSegmentSpan(const size_t segment_index) const {
+  const size_t conv_count = segments_.conversion_segments_size();
+  const size_t max_remaining =
+      segment_index < conv_count ? (conv_count - segment_index) : 1;
   const converter::Candidate& candidate = GetSelectedCandidate(segment_index);
-  const size_t count = candidate.effective_converted_segment_count();
+  const size_t count = std::min<size_t>(
+      std::max<size_t>(1, candidate.effective_converted_segment_count()),
+      max_remaining);
   if (segment_index < segment_index_ &&
       segment_index + count > segment_index_) {
     return segment_index_ - segment_index;
@@ -2665,19 +2823,29 @@ void EngineConverter::FillLiveConversionPreedit(
   DCHECK(CheckState(SUGGESTION));
   const bool show_sep =
       config::GruConfigManager::IsShowSegmentSeparatorInLiveConversionEnabled(false);
+  const bool typo_alert_enabled =
+      config::GruConfigManager::IsTypoLiveAlertEnabled(true);
   size_t cursor = 0;
   bool first_segment = true;
   bool any_flagged = false;
+  std::vector<converter::Segments::LiveAlertSpanDiff> active_typo_diffs;
 
   // 1. Render frozen segments
-  for (size_t i = 0; i < live_conversion_frozen_segments_.size(); ++i) {
+  for (size_t i = 0; i < live_conversion_frozen_segments_.size();) {
     const Segment& segment = live_conversion_frozen_segments_[i];
     if (segment.candidates_size() == 0) {
+      ++i;
       continue;
     }
     const converter::Candidate& candidate = segment.candidate(0);
-    std::string normalized_key = TextNormalizer::NormalizeText(segment.key());
+    const size_t span = std::max<size_t>(
+        1, candidate.effective_converted_segment_count());
+    const size_t span_end =
+        std::min(i + span, live_conversion_frozen_segments_.size());
+    std::string normalized_key = TextNormalizer::NormalizeText(
+        (span > 1 && !candidate.key.empty()) ? candidate.key : segment.key());
     if (candidate.value.empty()) {
+      i = span_end;
       continue;
     }
     if (show_sep && !first_segment) {
@@ -2693,28 +2861,19 @@ void EngineConverter::FillLiveConversionPreedit(
     seg->set_key(std::move(normalized_key));
     seg->set_value_length(Util::CharsLen(candidate.value));
     seg->set_value(candidate.value);
-    const bool is_flagged =
-        (i < live_conversion_frozen_flagged_.size() &&
-         live_conversion_frozen_flagged_[i]);
+    bool is_flagged = false;
+    for (size_t j = i; j < span_end; ++j) {
+      if (j < live_conversion_frozen_flagged_.size() &&
+          live_conversion_frozen_flagged_[j]) {
+        is_flagged = true;
+        break;
+      }
+    }
     any_flagged |= is_flagged;
     seg->set_annotation(is_flagged ? commands::Preedit::Segment::HIGHLIGHT
                                    : commands::Preedit::Segment::UNDERLINE);
     cursor += seg->value_length();
-  }
-  if (any_flagged) {
-    preedit->set_is_live_alert(true);
-    for (const auto& diff : live_conversion_frozen_alert_diffs_) {
-      if (diff.zenzai_value == diff.gru_value) {
-        continue;
-      }
-      commands::Preedit::LiveAlertDiff* out_diff =
-          preedit->add_live_alert_diffs();
-      if (!diff.reading.empty()) {
-        out_diff->set_reading(diff.reading);
-      }
-      out_diff->set_zenzai_value(diff.zenzai_value);
-      out_diff->set_gru_value(diff.gru_value);
-    }
+    i = span_end;
   }
 
   bool at_frozen_boundary = !live_conversion_frozen_segments_.empty();
@@ -2727,6 +2886,7 @@ void EngineConverter::FillLiveConversionPreedit(
       continue;
     }
     const converter::Candidate& candidate = GetSelectedCandidate(i);
+    const size_t span = std::max<size_t>(1, GetSegmentSpan(i));
     std::string normalized_key = TextNormalizer::NormalizeText(
         (candidate.effective_converted_segment_count() > 1 &&
          !candidate.key.empty())
@@ -2751,11 +2911,57 @@ void EngineConverter::FillLiveConversionPreedit(
     }
     first_segment = false;
     commands::Preedit::Segment* seg = preedit->add_segment();
+    const bool is_typo_flagged =
+        typo_alert_enabled &&
+        (candidate.attributes & converter::Attribute::TYPING_CORRECTION) != 0;
+    if (is_typo_flagged) {
+      std::string orig_span_key;
+      const size_t end_i =
+          std::min(i + span, segments_.conversion_segments_size());
+      for (size_t k = i; k < end_i; ++k) {
+        orig_span_key.append(
+            TextNormalizer::NormalizeText(segments_.conversion_segment(k).key()));
+      }
+      if (!orig_span_key.empty() && candidate.value != orig_span_key) {
+        active_typo_diffs.push_back(
+            {normalized_key, candidate.value, std::move(orig_span_key), "補正",
+             "原文"});
+      }
+      any_flagged = true;
+    }
     seg->set_key(std::move(normalized_key));
     seg->set_value_length(Util::CharsLen(candidate.value));
     seg->set_value(candidate.value);
-    seg->set_annotation(commands::Preedit::Segment::UNDERLINE);
+    seg->set_annotation(is_typo_flagged ? commands::Preedit::Segment::HIGHLIGHT
+                                        : commands::Preedit::Segment::UNDERLINE);
     cursor += seg->value_length();
+  }
+  if (any_flagged) {
+    preedit->set_is_live_alert(true);
+    auto append_diff = [&](const converter::Segments::LiveAlertSpanDiff& diff) {
+      if (diff.zenzai_value == diff.gru_value) {
+        return;
+      }
+      commands::Preedit::LiveAlertDiff* out_diff =
+          preedit->add_live_alert_diffs();
+      if (!diff.reading.empty()) {
+        out_diff->set_reading(diff.reading);
+      }
+      out_diff->set_zenzai_value(diff.zenzai_value);
+      out_diff->set_gru_value(diff.gru_value);
+      if (!diff.left_label.empty()) {
+        out_diff->set_left_label(diff.left_label);
+      }
+      if (!diff.right_label.empty()) {
+        out_diff->set_right_label(diff.right_label);
+      }
+    };
+    for (const auto& diff : live_conversion_frozen_alert_diffs_) {
+      append_diff(diff);
+    }
+    for (const auto& diff : active_typo_diffs) {
+      append_diff(diff);
+    }
   }
   if (!live_conversion_tail_.empty()) {
     std::string normalized_tail =
@@ -3087,16 +3293,29 @@ size_t EngineConverter::CalculateFrontHalfSegmentsCount(
   }
 
   const double half_chars = static_cast<double>(total_chars) / 2.0;
-  size_t best_k = 1;
+  size_t best_k = 0;
   double min_diff = 1e9;
   size_t cum_chars = 0;
-  for (size_t i = 0; i < m - 1; ++i) {
-    cum_chars += Util::CharsLen(segments.conversion_segment(i).key());
+  for (size_t i = 0; i < m;) {
+    const Segment& seg = segments.conversion_segment(i);
+    const size_t span =
+        seg.candidates_size() > 0
+            ? std::max<size_t>(
+                  1, seg.candidate(0).effective_converted_segment_count())
+            : 1;
+    const size_t next_i = std::min(i + span, m);
+    if (next_i >= m) {
+      break;
+    }
+    for (size_t j = i; j < next_i; ++j) {
+      cum_chars += Util::CharsLen(segments.conversion_segment(j).key());
+    }
     const double diff = std::abs(static_cast<double>(cum_chars) - half_chars);
     if (diff < min_diff) {
       min_diff = diff;
-      best_k = i + 1;
+      best_k = next_i;
     }
+    i = next_i;
   }
   return best_k;
 }
@@ -3148,10 +3367,22 @@ bool EngineConverter::ReviewNewlyFrozenLiveSegments(
       Segment* copy = full_conv_segments.add_segment();
       *copy = hseg;
     }
-    for (size_t i = 0; i < old_reviewed; ++i) {
+    for (size_t i = 0; i < old_reviewed;) {
+      const Segment& old_seg = live_conversion_frozen_segments_[i];
+      const size_t span =
+          old_seg.candidates_size() > 0
+              ? std::max<size_t>(
+                    1, old_seg.candidate(0).effective_converted_segment_count())
+              : 1;
       Segment* copy = full_conv_segments.add_segment();
-      *copy = live_conversion_frozen_segments_[i];
+      *copy = old_seg;
       copy->set_segment_type(Segment::HISTORY);
+      if (span > 1 && copy->candidates_size() > 0 &&
+          !copy->candidate(0).key.empty()) {
+        copy->set_key(copy->candidate(0).key);
+        copy->mutable_candidate(0)->converted_segment_count = 1;
+      }
+      i += std::min(span, old_reviewed - i);
     }
     full_conv_segments.set_preceding_text(segments_.preceding_text());
 
@@ -3162,6 +3393,7 @@ bool EngineConverter::ReviewNewlyFrozenLiveSegments(
     full_options.request_type = ConversionRequest::CONVERSION;
     full_options.base_preedit_offset = Util::CharsLen(already_reviewed_key);
     full_options.skip_zenzai_rewriter = true;
+    full_options.force_live_typo_mode = true;
     const ConversionRequest full_request =
         ConversionRequestBuilder()
             .SetComposer(*effective_composer)
@@ -3215,6 +3447,7 @@ bool EngineConverter::ReviewNewlyFrozenLiveSegments(
       conversion_preferences_.use_history;
   review_options.composer_key_selection = ConversionRequest::CONVERSION_KEY;
   review_options.request_type = ConversionRequest::CONVERSION;
+  review_options.force_live_typo_mode = true;
   const ConversionRequest review_request =
       ConversionRequestBuilder()
           .SetComposer(*effective_composer)
@@ -3229,7 +3462,47 @@ bool EngineConverter::ReviewNewlyFrozenLiveSegments(
   const bool any_new_flagged = converter_->ReviewLiveAutoCommit(
       review_request, old_reviewed, active_right_context,
       &review_segments, &new_flagged);
-  if (full_conv_applied || any_new_flagged) {
+  const bool typo_alert_enabled =
+      config::GruConfigManager::IsTypoLiveAlertEnabled(true);
+  bool any_typo_flagged = false;
+  std::vector<converter::Segments::LiveAlertSpanDiff> typo_alert_diffs;
+  if (typo_alert_enabled) {
+    if (new_flagged.size() < review_segments.conversion_segments_size()) {
+      new_flagged.resize(review_segments.conversion_segments_size(), false);
+    }
+    for (size_t i = old_reviewed;
+         i < review_segments.conversion_segments_size();) {
+      const Segment& conv_seg = review_segments.conversion_segment(i);
+      if (conv_seg.candidates_size() == 0) {
+        ++i;
+        continue;
+      }
+      const converter::Candidate& cand0 = conv_seg.candidate(0);
+      const size_t span =
+          std::max<size_t>(1, cand0.effective_converted_segment_count());
+      const size_t span_end =
+          std::min(i + span, review_segments.conversion_segments_size());
+      if ((cand0.attributes & converter::Attribute::TYPING_CORRECTION) != 0) {
+        std::string orig_span_key;
+        for (size_t k = i; k < span_end; ++k) {
+          orig_span_key.append(TextNormalizer::NormalizeText(
+              review_segments.conversion_segment(k).key()));
+          new_flagged[k] = true;
+        }
+        const std::string reading = TextNormalizer::NormalizeText(
+            (span > 1 && !cand0.key.empty()) ? cand0.key : conv_seg.key());
+        if (!cand0.value.empty() && !orig_span_key.empty() &&
+            cand0.value != orig_span_key) {
+          typo_alert_diffs.push_back(
+              {reading, cand0.value, std::move(orig_span_key), "補正", "原文"});
+        }
+        any_typo_flagged = true;
+      }
+      i = span_end;
+    }
+  }
+  const bool combined_new_flagged = any_new_flagged || any_typo_flagged;
+  if (full_conv_applied || combined_new_flagged) {
     std::vector<bool> old_flagged = std::move(live_conversion_frozen_flagged_);
     live_conversion_frozen_segments_.clear();
     live_conversion_frozen_flagged_.clear();
@@ -3245,7 +3518,7 @@ bool EngineConverter::ReviewNewlyFrozenLiveSegments(
       const bool was_flagged =
           (i < old_reviewed && i < old_flagged.size() && old_flagged[i]);
       const bool is_flagged =
-          (any_new_flagged && i < new_flagged.size() && new_flagged[i]);
+          (combined_new_flagged && i < new_flagged.size() && new_flagged[i]);
       live_conversion_frozen_flagged_.push_back(was_flagged || is_flagged);
     }
 
@@ -3297,7 +3570,9 @@ bool EngineConverter::ReviewNewlyFrozenLiveSegments(
         const Segment& conv_seg = review_segments.conversion_segment(i);
         const bool is_flagged =
             (i < new_flagged.size() && new_flagged[i]);
-        if (!is_flagged || conv_seg.candidates_size() < 2) {
+        if (!is_flagged || conv_seg.candidates_size() < 2 ||
+            (conv_seg.candidate(0).attributes &
+             converter::Attribute::TYPING_CORRECTION) != 0) {
           flush();
           continue;
         }
@@ -3314,9 +3589,12 @@ bool EngineConverter::ReviewNewlyFrozenLiveSegments(
       }
       flush();
     }
+    for (auto& td : typo_alert_diffs) {
+      live_conversion_frozen_alert_diffs_.push_back(std::move(td));
+    }
   }
   live_conversion_reviewed_count_ = live_conversion_frozen_segments_.size();
-  return any_new_flagged;
+  return combined_new_flagged;
 }
 
 bool EngineConverter::PopPendingAutoCommit(
@@ -3352,10 +3630,22 @@ bool EngineConverter::PopPendingAutoCommit(
 
   std::string committed_value;
   std::string committed_key;
-  for (const Segment& seg : live_conversion_frozen_segments_) {
+  size_t logical_frozen_segs = 0;
+  for (size_t i = 0; i < live_conversion_frozen_segments_.size();) {
+    const Segment& seg = live_conversion_frozen_segments_[i];
     if (seg.candidates_size() > 0) {
-      committed_value += seg.candidate(0).value;
-      committed_key += seg.key();
+      const converter::Candidate& cand = seg.candidate(0);
+      const size_t span =
+          std::max<size_t>(1, cand.effective_converted_segment_count());
+      if (!cand.value.empty()) {
+        committed_value += cand.value;
+        committed_key +=
+            (span > 1 && !cand.key.empty()) ? cand.key : std::string(seg.key());
+      }
+      ++logical_frozen_segs;
+      i += std::min(span, live_conversion_frozen_segments_.size() - i);
+    } else {
+      ++i;
     }
   }
 
@@ -3395,7 +3685,7 @@ bool EngineConverter::PopPendingAutoCommit(
            converter::Attribute::NO_SUGGEST_LEARNING);
     }
   }
-  std::vector<size_t> cand_indices(commit_segments.conversion_segments_size(), 0);
+  std::vector<size_t> cand_indices(logical_frozen_segs, 0);
   converter_->CommitSegments(&commit_segments, cand_indices);
   // Keep in-session Segment::HISTORY context via FinishConversion while
   // blocking persistent model/history updates from unconfirmed auto-commits.
@@ -3417,7 +3707,7 @@ bool EngineConverter::PopPendingAutoCommit(
           .SetConfigView(*config_)
           .SetOptions(std::move(finish_options))
           .Build();
-  const size_t total_segs = live_conversion_frozen_segments_.size();
+  const size_t total_segs = logical_frozen_segs;
   converter_->FinishConversion(finish_request, &commit_segments);
   if (commit_segments.conversion_segments_size() == 0 &&
       commit_segments.history_segments_size() > 0) {

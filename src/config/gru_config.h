@@ -130,6 +130,33 @@ struct GruPenaltyConfig {
   double zenzai_instant_boost = 4.0;
   std::string zenzai_user_ngram_path = "";
 
+  // Romaji typo detection and correction configuration
+  bool enable_typo_correction = true;
+  bool enable_live_typo_correction = true;
+  bool enable_typo_context_detection = false;
+  bool enable_typo_live_alert = true;
+  int32_t typo_max_edit_distance = 2;
+  double typo_edit_cost_weight = 2400.0;
+  int32_t typo_trigger_viterbi_cost = 5000;
+  double typo_context_trigger_log_prob_per_char = -3.4;
+  double typo_auto_fix_margin = 1800.0;
+  double typo_alert_margin = 600.0;
+  double typo_suggest_margin = 1500.0;
+  int32_t typo_live_budget_ms = 5;
+  int32_t typo_max_viterbi_candidates_live = 4;
+  int32_t typo_max_viterbi_candidates_conv = 8;
+  bool typo_enable_zenzai_refinement = true;
+  // Stage 1: Physical keyboard layout used for key adjacency distances
+  // ("qwerty", "dvorak", "colemak", "onishi", or "custom").
+  std::string typo_keyboard_layout = "qwerty";
+  // 3-row key specification for "custom" physical layout, separated by '|' or
+  // newlines (e.g. "qwertyuiop|asdfghjkl;|zxcvbnm,./").
+  std::string typo_custom_keyboard_rows = "";
+  // Stage 2: Optional manual overrides for custom romaji table key roles.
+  // Empty string means auto-detect from the active composer::Table.
+  std::string typo_custom_vowel_keys = "";
+  std::string typo_custom_yoon_keys = "";
+
   // Profile overrides: profile_name -> profile_specific_config
   std::map<std::string, GruPenaltyConfig> profiles;
 
@@ -428,6 +455,12 @@ class GruConfigManager {
   // Fast (1-second throttled mtime check) query for whether conversion stats
   // recording is enabled in mozenz_config.ini.
   static bool IsConversionStatsEnabled(
+      bool flag_default = true,
+      const std::string& explicit_config_path = "");
+
+  // Fast (1-second throttled mtime check) query for whether live-conversion
+  // typo alert highlighting is enabled in mozenz_config.ini.
+  static bool IsTypoLiveAlertEnabled(
       bool flag_default = true,
       const std::string& explicit_config_path = "");
 

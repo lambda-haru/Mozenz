@@ -772,7 +772,67 @@ QWidget* ConfigDialog::BuildAiLivePage() {
         MarkDirty();
       });
 
-  // Section 3: English fallback & Suggestions
+  // Section 3: Automatic Typo Correction
+  layout->addWidget(CreateSectionTitleLabel(
+      LText(is_ja_, "タイプミス自動修正", "Automatic Typo Correction"), body));
+  auto* typo_card = new SettingCard(body);
+
+  typo_card->AddToggleRow(
+      LText(is_ja_, "ローマ字打ち間違いを自動修正（変換時）",
+            "Auto-correct Romaji typing mistakes on conversion"),
+      LText(is_ja_,
+            "未変換の子音残り（例: tnki→てんき）や隣接キー誤打鍵を変換候補に自動補正します",
+            "Fix unconverted consonants (e.g. tnki -> てんき) and adjacent-key slips"),
+      &typo_correction_toggle_);
+  typo_correction_toggle_->setObjectName(QStringLiteral("TypoCorrectionToggle"));
+
+  typo_card->AddToggleRow(
+      LText(is_ja_, "ライブ変換中も明確な打鍵ミスを自動修正",
+            "Auto-correct clear typos during Live Conversion"),
+      LText(is_ja_,
+            "未変換ASCII残りや同子音連打（tん・っっ等）をライブ変換中にも自動修正します（通常のひらがな文脈書き換えは行いません）",
+            "Fix obvious structural typos (e.g. tん, っっ) while typing live; valid hiragana context is never rewritten"),
+      &live_typo_correction_toggle_);
+  live_typo_correction_toggle_->setObjectName(
+      QStringLiteral("LiveTypoCorrectionToggle"));
+
+  typo_card->AddToggleRow(
+      LText(is_ja_, "文脈からひらがな誤打鍵も修正提案（Space変換）",
+            "Suggest contextual hiragana typo fixes on Space conversion"),
+      LText(is_ja_,
+            "かなとして読める誤打鍵（例: かな漢字のへんきん→変換）を文脈スコアで候補に提示します（オンのまま意図しない修正が多い場合はオフにしてください）",
+            "Suggest replacements for valid-looking hiragana typos using context (turn off if over-correcting)"),
+      &typo_context_detection_toggle_);
+  typo_context_detection_toggle_->setObjectName(
+      QStringLiteral("TypoContextDetectionToggle"));
+
+  layout->addWidget(typo_card);
+
+  QObject::connect(typo_correction_toggle_, &ToggleSwitch::toggled, this,
+                   [this](bool checked) {
+                     if (is_populating_ui_) return;
+                     MutableActiveProfile(&state_)->enable_typo_correction =
+                         checked;
+                     UpdateConditionalControlStates();
+                     MarkDirty();
+                   });
+  QObject::connect(
+      live_typo_correction_toggle_, &ToggleSwitch::toggled, this,
+      [this](bool checked) {
+        if (is_populating_ui_) return;
+        MutableActiveProfile(&state_)->enable_live_typo_correction = checked;
+        MarkDirty();
+      });
+  QObject::connect(
+      typo_context_detection_toggle_, &ToggleSwitch::toggled, this,
+      [this](bool checked) {
+        if (is_populating_ui_) return;
+        MutableActiveProfile(&state_)->enable_typo_context_detection =
+            checked;
+        MarkDirty();
+      });
+
+  // Section 4: English fallback & Suggestions
   layout->addWidget(CreateSectionTitleLabel(
       LText(is_ja_, "英語自動変換・入力予測",
             "English Auto-Fallback & Suggestions"),
@@ -1380,6 +1440,12 @@ void ConfigDialog::PopulateProfileRelatedUi() {
       DetectComputeTier(state_.root_gru_config, prof, model_avail_);
   UpdateComputeTierDisplay(tier);
 
+  typo_correction_toggle_->SetCheckedImmediate(prof.enable_typo_correction);
+  live_typo_correction_toggle_->SetCheckedImmediate(
+      prof.enable_live_typo_correction);
+  typo_context_detection_toggle_->SetCheckedImmediate(
+      prof.enable_typo_context_detection);
+
   UpdateBundledBadgeAndToggle(
       english_fallback_toggle_, english_fallback_badge_,
       GetEnglishFallbackState(state_.root_gru_config, prof), is_ja_);
@@ -1487,6 +1553,10 @@ void ConfigDialog::UpdateConditionalControlStates() {
   const bool live_on = live_conversion_toggle_->isChecked();
   live_auto_commit_toggle_->setEnabled(live_on);
   separator_live_toggle_->setEnabled(live_on);
+
+  const bool typo_on = typo_correction_toggle_->isChecked();
+  live_typo_correction_toggle_->setEnabled(typo_on && live_on);
+  typo_context_detection_toggle_->setEnabled(typo_on);
 
   const bool en_on =
       GetEnglishFallbackState(state_.root_gru_config, ActiveProfile(state_)) !=

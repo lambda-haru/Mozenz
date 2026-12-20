@@ -45,8 +45,10 @@
 #include "absl/time/time.h"
 #include "config/gru_config.h"
 #include "converter/segments.h"
+#include "dictionary/dictionary_interface.h"
 #include "request/conversion_request.h"
 #include "rewriter/rewriter_interface.h"
+#include "rewriter/typo_corrector.h"
 
 ABSL_DECLARE_FLAG(bool, enable_gru_rewriter);
 ABSL_DECLARE_FLAG(bool, enable_gru_resegmentation);
@@ -149,6 +151,20 @@ class GruRewriter : public RewriterInterface {
   void set_user_boundary_history_callback(UserBoundaryHistoryCallback callback) {
     absl::MutexLock l(callback_mutex_);
     user_boundary_history_callback_ = std::move(callback);
+  }
+
+  void set_dictionary(const dictionary::DictionaryInterface* dictionary) {
+    if (typo_corrector_) {
+      typo_corrector_->set_dictionary(dictionary);
+    }
+  }
+
+  TypoCorrectSpanResult EvaluateTypoCorrectionForSpan(
+      const ConversionRequest& request, const Segments& segments,
+      size_t seg_start, size_t seg_end, bool force_stage2_trigger) const;
+
+  TypoCorrector* mutable_typo_corrector() const {
+    return typo_corrector_.get();
   }
 
   float last_confidence_margin() const {
@@ -286,6 +302,7 @@ class GruRewriter : public RewriterInterface {
       ABSL_GUARDED_BY(callback_mutex_);
 
   const ImmutableConverterInterface* immutable_converter_ = nullptr;
+  std::unique_ptr<TypoCorrector> typo_corrector_;
 };
 
 }  // namespace mozc
