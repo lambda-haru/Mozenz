@@ -35,6 +35,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -513,6 +514,63 @@ TableProfile BuildTableProfile(const composer::Table& table,
       lookup_is("e", "え") && lookup_is("o", "お") && lookup_is("ka", "か");
 
   return profile;
+}
+
+std::shared_ptr<const TableProfile> GetCachedTableProfile(
+    const std::shared_ptr<const composer::Table>& table,
+    absl::string_view custom_vowel_keys, absl::string_view custom_yoon_keys) {
+  if (!table) {
+    return std::make_shared<TableProfile>();
+  }
+  struct CachedEntry {
+    std::weak_ptr<const composer::Table> table_weak;
+    std::string custom_vowel_keys;
+    std::string custom_yoon_keys;
+    std::shared_ptr<const TableProfile> profile;
+  };
+  static absl::NoDestructor<absl::Mutex> kCacheMutex;
+  static absl::NoDestructor<std::vector<CachedEntry>> kCache;
+
+  {
+    absl::MutexLock lock(*kCacheMutex);
+    for (auto it = kCache->begin(); it != kCache->end();) {
+      auto locked = it->table_weak.lock();
+      if (!locked) {
+        it = kCache->erase(it);
+        continue;
+      }
+      if (locked == table && it->custom_vowel_keys == custom_vowel_keys &&
+          it->custom_yoon_keys == custom_yoon_keys) {
+        return it->profile;
+      }
+      ++it;
+    }
+  }
+
+  auto built = std::make_shared<TableProfile>(
+      BuildTableProfile(*table, custom_vowel_keys, custom_yoon_keys));
+
+  {
+    absl::MutexLock lock(*kCacheMutex);
+    for (auto it = kCache->begin(); it != kCache->end();) {
+      auto locked = it->table_weak.lock();
+      if (!locked) {
+        it = kCache->erase(it);
+        continue;
+      }
+      if (locked == table && it->custom_vowel_keys == custom_vowel_keys &&
+          it->custom_yoon_keys == custom_yoon_keys) {
+        return it->profile;
+      }
+      ++it;
+    }
+    if (kCache->size() >= 16) {
+      kCache->erase(kCache->begin());
+    }
+    kCache->push_back(CachedEntry{table, std::string(custom_vowel_keys),
+                                  std::string(custom_yoon_keys), built});
+  }
+  return built;
 }
 
 const dictionary::EnglishDictionary& GetSharedEnglishDictionary() {
@@ -2052,8 +2110,9 @@ TypoCorrectSpanResult TypoCorrector::CorrectSegmentSpan(
   if (!table) {
     table = composer::Table::GetSharedDefaultTable();
   }
-  const TableProfile profile = BuildTableProfile(
-      *table, opts.custom_vowel_keys, opts.custom_yoon_keys);
+  const std::shared_ptr<const TableProfile> profile_ptr = GetCachedTableProfile(
+      table, opts.custom_vowel_keys, opts.custom_yoon_keys);
+  const TableProfile& profile = *profile_ptr;
   if (IsCodeOrUrlSessionRaw(request, profile)) {
     return res;
   }
@@ -2525,8 +2584,9 @@ bool TypoCorrector::ApplyConversionCorrections(
   if (!table) {
     table = composer::Table::GetSharedDefaultTable();
   }
-  const TableProfile profile = BuildTableProfile(
-      *table, opts.custom_vowel_keys, opts.custom_yoon_keys);
+  const std::shared_ptr<const TableProfile> profile_ptr = GetCachedTableProfile(
+      table, opts.custom_vowel_keys, opts.custom_yoon_keys);
+  const TableProfile& profile = *profile_ptr;
   if (IsCodeOrUrlSessionRaw(request, profile)) {
     return false;
   }

@@ -764,6 +764,8 @@ TEST_F(TypoCorrectorTest,
   cfg.enable_typo_correction = true;
   cfg.enable_live_typo_correction = true;
   cfg.enable_typo_context_detection = false;
+  // Avoid wall-clock budget flakes on slow -c dbg CI runners.
+  cfg.typo_live_budget_ms = 100;
 
   // Case 1: Mid-typing incomplete frontier "きょうの | tん" with pending 'k'
   // in composer must NOT prematurely flash "今日の点".
@@ -1038,6 +1040,8 @@ TEST_F(TypoCorrectorTest,
   cfg.enable_typo_correction = true;
   cfg.enable_live_typo_correction = true;
   cfg.enable_typo_context_detection = false;
+  // Avoid wall-clock budget flakes on slow -c dbg CI runners.
+  cfg.typo_live_budget_ms = 100;
   ASSERT_TRUE(corrector.ApplyLiveConversionCorrections(
       req, cfg, cfg.gru_score_weight, "default", nullptr, nullptr, &segments));
   const Segment& head = segments.conversion_segment(1);

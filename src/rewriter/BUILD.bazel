@@ -2043,7 +2043,7 @@ mozc_cc_binary(
         "//converter:immutable_converter",
         "//converter:segments",
         "//data_manager/oss:oss_data_manager",
-        "//engine:engine",
+        "//engine",
         "//engine:modules",
         "//gru_scorer",
         "//gru_scorer:charindex",
