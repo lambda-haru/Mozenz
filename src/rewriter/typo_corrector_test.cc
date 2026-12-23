@@ -31,6 +31,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <optional>
@@ -1218,6 +1220,17 @@ TEST_F(TypoCorrectorTest,
 
 TEST_F(TypoCorrectorTest,
        LiveConversionFinishRecordsSuppressionInTypoCorrector) {
+  // Avoid wall-clock budget flakes on slow -c dbg CI runners (default is 5ms).
+  const std::filesystem::path temp_config =
+      std::filesystem::path(::testing::TempDir()) /
+      "typo_live_suppression_test.ini";
+  {
+    std::ofstream ofs(temp_config);
+    ASSERT_TRUE(ofs.is_open());
+    ofs << "typo_live_budget_ms = 100\n";
+  }
+  absl::SetFlag(&FLAGS_gru_config_path, temp_config.string());
+
   auto imm = std::make_unique<StubImmutableConverter>();
   imm->RegisterReading("てすと", {{"テスト", 3500, 3000}});
   GruRewriter gru(imm.get());
@@ -1262,6 +1275,9 @@ TEST_F(TypoCorrectorTest,
   orig2->wcost = 20000;
   orig2->cost = 20000;
   EXPECT_FALSE(gru.Rewrite(req, &segs2));
+
+  std::error_code ec;
+  std::filesystem::remove(temp_config, ec);
 }
 
 TEST_F(TypoCorrectorTest,
@@ -1858,6 +1874,8 @@ TEST_F(TypoCorrectorTest,
   cfg.enable_live_typo_correction = true;
   cfg.enable_typo_context_detection = false;
   cfg.typo_keyboard_layout = "qwerty";
+  // Avoid wall-clock budget flakes on slow -c dbg CI runners.
+  cfg.typo_live_budget_ms = 100;
 
   // 1) Isolated 2-char unconverted consonant cluster ("tsくえ" -> "つくえ" ->
   // "机"): MUST promote to Top-1 in both Normal and Live conversion.
