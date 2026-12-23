@@ -64,42 +64,45 @@ private struct FlowRowLayout: Layout {
     var usedWidth: CGFloat = 0
 
     for subview in subviews {
-      let size = subview.sizeThatFits(.unspecified)
-      if curX > 0 && curX + size.width > maxWidth {
+      let rawSize = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+      let itemWidth = min(rawSize.width, maxWidth)
+      if curX > 0 && curX + itemWidth > maxWidth {
         usedWidth = max(usedWidth, curX - horizontalSpacing)
         curY += rowHeight + verticalSpacing
         curX = 0
         rowHeight = 0
       }
-      curX += size.width + horizontalSpacing
-      rowHeight = max(rowHeight, size.height)
+      curX += itemWidth + horizontalSpacing
+      rowHeight = max(rowHeight, rawSize.height)
     }
     if curX > 0 {
       usedWidth = max(usedWidth, curX - horizontalSpacing)
     }
-    return CGSize(width: usedWidth, height: curY + rowHeight)
+    return CGSize(width: min(maxWidth, usedWidth), height: curY + rowHeight)
   }
 
   func placeSubviews(
     in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
   ) {
+    let maxWidth = max(1, bounds.width)
     var curX = bounds.minX
     var curY = bounds.minY
     var rowHeight: CGFloat = 0
 
     for subview in subviews {
-      let size = subview.sizeThatFits(.unspecified)
-      if curX > bounds.minX && curX + size.width > bounds.maxX + 0.5 {
+      let rawSize = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+      let itemWidth = min(rawSize.width, maxWidth)
+      if curX > bounds.minX && curX + itemWidth > bounds.maxX + 0.5 {
         curY += rowHeight + verticalSpacing
         curX = bounds.minX
         rowHeight = 0
       }
       subview.place(
         at: CGPoint(x: curX, y: curY),
-        proposal: ProposedViewSize(size)
+        proposal: ProposedViewSize(width: itemWidth, height: rawSize.height)
       )
-      curX += size.width + horizontalSpacing
-      rowHeight = max(rowHeight, size.height)
+      curX += itemWidth + horizontalSpacing
+      rowHeight = max(rowHeight, rawSize.height)
     }
   }
 }
@@ -176,22 +179,22 @@ private struct LiveAlertSwiftUIView: View {
   private var preeditAttributedString: AttributedString {
     var result = AttributedString()
     let highlightBg = isDark
-      ? NSColor(srgbRed: 245 / 255, green: 158 / 255, blue: 11 / 255, alpha: 1)
-      : NSColor(srgbRed: 252 / 255, green: 211 / 255, blue: 77 / 255, alpha: 1)
-    let highlightFg = NSColor(srgbRed: 17 / 255, green: 24 / 255, blue: 39 / 255, alpha: 1)
+      ? Color(red: 245 / 255, green: 158 / 255, blue: 11 / 255)
+      : Color(red: 252 / 255, green: 211 / 255, blue: 77 / 255)
+    let highlightFg = Color(red: 17 / 255, green: 24 / 255, blue: 39 / 255)
     let normalFg = isDark
-      ? NSColor(srgbRed: 244 / 255, green: 244 / 255, blue: 245 / 255, alpha: 1)
-      : NSColor(srgbRed: 17 / 255, green: 24 / 255, blue: 39 / 255, alpha: 1)
+      ? Color(red: 244 / 255, green: 244 / 255, blue: 245 / 255)
+      : Color(red: 17 / 255, green: 24 / 255, blue: 39 / 255)
 
     for seg in model.segments {
       var part = AttributedString(seg.text)
-      part.underlineStyle = .single
-      part.font = .system(size: 14)
+      part.swiftUI.underlineStyle = .single
+      part.swiftUI.font = .system(size: 14)
       if seg.isHighlighted {
-        part.backgroundColor = highlightBg
-        part.foregroundColor = highlightFg
+        part.swiftUI.backgroundColor = highlightBg
+        part.swiftUI.foregroundColor = highlightFg
       } else {
-        part.foregroundColor = normalFg
+        part.swiftUI.foregroundColor = normalFg
       }
       result.append(part)
     }
@@ -217,12 +220,15 @@ private struct LiveAlertSwiftUIView: View {
         .frame(maxWidth: 420, alignment: .leading)
       }
 
-      Text(preeditAttributedString)
-        .frame(maxWidth: 420, alignment: .leading)
-        .fixedSize(horizontal: false, vertical: true)
+      if !model.segments.isEmpty {
+        Text(preeditAttributedString)
+          .frame(maxWidth: 420, alignment: .leading)
+          .fixedSize(horizontal: false, vertical: true)
+      }
     }
     .padding(.horizontal, 12)
     .padding(.vertical, 8)
+    .frame(maxWidth: 444, alignment: .leading)
     .background(
       RoundedRectangle(cornerRadius: 10)
         .fill(
@@ -240,34 +246,30 @@ private struct LiveAlertSwiftUIView: View {
           lineWidth: 2
         )
     )
-    .fixedSize()
+    .fixedSize(horizontal: false, vertical: true)
   }
 }
 
 @MainActor
 @objc(MoGRULiveAlertView)
 public final class MoGRULiveAlertView: NSView {
-  private let model = LiveAlertModel()
-  private let hostingView: NSHostingView<LiveAlertSwiftUIView>
+  private let model: LiveAlertModel
+  private lazy var hostingView = NSHostingView(
+    rootView: LiveAlertSwiftUIView(model: model)
+  )
 
   public override init(frame frameRect: NSRect) {
-    hostingView = NSHostingView(rootView: LiveAlertSwiftUIView(model: model))
+    let model = LiveAlertModel()
+    self.model = model
     super.init(frame: frameRect)
-    hostingView.translatesAutoresizingMaskIntoConstraints = false
+    hostingView.autoresizingMask = [.width, .height]
+    hostingView.frame = bounds
     addSubview(hostingView)
-    NSLayoutConstraint.activate([
-      hostingView.leadingAnchor.constraint(equalTo: leadingAnchor),
-      hostingView.trailingAnchor.constraint(equalTo: trailingAnchor),
-      hostingView.topAnchor.constraint(equalTo: topAnchor),
-      hostingView.bottomAnchor.constraint(equalTo: bottomAnchor),
-    ])
   }
 
-  required init?(coder: NSCoder) {
-    fatalError("init(coder:) has not been implemented")
+  public required init?(coder: NSCoder) {
+    return nil
   }
-
-  public override var isFlipped: Bool { true }
 
   @objc public func update(
     diffs: [MoGRULiveAlertDiffItem],
@@ -275,9 +277,12 @@ public final class MoGRULiveAlertView: NSView {
   ) {
     model.diffs = diffs
     model.segments = segments
+    hostingView.invalidateIntrinsicContentSize()
+    hostingView.needsLayout = true
   }
 
   @objc public var preferredSize: NSSize {
-    hostingView.fittingSize
+    hostingView.layoutSubtreeIfNeeded()
+    return hostingView.fittingSize
   }
 }

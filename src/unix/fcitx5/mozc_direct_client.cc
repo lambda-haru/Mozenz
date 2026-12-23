@@ -1,21 +1,29 @@
 #include "unix/fcitx5/mozc_direct_client.h"
 
-#include <Fcitx5/Utils/fcitx-utils/macros.h>
+#include <fcitx-utils/macros.h>
 #include <sys/stat.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <utility>
 
+#include "absl/base/no_destructor.h"
 #include "absl/flags/declare.h"
 #include "absl/flags/flag.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
+#include "absl/strings/str_cat.h"
+#include "absl/time/clock.h"
+#include "absl/time/time.h"
 #include "base/config_file_stream.h"
+#include "base/process.h"
 #include "config/config_handler.h"
+#include "config/gru_config.h"
 #include "data_manager/oss/oss_data_manager.h"
 #include "engine/engine.h"
 #include "protocol/commands.pb.h"
@@ -25,60 +33,151 @@
 #include "unix/fcitx5/mozc_client_interface.h"
 
 ABSL_DECLARE_FLAG(bool, enable_gru_rewriter);
-ABSL_DECLARE_FLAG(bool, show_gru_score);
-ABSL_DECLARE_FLAG(bool, enable_live_conversion);
+ABSL_DECLARE_FLAG(std::string, gru_model_path);
+ABSL_DECLARE_FLAG(std::string, gru_chardata_path);
 ABSL_DECLARE_FLAG(bool, enable_zenzai_rewriter);
+ABSL_DECLARE_FLAG(std::string, zenzai_model_path);
+ABSL_DECLARE_FLAG(std::string, zenzai_engine_mode);
+ABSL_DECLARE_FLAG(std::string, gru_user_model_path);
+ABSL_DECLARE_FLAG(double, gru_score_weight);
+ABSL_DECLARE_FLAG(bool, enable_gru_auto_alpha);
+ABSL_DECLARE_FLAG(bool, show_gru_score);
+ABSL_DECLARE_FLAG(bool, enable_gru_resegmentation);
+ABSL_DECLARE_FLAG(int32_t, gru_resegment_cost_threshold);
+ABSL_DECLARE_FLAG(bool, enable_live_conversion);
+ABSL_DECLARE_FLAG(bool, enable_gru_online_learning);
 
 namespace fcitx {
 
 namespace {
 
-std::unique_ptr<mozc::SessionHandler> CreateSessionHandler() {
+void SyncGruFlagsFromConfig() {
+  const mozc::GruPenaltyConfig cfg =
+      mozc::config::GruConfigManager::LoadConfig();
   absl::SetFlag(&FLAGS_enable_gru_rewriter, true);
-  absl::SetFlag(&FLAGS_show_gru_score, false);
+  absl::SetFlag(&FLAGS_gru_model_path, "");
+  absl::SetFlag(&FLAGS_gru_chardata_path, "");
+  absl::SetFlag(&FLAGS_gru_user_model_path, "");
+  absl::SetFlag(&FLAGS_gru_score_weight, cfg.gru_score_weight);
+  absl::SetFlag(&FLAGS_enable_gru_auto_alpha, true);
+  absl::SetFlag(&FLAGS_show_gru_score, cfg.show_gru_score);
+  absl::SetFlag(&FLAGS_enable_gru_resegmentation, cfg.enable_resegmentation);
+  absl::SetFlag(&FLAGS_gru_resegment_cost_threshold,
+                static_cast<int32_t>(cfg.resegment_threshold));
   absl::SetFlag(&FLAGS_enable_live_conversion, true);
+  absl::SetFlag(&FLAGS_enable_gru_online_learning, cfg.enable_online_learning);
   absl::SetFlag(&FLAGS_enable_zenzai_rewriter, true);
+  absl::SetFlag(&FLAGS_zenzai_model_path, "");
+  absl::SetFlag(&FLAGS_zenzai_engine_mode, "");
+}
+
+std::unique_ptr<mozc::SessionHandler> CreateSessionHandler() {
+  SyncGruFlagsFromConfig();
   auto engine =
       mozc::Engine::CreateEngine(std::make_unique<mozc::oss::OssDataManager>());
-  DCHECK_OK(engine);
-  auto result =
-      std::make_unique<mozc::SessionHandler>(std::move(engine.value()));
-  return result;
+  CHECK_OK(engine);
+  return std::make_unique<mozc::SessionHandler>(std::move(engine.value()));
 }
 
 mozc::SessionHandler* GetSessionHandler() {
-  static std::unique_ptr<mozc::SessionHandler> g_session_handler =
-      CreateSessionHandler();
-  return g_session_handler.get();
+  static absl::NoDestructor<std::unique_ptr<mozc::SessionHandler>>
+      g_session_handler(CreateSessionHandler());
+  return g_session_handler->get();
 }
 
-bool MaybeReloadConfig() {
-  static uint64_t last_mtime = 0;
-  const std::string config_path =
-      mozc::ConfigFileStream::GetFileName("user://config1.db");
-  struct stat st;
-  if (::stat(config_path.c_str(), &st) == 0) {
-    const uint64_t mtime = static_cast<uint64_t>(st.st_mtime);
-    if (last_mtime != 0 && mtime != last_mtime) {
-      last_mtime = mtime;
-      mozc::config::ConfigHandler::Reload();
-      mozc::commands::Command reload_cmd;
-      reload_cmd.mutable_input()->set_type(mozc::commands::Input::RELOAD);
-      GetSessionHandler()->EvalCommand(&reload_cmd);
-      return true;
+struct DirectConfigWatchState {
+  std::mutex mutex;
+  std::string config_path;
+  absl::Time last_check = absl::InfinitePast();
+  bool has_stat = false;
+  time_t last_mtime_sec = 0;
+  long last_mtime_nsec = 0;
+  std::atomic<uint64_t> generation{1};
+};
+
+DirectConfigWatchState& GetConfigWatchState() {
+  static absl::NoDestructor<DirectConfigWatchState> state;
+  return *state;
+}
+
+uint64_t MaybeReloadConfig(bool force) {
+  auto& state = GetConfigWatchState();
+  const absl::Time now = absl::Now();
+  if (!force) {
+    // Fast path: skip locking/stat within the 500ms throttle window.
+    std::lock_guard<std::mutex> lock(state.mutex);
+    if (state.last_check != absl::InfinitePast() &&
+        (now - state.last_check) < absl::Milliseconds(500)) {
+      return state.generation.load(std::memory_order_acquire);
     }
-    last_mtime = mtime;
+    state.last_check = now;
+    if (state.config_path.empty()) {
+      state.config_path =
+          mozc::ConfigFileStream::GetFileName("user://config1.db");
+    }
+    struct stat st;
+    if (::stat(state.config_path.c_str(), &st) == 0) {
+      const time_t sec = st.st_mtim.tv_sec;
+      const long nsec = st.st_mtim.tv_nsec;
+      const bool changed =
+          !state.has_stat || sec != state.last_mtime_sec ||
+          nsec != state.last_mtime_nsec;
+      const bool first_seen = !state.has_stat;
+      state.has_stat = true;
+      state.last_mtime_sec = sec;
+      state.last_mtime_nsec = nsec;
+      if (changed && !first_seen) {
+        mozc::config::GruConfigManager::InvalidateConfigCache();
+        SyncGruFlagsFromConfig();
+        mozc::config::ConfigHandler::Reload();
+        mozc::commands::Command reload_cmd;
+        reload_cmd.mutable_input()->set_type(mozc::commands::Input::RELOAD);
+        GetSessionHandler()->EvalCommand(&reload_cmd);
+        return state.generation.fetch_add(1, std::memory_order_acq_rel) + 1;
+      }
+      if (first_seen) {
+        mozc::config::ConfigHandler::Reload();
+        return state.generation.fetch_add(1, std::memory_order_acq_rel) + 1;
+      }
+    }
+    return state.generation.load(std::memory_order_acquire);
   }
-  return false;
+
+  std::lock_guard<std::mutex> lock(state.mutex);
+  state.last_check = now;
+  if (state.config_path.empty()) {
+    state.config_path =
+        mozc::ConfigFileStream::GetFileName("user://config1.db");
+  }
+  struct stat st;
+  if (::stat(state.config_path.c_str(), &st) == 0) {
+    state.has_stat = true;
+    state.last_mtime_sec = st.st_mtim.tv_sec;
+    state.last_mtime_nsec = st.st_mtim.tv_nsec;
+  }
+  mozc::config::GruConfigManager::InvalidateConfigCache();
+  SyncGruFlagsFromConfig();
+  mozc::config::ConfigHandler::Reload();
+  mozc::commands::Command reload_cmd;
+  reload_cmd.mutable_input()->set_type(mozc::commands::Input::RELOAD);
+  GetSessionHandler()->EvalCommand(&reload_cmd);
+  return state.generation.fetch_add(1, std::memory_order_acq_rel) + 1;
 }
 
 }  // namespace
 
 MozcDirectClient::MozcDirectClient() : id_(0) {
-  // Initialize direct_mode_keys_
-  direct_mode_keys_ = mozc::KeyInfoUtil::ExtractSortedDirectModeKeys(
-      *mozc::config::ConfigHandler::GetSharedConfig());
+  RefreshDirectModeKeysIfNeeded(/*force=*/false);
   InitRequestForSvsJapanese(true);
+}
+
+void MozcDirectClient::RefreshDirectModeKeysIfNeeded(bool force) const {
+  const uint64_t current_gen = MaybeReloadConfig(force);
+  if (direct_mode_keys_generation_ != current_gen) {
+    direct_mode_keys_ = mozc::KeyInfoUtil::ExtractSortedDirectModeKeys(
+        *mozc::config::ConfigHandler::GetSharedConfig());
+    direct_mode_keys_generation_ = current_gen;
+  }
 }
 
 MozcDirectClient::~MozcDirectClient() { DeleteSession(); }
@@ -148,10 +247,7 @@ bool MozcDirectClient::SendCommandWithContext(
 
 bool MozcDirectClient::EnsureCallCommand(mozc::commands::Input* input,
                                          mozc::commands::Output* output) {
-  if (MaybeReloadConfig()) {
-    direct_mode_keys_ = mozc::KeyInfoUtil::ExtractSortedDirectModeKeys(
-        *mozc::config::ConfigHandler::GetSharedConfig());
-  }
+  RefreshDirectModeKeysIfNeeded(/*force=*/false);
   if (!EnsureSession()) {
     LOG(ERROR) << "EnsureSession failed";
     return false;
@@ -162,6 +258,23 @@ bool MozcDirectClient::EnsureCallCommand(mozc::commands::Input* input,
   if (!Call(*input, output)) {
     LOG(ERROR) << "Call command failed";
     return false;
+  }
+  if (output->id() != input->id() ||
+      output->error_code() == mozc::commands::Output::SESSION_FAILURE) {
+    LOG(WARNING) << "Session evicted or invalid; recreating session and retrying.";
+    server_status_ = SERVER_INVALID_SESSION;
+    id_ = 0;
+    if (!EnsureSession()) {
+      LOG(ERROR) << "EnsureSession failed on retry";
+      return false;
+    }
+    InitInput(input);
+    output->Clear();
+    output->set_id(0);
+    if (!Call(*input, output)) {
+      LOG(ERROR) << "Call command failed on retry";
+      return false;
+    }
   }
   return true;
 }
@@ -214,14 +327,12 @@ bool MozcDirectClient::DeleteSession() {
 
 bool MozcDirectClient::IsDirectModeCommand(
     const mozc::commands::KeyEvent& key) const {
+  RefreshDirectModeKeysIfNeeded(/*force=*/false);
   return mozc::KeyInfoUtil::ContainsKey(direct_mode_keys_, key);
 }
 
 bool MozcDirectClient::GetConfig(mozc::config::Config* config) {
-  if (MaybeReloadConfig()) {
-    direct_mode_keys_ = mozc::KeyInfoUtil::ExtractSortedDirectModeKeys(
-        *mozc::config::ConfigHandler::GetSharedConfig());
-  }
+  RefreshDirectModeKeysIfNeeded(/*force=*/false);
   mozc::commands::Input input;
   InitInput(&input);
   input.set_type(mozc::commands::Input::GET_CONFIG);
@@ -242,6 +353,11 @@ bool MozcDirectClient::GetConfig(mozc::config::Config* config) {
 
 bool MozcDirectClient::SyncData() {
   return CallCommand(mozc::commands::Input::SYNC_DATA);
+}
+
+bool MozcDirectClient::ReloadConfig() {
+  RefreshDirectModeKeysIfNeeded(/*force=*/true);
+  return true;
 }
 
 bool MozcDirectClient::CallCommand(mozc::commands::Input::CommandType type) {
@@ -307,11 +423,13 @@ bool MozcDirectClient::LaunchToolWithProtoBuf(
 
 bool MozcDirectClient::LaunchTool(const std::string& mode,
                                   const std::string_view extra_arg) {
-  FCITX_UNUSED(mode);
   FCITX_UNUSED(extra_arg);
-  // We don't spawn a server thread as for now, so the tool is not helpful
-  // anyway.
-  return false;
+  if (mode != "config_dialog" && mode != "dictionary_tool" &&
+      mode != "word_register_dialog" && mode != "about_dialog") {
+    return false;
+  }
+  return mozc::Process::SpawnMozcProcess("mozenz_tool",
+                                         absl::StrCat("--mode=", mode));
 }
 
 std::unique_ptr<MozcClientInterface> createClient() {

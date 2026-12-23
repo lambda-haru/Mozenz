@@ -528,6 +528,7 @@ void Segments::clear_segments() {
   pool_.Clear();
   resized_ = false;
   atomic_romaji_spans_.clear();
+  live_alert_diffs_.clear();
   segments_.clear();
 }
 
@@ -545,6 +546,7 @@ void Segments::clear_history_segments() {
 void Segments::clear_conversion_segments() {
   resized_ = false;
   atomic_romaji_spans_.clear();
+  live_alert_diffs_.clear();
   erase_segments(history_segments_end(), end());
 }
 

@@ -7,8 +7,16 @@
 
 $ErrorActionPreference = "Stop"
 
+function Fail-Install {
+    param(
+        [Parameter(Mandatory = $true)][string]$Message,
+        [int]$ExitCode = 1
+    )
+    [Console]::Error.WriteLine($Message)
+    exit $ExitCode
+}
+
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$RepoRoot = Split-Path -Parent $ScriptDir
 
 Write-Host "=== Mozenz Installer for Windows ===" -ForegroundColor Cyan
 
@@ -30,8 +38,8 @@ for ($i = 0; $i -lt $args.Count; $i++) {
 
 if (-not $PackageArg) {
     # Auto-detection when run without arguments inside extracted package or alongside zip
-    $LocalMsi = Get-ChildItem -Path $ScriptDir -Filter "*.msi" -ErrorAction SilentlyContinue | Select-Object -First 1
-    $LocalZip = Get-ChildItem -Path $ScriptDir -Filter "Mozenz-windows-*.zip" -ErrorAction SilentlyContinue | Select-Object -First 1
+    $LocalMsi = Get-ChildItem -LiteralPath $ScriptDir -Filter "*.msi" -File -ErrorAction SilentlyContinue | Select-Object -First 1
+    $LocalZip = Get-ChildItem -LiteralPath $ScriptDir -Filter "Mozenz-windows-*.zip" -File -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($LocalMsi) {
         $PackageArg = $LocalMsi.FullName
         Write-Host "[+] Auto-detected MSI installer at: $($LocalMsi.FullName)" -ForegroundColor Green
@@ -39,13 +47,16 @@ if (-not $PackageArg) {
         $PackageArg = $LocalZip.FullName
         Write-Host "[+] Auto-detected package archive at: $($LocalZip.FullName)" -ForegroundColor Green
     } else {
-        # Check current directory
-        $CurrMsi = Get-ChildItem -Path "." -Filter "*.msi" -ErrorAction SilentlyContinue | Select-Object -First 1
+        # Check current directory (.msi or .zip)
+        $CurrDir = (Get-Location).ProviderPath
+        $CurrMsi = Get-ChildItem -LiteralPath $CurrDir -Filter "*.msi" -File -ErrorAction SilentlyContinue | Select-Object -First 1
+        $CurrZip = Get-ChildItem -LiteralPath $CurrDir -Filter "Mozenz-windows-*.zip" -File -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($CurrMsi) {
             $PackageArg = $CurrMsi.FullName
+        } elseif ($CurrZip) {
+            $PackageArg = $CurrZip.FullName
         } else {
-            Write-Error "[!] No Mozenz package (.zip or .msi) found. Please run this script inside an extracted package or specify the path to Mozenz-windows-x64.zip."
-            exit 1
+            Fail-Install "[!] No Mozenz package (.zip or .msi) found. Please run this script inside an extracted package or specify the path to Mozenz-windows-x64.zip."
         }
     }
 }
@@ -58,54 +69,36 @@ if (-not $isAdmin) {
 
 $MsiPath = ""
 $TempExtractDir = ""
-$PackageModelsDir = ""
 
 try {
     if (-not (Test-Path -LiteralPath $PackageArg)) {
-        Write-Error "[!] Specified package path not found: $PackageArg"
-        exit 1
+        Fail-Install "[!] Specified package path not found: $PackageArg"
     }
 
     $ResolvedPath = (Resolve-Path -LiteralPath $PackageArg).Path
     $Item = Get-Item -LiteralPath $ResolvedPath
 
     if ($Item.PSIsContainer) {
-        $FoundMsi = Get-ChildItem -Path $ResolvedPath -Filter "*.msi" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+        $FoundMsi = Get-ChildItem -LiteralPath $ResolvedPath -Filter "*.msi" -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($FoundMsi) {
             $MsiPath = $FoundMsi.FullName
         } else {
-            Write-Error "[!] No .msi installer found inside directory: $ResolvedPath"
-            exit 1
-        }
-        $FoundModels = Get-ChildItem -Path $ResolvedPath -Filter "models" -Directory -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($FoundModels) {
-            $PackageModelsDir = $FoundModels.FullName
+            Fail-Install "[!] No .msi installer found inside directory: $ResolvedPath"
         }
     } elseif ($ResolvedPath -match '\.zip$') {
         $TempExtractDir = Join-Path ([System.IO.Path]::GetTempPath()) ("mozenz_install_" + [guid]::NewGuid().ToString("N"))
         Write-Host "[+] Extracting package archive: $ResolvedPath" -ForegroundColor Cyan
         Expand-Archive -LiteralPath $ResolvedPath -DestinationPath $TempExtractDir -Force
-        $FoundMsi = Get-ChildItem -Path $TempExtractDir -Filter "*.msi" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+        $FoundMsi = Get-ChildItem -LiteralPath $TempExtractDir -Filter "*.msi" -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($FoundMsi) {
             $MsiPath = $FoundMsi.FullName
         } else {
-            Write-Error "[!] No .msi installer found inside archive: $ResolvedPath"
-            exit 1
-        }
-        $FoundModels = Get-ChildItem -Path $TempExtractDir -Filter "models" -Directory -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($FoundModels) {
-            $PackageModelsDir = $FoundModels.FullName
+            Fail-Install "[!] No .msi installer found inside archive: $ResolvedPath"
         }
     } elseif ($ResolvedPath -match '\.msi$') {
         $MsiPath = $ResolvedPath
-        $DirOfMsi = Split-Path -Parent $ResolvedPath
-        $PossibleModels = Join-Path $DirOfMsi "models"
-        if (Test-Path $PossibleModels) {
-            $PackageModelsDir = $PossibleModels
-        }
     } else {
-        Write-Error "[!] Unexpected file format: $ResolvedPath (expected .zip or .msi)"
-        exit 1
+        Fail-Install "[!] Unexpected file format: $ResolvedPath (expected .zip or .msi)"
     }
 
     Write-Host "[+] Installing MSI: $MsiPath" -ForegroundColor Green
@@ -115,16 +108,23 @@ try {
     # and GruConfigManager automatically initializes %USERPROFILE%\AppData\LocalLow\Mozenz\mozenz_config.ini
     # on first launch (completely independent from MoGRU and Mozc).
     Write-Host "=== Installing Mozenz ===" -ForegroundColor Cyan
-    $InstallLogPath = Join-Path ([System.IO.Path]::GetTempPath()) "mozenz_install.log"
+    $LogStamp = (Get-Date -Format "yyyyMMdd_HHmmss") + "_" + $PID
+    $InstallLogPath = Join-Path ([System.IO.Path]::GetTempPath()) "mozenz_install_$LogStamp.log"
     $MsiArgs = "/i `"$MsiPath`" /qb /l*v `"$InstallLogPath`""
-    if ($isAdmin) {
-        $Process = Start-Process -FilePath "msiexec.exe" -ArgumentList $MsiArgs -Wait -PassThru
-    } else {
-        $Process = Start-Process -FilePath "msiexec.exe" -ArgumentList $MsiArgs -Verb RunAs -Wait -PassThru
+    try {
+        if ($isAdmin) {
+            $Process = Start-Process -FilePath "msiexec.exe" -ArgumentList $MsiArgs -Wait -PassThru
+        } else {
+            $Process = Start-Process -FilePath "msiexec.exe" -ArgumentList $MsiArgs -Verb RunAs -Wait -PassThru
+        }
+    } catch [System.ComponentModel.Win32Exception] {
+        if ($_.Exception.NativeErrorCode -eq 1223) {
+            Fail-Install "[!] Administrator elevation (UAC) was cancelled by user." 1223
+        }
+        throw
     }
     if ($Process.ExitCode -ne 0 -and $Process.ExitCode -ne 3010) {
-        Write-Error "msiexec.exe failed with exit code $($Process.ExitCode). See log: $InstallLogPath"
-        exit $Process.ExitCode
+        Fail-Install "[!] msiexec.exe failed with exit code $($Process.ExitCode). See log: $InstallLogPath" $Process.ExitCode
     }
 } finally {
     if ($TempExtractDir -and (Test-Path -LiteralPath $TempExtractDir)) {
@@ -134,9 +134,12 @@ try {
 
 # 2. Clean up stale duplicate base models in Mozenz user profile (independent from MoGRU and Mozc)
 $UserMozenzDir = Join-Path $env:USERPROFILE "AppData\LocalLow\Mozenz"
-if (Test-Path $UserMozenzDir) {
+if (Test-Path -LiteralPath $UserMozenzDir) {
     foreach ($ModelName in @("grumodel.bin", "chardata.bin", "grumodel_new.bin", "chardata_new.bin")) {
-        Remove-Item -Path (Join-Path $UserMozenzDir $ModelName) -Force -ErrorAction SilentlyContinue
+        $ModelFile = Join-Path $UserMozenzDir $ModelName
+        if (Test-Path -LiteralPath $ModelFile) {
+            Remove-Item -LiteralPath $ModelFile -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 

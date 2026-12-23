@@ -98,15 +98,18 @@ UserHistoryStorage::~UserHistoryStorage() {
   if (IsSyncerRunning()) {
     // Stops the loading thread immediately.
     canceled_ = true;
-    Wait();
   }
+  Wait();
 
   // Call Saves() just in case as the internal data may be updated while syncer
   // thread is running.
   Save();
 }
 
-void UserHistoryStorage::Wait() const { task_manager_.Wait(); }
+void UserHistoryStorage::Wait() const {
+  task_manager_.Wait();
+  profile_save_task_manager_.Wait();
+}
 
 bool UserHistoryStorage::IsSyncerRunning() const {
   return task_manager_.IsRunning();
@@ -132,6 +135,7 @@ void UserHistoryStorage::AsyncLoad() {
 }
 
 void UserHistoryStorage::Clear() {
+  absl::MutexLock transition_lock(transition_mutex_);
   canceled_ = true;
   Wait();
   canceled_ = false;
@@ -143,7 +147,8 @@ void UserHistoryStorage::Clear() {
 }
 
 bool UserHistoryStorage::Load() {
-  storage::EncryptedStringStorage storage(filename());
+  const std::string target_filename = filename();
+  storage::EncryptedStringStorage storage(target_filename);
 
   std::string input;
   if (!storage.Load(&input)) {
@@ -162,10 +167,8 @@ bool UserHistoryStorage::Load() {
   return Load(std::move(proto));
 }
 
-bool UserHistoryStorage::Load(user_history_predictor::UserHistory&& proto) {
-  // Enters syncer's critical section.
-  auto lock = AcquireUniqueLock();
-
+bool UserHistoryStorage::PopulateDicLocked(
+    user_history_predictor::UserHistory&& proto, bool check_canceled) {
   dic_->Clear();
 
   // 1) After loading `dic_` no need to sync.
@@ -174,7 +177,7 @@ bool UserHistoryStorage::Load(user_history_predictor::UserHistory&& proto) {
   needs_sync_ = false;
 
   for (Entry& entry : *proto.mutable_entries()) {
-    if (canceled_) {
+    if (check_canceled && canceled_) {
       LOG(ERROR) << "Loading thread is canceled";
       return false;
     }
@@ -204,17 +207,25 @@ bool UserHistoryStorage::Load(user_history_predictor::UserHistory&& proto) {
   return true;
 }
 
+bool UserHistoryStorage::Load(user_history_predictor::UserHistory&& proto) {
+  // Enters syncer's critical section.
+  auto lock = AcquireUniqueLock();
+  return PopulateDicLocked(std::move(proto), /*check_canceled=*/true);
+}
+
 bool UserHistoryStorage::Save() {
   auto* character_form_manager =
       config::CharacterFormManager::GetCharacterFormManager();
-  if (!needs_sync_ && !character_form_manager->IsStorageDirty()) {
-    return true;
-  }
 
   user_history_predictor::UserHistory proto;
+  std::string target_filename;
   {
     // Enters syncer's critical section.
     auto lock = AcquireUniqueLock();
+    if (!needs_sync_ && !character_form_manager->IsStorageDirty()) {
+      return true;
+    }
+    target_filename = filename_;
 
     proto.mutable_entries()->Reserve(dic_->Size());
 
@@ -240,18 +251,26 @@ bool UserHistoryStorage::Save() {
   // Remove the storage file when proto is empty because
   // storing empty file causes an error.
   if (output.empty()) {
-    FileUtil::UnlinkIfExists(filename()).IgnoreError();
-    needs_sync_ = false;
+    FileUtil::UnlinkIfExists(target_filename).IgnoreError();
+    auto lock = AcquireUniqueLock();
+    if (filename_ == target_filename) {
+      needs_sync_ = false;
+    }
     return true;
   }
 
-  storage::EncryptedStringStorage storage(filename());
+  storage::EncryptedStringStorage storage(target_filename);
   if (!storage.Save(output)) {
     LOG(ERROR) << "Can't save user history data.";
     return false;
   }
 
-  needs_sync_ = false;
+  {
+    auto lock = AcquireUniqueLock();
+    if (filename_ == target_filename) {
+      needs_sync_ = false;
+    }
+  }
 
   return true;
 }
@@ -262,29 +281,95 @@ bool UserHistoryStorage::EnsureProfileLoaded(absl::string_view profile_name) {
   }
   const std::string prof =
       config::GruConfigManager::SanitizeProfileName(profile_name);
-  const std::string target_filename =
-      config::GruConfigManager::ResolveProfileHistoryFileName(kFileName, prof);
   {
     auto lock = AcquireUniqueLock();
-    if (active_profile_ == prof && filename_ == target_filename) {
+    if (active_profile_ == prof) {
       return false;
     }
   }
 
-  Wait();
-  Save();
-
+  absl::MutexLock transition_lock(transition_mutex_);
   {
     auto lock = AcquireUniqueLock();
+    if (active_profile_ == prof) {
+      return false;
+    }
+  }
+
+  const std::string target_filename =
+      config::GruConfigManager::ResolveProfileHistoryFileName(kFileName, prof);
+
+  // Wait for any in-flight async save/load so we never read stale data if
+  // switching back to a profile whose async save is still running.
+  Wait();
+
+  // Load the new profile's history from disk outside `mutex_`.
+  user_history_predictor::UserHistory new_proto;
+  bool has_new_proto = false;
+  if (FileUtil::FileExists(target_filename).ok()) {
+    storage::EncryptedStringStorage storage(target_filename);
+    std::string input;
+    if (storage.Load(&input) && new_proto.ParseFromString(input)) {
+      MigrateNextEntries(&new_proto);
+      has_new_proto = true;
+    } else {
+      LOG(ERROR) << "Can't load user history data for profile: " << prof;
+    }
+  }
+
+  // Atomically snapshot any dirty old-profile data and swap to the new profile.
+  bool has_old_proto = false;
+  std::string old_filename;
+  user_history_predictor::UserHistory old_proto;
+  {
+    auto* character_form_manager =
+        config::CharacterFormManager::GetCharacterFormManager();
+    auto lock = AcquireUniqueLock();
+    if (needs_sync_ || character_form_manager->IsStorageDirty()) {
+      has_old_proto = true;
+      old_filename = filename_;
+      old_proto.mutable_entries()->Reserve(dic_->Size());
+      for (const DicElement& elm : *dic_) {
+        if (old_proto.entries_size() >= kLruCacheSize) {
+          break;
+        }
+        *old_proto.add_entries() = elm.value;
+      }
+      character_form_manager->SaveStorage(&old_proto);
+    }
+
     active_profile_ = prof;
     filename_ = target_filename;
     dic_->Clear();
-    needs_sync_ = false;
-    config::CharacterFormManager::GetCharacterFormManager()->ClearHistory();
+    character_form_manager->ClearHistory();
+    if (has_new_proto) {
+      PopulateDicLocked(std::move(new_proto), /*check_canceled=*/false);
+    } else {
+      needs_sync_ = false;
+    }
   }
 
-  if (FileUtil::FileExists(target_filename).ok()) {
-    Load();
+  // Persist the previous profile's snapshot asynchronously so profile
+  // switching does not block the typing thread on disk writes.
+  if (has_old_proto) {
+    absl::c_reverse(*old_proto.mutable_entries());
+    std::string old_output;
+    if (old_proto.AppendToString(&old_output)) {
+      profile_save_task_manager_.Schedule(
+          [old_filename = std::move(old_filename),
+           old_output = std::move(old_output)] {
+        if (old_output.empty()) {
+          FileUtil::UnlinkIfExists(old_filename).IgnoreError();
+          return;
+        }
+        storage::EncryptedStringStorage storage(old_filename);
+        if (!storage.Save(old_output)) {
+          LOG(ERROR) << "Can't save user history data for previous profile.";
+        }
+      });
+    } else {
+      LOG(ERROR) << "AppendToString failed for previous profile snapshot";
+    }
   }
   return true;
 }

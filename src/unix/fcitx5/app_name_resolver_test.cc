@@ -58,5 +58,13 @@ TEST(AppNameResolverTest, ResolvesWindowIdForGnomeAndFallback) {
   EXPECT_EQ(FormatInputContextWindowId(zeros, sizeof(zeros)), "");
 }
 
+TEST(AppNameResolverTest, StripsControlCharsAndCapsLength) {
+  EXPECT_EQ(NormalizeUsableAppName("code\r\n[profile.evil]"),
+            "code[profile.evil]");
+  EXPECT_EQ(NormalizeUsableAppName("\x01\x02\x1b"), "");
+  const std::string very_long(500, 'a');
+  EXPECT_EQ(NormalizeUsableAppName(very_long).size(), 256);
+}
+
 }  // namespace
 }  // namespace fcitx

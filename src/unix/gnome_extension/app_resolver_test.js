@@ -268,6 +268,41 @@ function testIsSameAppInfo() {
   assertFalse(isSameAppInfo(a, d), 'different window_ids differ');
 }
 
+function testNullProcReaderLazyCommAndPortalProxy() {
+  // procReader = null must not throw TypeError.
+  const noProc = resolveFocusedWindowInfo(
+    {pid: 123, wm_class: 'Firefox', is_wayland: true},
+    null
+  );
+  assertEqual(noProc.app_name, 'Firefox', 'null procReader falls back to metadata');
+
+  // readComm must be skipped lazily when readExeTarget resolves app_name.
+  let commCalls = 0;
+  const lazy = resolveFocusedWindowInfo(
+    {pid: 456, wm_class: 'Code', is_wayland: true},
+    {
+      readExeTarget: () => '/usr/bin/code',
+      readComm: () => {
+        commCalls++;
+        return 'code';
+      },
+    }
+  );
+  assertEqual(lazy.app_name, 'code', 'exe basename resolved');
+  assertEqual(commCalls, 0, 'readComm skipped when exe resolves app_name');
+
+  // Portal reverse-DNS IDs are treated as proxy names.
+  const portal = resolveFocusedWindowInfo(
+    {
+      pid: 789,
+      gtk_application_id: 'org.freedesktop.impl.portal.desktop.gnome',
+      is_wayland: true,
+    },
+    {}
+  );
+  assertEqual(portal.app_name, '', 'portal reverse-DNS filtered out');
+}
+
 function main() {
   testBasicHelpers();
   testNullWindow();
@@ -278,6 +313,7 @@ function main() {
   testGenericRuntimeFallback();
   testXWaylandWithoutPid();
   testIsSameAppInfo();
+  testNullProcReaderLazyCommAndPortalProxy();
   print('ALL app_resolver_test checks passed!');
 }
 

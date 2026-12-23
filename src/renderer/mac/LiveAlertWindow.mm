@@ -22,6 +22,10 @@ Size LiveAlertWindow::GetWindowSize() const {
 
 void LiveAlertWindow::InitWindow() {
   RendererBaseWindow::InitWindow();
+  [window_ setStyleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel];
+  [window_ setBackgroundColor:NSColor.clearColor];
+  [window_ setOpaque:NO];
+  [window_ setHasShadow:YES];
   [window_ setIgnoresMouseEvents:YES];
 }
 
@@ -29,6 +33,7 @@ void LiveAlertWindow::MoveWindow(const NSPoint &point) {
   const NSRect frame = {point, preferred_size_};
   if (!NSEqualRects([window_ frame], frame)) {
     [window_ setFrame:frame display:NO animate:NO];
+    [window_ invalidateShadow];
   }
 }
 
@@ -45,6 +50,14 @@ void LiveAlertWindow::SetPreedit(const commands::Preedit &preedit) {
   if (!window_) {
     InitWindow();
   }
+
+  std::string serialized;
+  if (preedit.SerializeToString(&serialized) &&
+      !last_serialized_preedit_.empty() &&
+      serialized == last_serialized_preedit_) {
+    return;
+  }
+  last_serialized_preedit_ = std::move(serialized);
 
   NSMutableArray<MoGRULiveAlertDiffItem *> *diff_items =
       [NSMutableArray arrayWithCapacity:preedit.live_alert_diffs_size()];

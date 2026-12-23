@@ -176,6 +176,13 @@ TEST(SettingsModelTest, AppProfileMapRoundTrip) {
 
   EXPECT_EQ(SerializeAppProfileMap(parsed),
             "code:coding,cursor:coding,slack:business");
+
+  // Delimiters inside app names are stripped so INI serialization stays valid.
+  const std::vector<AppProfileEntry> dirty_entries = {
+      {"foo:bar,baz\n", "coding"},
+      {":,,\r\n", "business"},
+  };
+  EXPECT_EQ(SerializeAppProfileMap(dirty_entries), "foobarbaz:coding");
 }
 
 TEST(SettingsModelTest, StateProfileLoadAndFinalizePreservesCustomProfile) {

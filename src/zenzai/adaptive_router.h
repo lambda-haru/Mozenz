@@ -90,7 +90,8 @@ class AdaptiveRouter {
 
   void RecordZenzaiOutcome(double elapsed_ms, bool timed_out,
                            const RouterConfig& cfg,
-                           absl::Time now = absl::Now());
+                           absl::Time now = absl::Now(),
+                           bool update_latency_ema = true);
 
   void ResetLiveSession();
 

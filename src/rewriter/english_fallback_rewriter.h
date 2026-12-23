@@ -39,6 +39,8 @@
 #include "absl/base/thread_annotations.h"
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
+#include "absl/time/time.h"
+#include "absl/types/span.h"
 #include "composer/composer.h"
 #include "config/gru_config.h"
 #include "converter/immutable_converter_interface.h"
@@ -93,23 +95,25 @@ class EnglishFallbackRewriter : public RewriterInterface {
 
  private:
   void InitBaseDictionary();
-  void MaybeUpdateUserDictionary(const GruPenaltyConfig& config) const;
+  void MaybeUpdateUserDictionary(const GruPenaltyConfig& config,
+                                 bool force_check = false) const;
 
-  bool ShouldTriggerFallback(const ConversionRequest& request,
-                             const Segments& segments,
-                             const GruPenaltyConfig& config) const;
+  bool ShouldTriggerFallback(
+      const ConversionRequest& request, const Segments& segments,
+      const GruPenaltyConfig& config,
+      absl::Span<const composer::ChunkSpan> spans) const;
 
   std::optional<ResizeSegmentsRequest> CheckResizeSegmentsRequestInternal(
       const ConversionRequest& request, const Segments& segments,
       bool allow_when_resized) const;
 
-  bool MatchWordAtOffset(const composer::ComposerData& composer, size_t offset,
-                         size_t total_composed_len, size_t min_word_length,
-                         std::string* matched_word,
+  bool MatchWordAtOffset(absl::Span<const composer::ChunkSpan> spans,
+                         size_t offset, size_t total_composed_len,
+                         size_t min_word_length, std::string* matched_word,
                          std::string* matched_original_word,
                          size_t* matched_preedit_chars) const;
 
-  bool MatchBestWordAtOffset(const composer::ComposerData& composer,
+  bool MatchBestWordAtOffset(absl::Span<const composer::ChunkSpan> spans,
                              size_t offset, size_t total_composed_len,
                              size_t min_word_length, std::string* matched_word,
                              std::string* matched_original_word,
@@ -130,6 +134,8 @@ class EnglishFallbackRewriter : public RewriterInterface {
   mutable std::vector<std::string> loaded_user_words_ ABSL_GUARDED_BY(mutex_);
   mutable int64_t last_user_dict_file_mtime_ ABSL_GUARDED_BY(mutex_) = -1;
   mutable std::string user_dict_file_path_ ABSL_GUARDED_BY(mutex_);
+  mutable absl::Time last_user_dict_check_time_ ABSL_GUARDED_BY(mutex_) =
+      absl::InfinitePast();
 };
 
 }  // namespace mozc

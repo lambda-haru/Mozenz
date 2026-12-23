@@ -152,7 +152,7 @@ def main():
   product_name = PRODUCT_NAMES[options.branding]
   ibus_mozc_path = options.ibus_mozc_path
   ibus_mozc_icon_path = options.ibus_mozc_icon_path
-  setup_path = os.path.join(options.server_dir, 'mozc_tool')
+  setup_path = os.path.join(options.server_dir, 'mozenz_tool')
 
   # Information to generate <component> part of mozc.xml.
   component = {

@@ -217,10 +217,105 @@ bool EngineConverter::ConvertInternal(
   };
   std::vector<FlaggedSpanInfo> flagged_spans;
   std::vector<Segment> saved_frozen_segments;
+  std::vector<bool> saved_frozen_flagged;
   std::optional<size_t> first_typo_alert_offset;
-  if (allow_cross_boundary_fallback) {
+  if (allow_cross_boundary_fallback && was_live_conversion) {
+    // Track per-segment character start offsets across frozen segments so
+    // multi-segment Zenzai alert diffs (e.g. GRU-priority unaligned boundary
+    // mismatches) can be handed off cleanly as full-span FlaggedSpanInfo.
+    const size_t frozen_count = live_conversion_frozen_segments_.size();
+    std::vector<size_t> frozen_char_starts(frozen_count + 1, 0);
+    for (size_t i = 0; i < frozen_count; ++i) {
+      frozen_char_starts[i + 1] =
+          frozen_char_starts[i] + live_conversion_frozen_segments_[i].key_len();
+    }
+    std::vector<bool> covered_by_alert_diff(frozen_count, false);
+    size_t diff_search_cursor = 0;
+    for (const auto& diff : live_conversion_frozen_alert_diffs_) {
+      if (diff.reading.empty() || diff.zenzai_value.empty() ||
+          diff.left_label == "補正") {
+        continue;
+      }
+      for (size_t start_i = diff_search_cursor; start_i < frozen_count;
+           ++start_i) {
+        if (start_i >= live_conversion_frozen_flagged_.size() ||
+            !live_conversion_frozen_flagged_[start_i] ||
+            covered_by_alert_diff[start_i]) {
+          continue;
+        }
+        std::string acc_key;
+        std::string acc_top;
+        std::string acc_c1;
+        size_t end_i = start_i;
+        bool matched = false;
+        while (end_i < frozen_count &&
+               end_i < live_conversion_frozen_flagged_.size() &&
+               live_conversion_frozen_flagged_[end_i] &&
+               !covered_by_alert_diff[end_i]) {
+          const Segment& fseg = live_conversion_frozen_segments_[end_i];
+          if (fseg.candidates_size() > 0 &&
+              (fseg.candidate(0).attributes &
+               converter::Attribute::TYPING_CORRECTION) != 0) {
+            break;
+          }
+          acc_key.append(fseg.key());
+          const absl::string_view c0_val =
+              fseg.candidates_size() > 0
+                  ? absl::string_view(fseg.candidate(0).value)
+                  : absl::string_view(fseg.key());
+          const absl::string_view c1_val =
+              fseg.candidates_size() >= 2
+                  ? absl::string_view(fseg.candidate(1).value)
+                  : c0_val;
+          acc_top.append(c0_val);
+          acc_c1.append(c1_val);
+          ++end_i;
+          if (acc_key == diff.reading) {
+            matched = true;
+            break;
+          }
+          if (acc_key.size() >= diff.reading.size()) {
+            break;
+          }
+        }
+        // Only synthesize a combined FlaggedSpanInfo from `live_alert_diffs`
+        // when `diff.zenzai_value` is NOT already represented by per-segment
+        // candidate(0..1) (e.g. GRU-priority unaligned multi-segment diffs
+        // where each segment kept its Mozc dictionary list without Zenzai's
+        // cross-boundary text). Otherwise preserve exact per-segment spans.
+        const bool already_represented_per_seg =
+            (acc_top == diff.zenzai_value || acc_c1 == diff.zenzai_value);
+        if (matched && !already_represented_per_seg) {
+          for (size_t k = start_i; k < end_i; ++k) {
+            covered_by_alert_diff[k] = true;
+          }
+          FlaggedSpanInfo info;
+          info.char_offset = frozen_char_starts[start_i];
+          info.char_len =
+              frozen_char_starts[end_i] - frozen_char_starts[start_i];
+          info.key = diff.reading;
+          info.top_value = !acc_top.empty() ? acc_top : diff.gru_value;
+          auto push_unique_alt = [&](const std::string& v) {
+            if (v.empty()) return;
+            if (std::find(info.alt_values.begin(), info.alt_values.end(), v) ==
+                info.alt_values.end()) {
+              info.alt_values.push_back(v);
+            }
+          };
+          push_unique_alt(diff.zenzai_value);
+          push_unique_alt(diff.gru_value);
+          push_unique_alt(acc_top);
+          if (!info.alt_values.empty()) {
+            flagged_spans.push_back(std::move(info));
+          }
+          diff_search_cursor = end_i;
+          break;
+        }
+      }
+    }
+
     size_t cum_key_chars = 0;
-    for (size_t i = 0; i < live_conversion_frozen_segments_.size();) {
+    for (size_t i = 0; i < frozen_count;) {
       const Segment& fseg = live_conversion_frozen_segments_[i];
       const bool is_typo_corr =
           fseg.candidates_size() > 0 &&
@@ -231,15 +326,20 @@ bool EngineConverter::ConvertInternal(
               ? std::max<size_t>(
                     1, fseg.candidate(0).effective_converted_segment_count())
               : 1;
-      const size_t span_end =
-          std::min(i + span, live_conversion_frozen_segments_.size());
+      const size_t span_end = std::min(i + span, frozen_count);
       size_t span_chars = 0;
+      std::string span_key;
       bool any_span_flagged = false;
+      bool all_covered = true;
       for (size_t k = i; k < span_end; ++k) {
-        span_chars += Util::CharsLen(live_conversion_frozen_segments_[k].key());
+        span_chars += live_conversion_frozen_segments_[k].key_len();
+        span_key.append(live_conversion_frozen_segments_[k].key());
         if (k < live_conversion_frozen_flagged_.size() &&
             live_conversion_frozen_flagged_[k]) {
           any_span_flagged = true;
+        }
+        if (!covered_by_alert_diff[k]) {
+          all_covered = false;
         }
       }
       if (any_span_flagged) {
@@ -247,11 +347,11 @@ bool EngineConverter::ConvertInternal(
           if (!first_typo_alert_offset.has_value()) {
             first_typo_alert_offset = cum_key_chars;
           }
-        } else if (span == 1) {
+        } else if (!all_covered) {
           FlaggedSpanInfo info;
           info.char_offset = cum_key_chars;
           info.char_len = span_chars;
-          info.key = std::string(fseg.key());
+          info.key = std::move(span_key);
           const size_t limit = std::min<size_t>(fseg.candidates_size(), 2);
           for (size_t ci = 0; ci < limit; ++ci) {
             const std::string& val = fseg.candidate(ci).value;
@@ -270,6 +370,10 @@ bool EngineConverter::ConvertInternal(
       cum_key_chars += span_chars;
       i = span_end;
     }
+    std::stable_sort(flagged_spans.begin(), flagged_spans.end(),
+                     [](const FlaggedSpanInfo& a, const FlaggedSpanInfo& b) {
+                       return a.char_offset < b.char_offset;
+                     });
     if (!first_typo_alert_offset.has_value()) {
       for (size_t i = 0; i < segments_.conversion_segments_size();) {
         const Segment& aseg = segments_.conversion_segment(i);
@@ -287,12 +391,13 @@ bool EngineConverter::ConvertInternal(
           break;
         }
         for (size_t k = i; k < span_end; ++k) {
-          cum_key_chars += Util::CharsLen(segments_.conversion_segment(k).key());
+          cum_key_chars += segments_.conversion_segment(k).key_len();
         }
         i = span_end;
       }
     }
     saved_frozen_segments = live_conversion_frozen_segments_;
+    saved_frozen_flagged = live_conversion_frozen_flagged_;
   }
 
   std::vector<size_t> saved_frozen_split_offsets =
@@ -371,9 +476,23 @@ bool EngineConverter::ConvertInternal(
         const Segment::Candidate& proto =
             (idx == 0) ? target_seg->candidate(1) : target_seg->candidate(0);
         *ins = proto;
+        ins->key = std::string(target_seg->key());
+        ins->content_key = ins->key;
         ins->value = std::string(alt);
         ins->content_value = std::string(alt);
+        ins->display_value.clear();
+        ins->prefix.clear();
+        ins->suffix.clear();
         ins->description.clear();
+        ins->usage_title.clear();
+        ins->usage_description.clear();
+        ins->usage_id = 0;
+        ins->inner_segment_boundary.clear();
+        ins->converted_segment_count = 1;
+        ins->attributes &= ~(converter::Attribute::COMMAND_CANDIDATE |
+                             converter::Attribute::TYPING_CORRECTION |
+                             converter::Attribute::SPELLING_CORRECTION |
+                             converter::Attribute::PARTIALLY_KEY_CONSUMED);
       }
     };
 
@@ -389,8 +508,7 @@ bool EngineConverter::ConvertInternal(
       size_t span_conv_end = 0;
       size_t offset = 0;
       for (size_t i = 0; i < conv_count; ++i) {
-        const size_t seg_chars =
-            Util::CharsLen(segments_.conversion_segment(i).key());
+        const size_t seg_chars = segments_.conversion_segment(i).key_len();
         const size_t s_end = offset + seg_chars;
         if (s_end > fspan_start && offset < fspan_end) {
           if (match_begin == conv_count) {
@@ -434,23 +552,41 @@ bool EngineConverter::ConvertInternal(
         std::string combined_key;
         std::string combined_top;
         std::string combined_alt;
-        for (size_t fi = 0; fi < saved_frozen_segments.size(); ++fi) {
+        for (size_t fi = 0; fi < saved_frozen_segments.size();) {
           const Segment& fseg = saved_frozen_segments[fi];
-          const size_t fchars = Util::CharsLen(fseg.key());
+          const size_t fspan_segs =
+              fseg.candidates_size() > 0
+                  ? std::max<size_t>(
+                        1, fseg.candidate(0).effective_converted_segment_count())
+                  : 1;
+          const size_t fspan_end_idx =
+              std::min(fi + fspan_segs, saved_frozen_segments.size());
+          size_t fchars = 0;
+          std::string fkey;
+          bool f_is_flagged = false;
+          for (size_t k = fi; k < fspan_end_idx; ++k) {
+            fchars += saved_frozen_segments[k].key_len();
+            fkey.append(saved_frozen_segments[k].key());
+            if (k < saved_frozen_flagged.size() && saved_frozen_flagged[k]) {
+              f_is_flagged = true;
+            }
+          }
           const size_t f_end = f_off + fchars;
           if (f_off >= span_conv_start && f_end <= span_conv_end) {
-            combined_key.append(fseg.key());
+            combined_key.append(fkey);
             const std::string t0 = fseg.candidates_size() > 0
                                        ? std::string(fseg.candidate(0).value)
-                                       : std::string(fseg.key());
+                                       : fkey;
             combined_top.append(t0);
             const std::string t1 =
-                (fseg.candidates_size() > 1 && !fseg.candidate(1).value.empty())
+                (f_is_flagged && fseg.candidates_size() > 1 &&
+                 !fseg.candidate(1).value.empty())
                     ? std::string(fseg.candidate(1).value)
                     : t0;
             combined_alt.append(t1);
           }
           f_off = f_end;
+          fi = fspan_end_idx;
         }
         if (combined_key == target_seg->key()) {
           inject_alt_into_seg(target_seg, combined_top, 1);
@@ -522,6 +658,14 @@ bool EngineConverter::ConvertInternal(
           }
           merged->set_key(fspan.key);
           merged->clear_candidates();
+          merged->clear_meta_candidates();
+          for (const Segment& fseg : saved_frozen_segments) {
+            if (fseg.key() == fspan.key && fseg.meta_candidates_size() > 0) {
+              merged->mutable_meta_candidates()->assign(
+                  fseg.meta_candidates().begin(), fseg.meta_candidates().end());
+              break;
+            }
+          }
           Segment::Candidate* c0 = merged->add_candidate();
           c0->key = fspan.key;
           c0->content_key = fspan.key;
@@ -951,16 +1095,10 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
 
   // Live conversion: convert the confirmed kana portion inline while hiding
   // the candidate window during composition.
+  const GruPenaltyConfig root_cfg =
+      config::GruConfigManager::GetCachedRootConfig();
   if (absl::GetFlag(FLAGS_enable_live_conversion) &&
-      config::GruConfigManager::IsLiveConversionEnabled(true)) {
-    live_conversion_frozen_segments_ = std::move(saved_frozen_segments);
-    live_conversion_frozen_flagged_ = std::move(saved_frozen_flagged);
-    live_conversion_frozen_alert_diffs_ = std::move(saved_alert_diffs);
-    live_conversion_reviewed_count_ = saved_reviewed_count;
-    live_conversion_frozen_key_ = std::move(saved_frozen_key);
-    live_conversion_frozen_split_offsets_ =
-        std::move(saved_frozen_split_offsets);
-    auto_commit_pending_ = saved_auto_commit_pending;
+      root_cfg.enable_live_conversion) {
     const bool is_temp_half_ascii = IsTemporaryHalfAsciiMode(composer);
     if (composer.Empty() ||
         (composer.GetInputMode() != transliteration::HIRAGANA &&
@@ -970,17 +1108,27 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
       return false;
     }
 
+    live_conversion_frozen_segments_ = std::move(saved_frozen_segments);
+    live_conversion_frozen_flagged_ = std::move(saved_frozen_flagged);
+    live_conversion_frozen_alert_diffs_ = std::move(saved_alert_diffs);
+    live_conversion_reviewed_count_ = saved_reviewed_count;
+    live_conversion_frozen_key_ = std::move(saved_frozen_key);
+    live_conversion_frozen_split_offsets_ =
+        std::move(saved_frozen_split_offsets);
+    auto_commit_pending_ = saved_auto_commit_pending;
+
     std::optional<composer::Composer> effective_composer_storage;
     const composer::Composer* effective_composer = ApplyRawSplitOffsetsIfAny(
         composer, live_conversion_frozen_split_offsets_,
         &effective_composer_storage);
 
     const int32_t excluded_hiragana_chars =
-        config::GruConfigManager::GetLiveConversionExcludedHiraganaCharacters(0);
+        root_cfg.live_conversion_excluded_hiragana_characters;
+    std::string precomputed_pred_key;
+    std::optional<absl::string_view> precomputed_pred_view;
     if (!live_conversion_frozen_segments_.empty()) {
-      const std::string check_pred =
-          effective_composer->GetQueryForPrediction();
-      if (!check_pred.starts_with(live_conversion_frozen_key_)) {
+      precomputed_pred_key = effective_composer->GetQueryForPrediction();
+      if (!precomputed_pred_key.starts_with(live_conversion_frozen_key_)) {
         live_conversion_frozen_segments_.clear();
         live_conversion_frozen_flagged_.clear();
         live_conversion_frozen_alert_diffs_.clear();
@@ -990,6 +1138,8 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
         auto_commit_pending_ = false;
         effective_composer_storage.reset();
         effective_composer = &composer;
+      } else {
+        precomputed_pred_view = precomputed_pred_key;
       }
     }
     std::string pred_key;
@@ -998,8 +1148,9 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
     if (!BuildLiveConversionKeyAndTail(
             *effective_composer, live_conversion_frozen_key_,
             excluded_hiragana_chars, is_temp_half_ascii, &pred_key, &active_key,
-            &tail)) {
+            &tail, precomputed_pred_view)) {
       if (pred_key.empty()) {
+        ResetState();
         return false;
       }
       segments_.clear_conversion_segments();
@@ -1052,51 +1203,230 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
         &step_split_offsets);
 
     const bool prefix_freezing_enabled =
-        config::GruConfigManager::IsLiveConversionPrefixFreezingEnabled(true);
+        root_cfg.enable_live_conversion_prefix_freezing;
     const bool auto_commit_enabled =
-        config::GruConfigManager::IsLiveConversionAutoCommitEnabled(false);
-    const int32_t threshold =
-        config::GruConfigManager::GetLiveConversionLengthThreshold(24);
+        root_cfg.enable_live_conversion_auto_commit;
+    const int32_t threshold = root_cfg.live_conversion_length_threshold;
 
     size_t active_conv_chars = 0;
+    std::string active_conv_key;
     for (const Segment& seg : segments_.conversion_segments()) {
       active_conv_chars += seg.key_len();
+      active_conv_key.append(seg.key());
     }
     bool froze_new_segments = false;
+    bool froze_from_full_active = false;
     if ((prefix_freezing_enabled || auto_commit_enabled) &&
         active_conv_chars >= static_cast<size_t>(threshold) &&
         segments_.conversion_segments_size() >= 2) {
-      const size_t k = CalculateFrontHalfSegmentsCount(segments_);
-      if (k > 0 && k < segments_.conversion_segments_size()) {
-        for (size_t i = 0; i < k; ++i) {
-          Segment frozen_seg = segments_.conversion_segment(i);
-          live_conversion_frozen_key_.append(frozen_seg.key());
-          live_conversion_frozen_segments_.push_back(std::move(frozen_seg));
-        }
-        live_conversion_frozen_flagged_.resize(
-            live_conversion_frozen_segments_.size(), false);
-        segments_.erase_segments(segments_.history_segments_size(), k);
-        froze_new_segments = true;
+      std::optional<composer::Composer> post_step_storage;
+      const composer::Composer* post_step_composer =
+          step_split_offsets.empty()
+              ? effective_composer
+              : ApplyRawSplitOffsetsIfAny(*effective_composer,
+                                          step_split_offsets,
+                                          &post_step_storage);
 
-        if (!step_split_offsets.empty()) {
-          std::optional<composer::Composer> post_step_storage;
-          const composer::Composer* post_step_composer =
-              ApplyRawSplitOffsetsIfAny(*effective_composer, step_split_offsets,
-                                         &post_step_storage);
-          const size_t frozen_preedit_chars =
-              Util::CharsLen(live_conversion_frozen_key_);
-          size_t frozen_raw_end = 0;
-          for (const composer::ChunkSpan& span :
-               post_step_composer->GetChunkSpans()) {
-            if (span.preedit_len > 0 &&
-                span.preedit_start + span.preedit_len <= frozen_preedit_chars) {
-              frozen_raw_end =
-                  std::max(frozen_raw_end, span.raw_start + span.raw_len);
+      // Run full conversion (CONVERSION_KEY + skip_zenzai_rewriter=true, so
+      // full Viterbi + boundary history + GruRewriter resegmentation run once
+      // across the entire active span) BEFORE choosing the freeze split point.
+      // This prevents freezing across a mis-segmented live boundary while
+      // keeping the displayed back half untouched whenever boundaries align.
+      Segments full_active_segments;
+      for (const Segment& hseg : segments_.history_segments()) {
+        Segment* copy = full_active_segments.add_segment();
+        *copy = hseg;
+      }
+      for (size_t i = 0; i < live_conversion_frozen_segments_.size();) {
+        const Segment& old_seg = live_conversion_frozen_segments_[i];
+        const size_t span =
+            old_seg.candidates_size() > 0
+                ? std::max<size_t>(
+                      1,
+                      old_seg.candidate(0).effective_converted_segment_count())
+                : 1;
+        Segment* copy = full_active_segments.add_segment();
+        *copy = old_seg;
+        copy->set_segment_type(Segment::HISTORY);
+        if (span > 1 && copy->candidates_size() > 0 &&
+            !copy->candidate(0).key.empty()) {
+          copy->set_key(copy->candidate(0).key);
+          copy->mutable_candidate(0)->converted_segment_count = 1;
+        }
+        i += std::min(span, live_conversion_frozen_segments_.size() - i);
+      }
+      full_active_segments.set_preceding_text(segments_.preceding_text());
+
+      ConversionRequest::Options full_active_opts;
+      full_active_opts.enable_user_history_for_conversion =
+          preferences.use_history;
+      full_active_opts.composer_key_selection =
+          ConversionRequest::CONVERSION_KEY;
+      full_active_opts.request_type = ConversionRequest::CONVERSION;
+      full_active_opts.base_preedit_offset =
+          Util::CharsLen(live_conversion_frozen_key_);
+      full_active_opts.skip_zenzai_rewriter = true;
+      full_active_opts.force_live_typo_mode = true;
+      const ConversionRequest full_active_request =
+          ConversionRequestBuilder()
+              .SetComposer(*post_step_composer)
+              .SetRequestView(*request_)
+              .SetContextView(effective_context)
+              .SetConfigView(*config_)
+              .SetOptions(std::move(full_active_opts))
+              .SetKey(active_conv_key)
+              .Build();
+
+      const bool full_active_ok =
+          !active_conv_key.empty() &&
+          converter_->StartConversion(full_active_request,
+                                      &full_active_segments) &&
+          full_active_segments.conversion_segments_size() > 0;
+      std::string full_active_key;
+      if (full_active_ok) {
+        for (const Segment& seg : full_active_segments.conversion_segments()) {
+          full_active_key.append(seg.key());
+        }
+      }
+
+      if (full_active_ok && full_active_key == active_conv_key &&
+          full_active_segments.conversion_segments_size() >= 2) {
+        const size_t k = CalculateFrontHalfSegmentsCount(full_active_segments);
+        if (k > 0 && k < full_active_segments.conversion_segments_size()) {
+          size_t newly_frozen_chars = 0;
+          for (size_t i = 0; i < k; ++i) {
+            Segment frozen_seg = full_active_segments.conversion_segment(i);
+            newly_frozen_chars += frozen_seg.key_len();
+            live_conversion_frozen_key_.append(frozen_seg.key());
+            live_conversion_frozen_segments_.push_back(std::move(frozen_seg));
+          }
+          live_conversion_frozen_flagged_.resize(
+              live_conversion_frozen_segments_.size(), false);
+
+          // Keep the back-half live conversion display untouched whenever the
+          // chosen freeze boundary aligns with an existing live segment edge.
+          size_t live_prefix_segs = 0;
+          size_t live_cum_chars = 0;
+          bool aligns_with_live = false;
+          for (size_t i = 0; i < segments_.conversion_segments_size(); ++i) {
+            live_cum_chars += segments_.conversion_segment(i).key_len();
+            if (live_cum_chars == newly_frozen_chars) {
+              live_prefix_segs = i + 1;
+              aligns_with_live = true;
+              break;
+            }
+            if (live_cum_chars > newly_frozen_chars) {
+              break;
             }
           }
-          AppendSortedUniqueOffsets(&live_conversion_frozen_split_offsets_,
-                                    step_split_offsets, frozen_raw_end);
+
+          if (aligns_with_live &&
+              live_prefix_segs < segments_.conversion_segments_size()) {
+            segments_.erase_segments(segments_.history_segments_size(),
+                                     live_prefix_segs);
+          } else {
+            // Freeze boundary repaired a mid-word split in live segments:
+            // re-run lightweight live conversion on the remaining suffix so
+            // back-half display stays consistent with the next live keystroke.
+            std::string remaining_key;
+            for (size_t i = k;
+                 i < full_active_segments.conversion_segments_size(); ++i) {
+              remaining_key.append(
+                  full_active_segments.conversion_segment(i).key());
+            }
+            bool remaining_live_ok = false;
+            Segments remaining_live_segments;
+            if (!remaining_key.empty()) {
+              for (const Segment& hseg : segments_.history_segments()) {
+                Segment* copy = remaining_live_segments.add_segment();
+                *copy = hseg;
+              }
+              remaining_live_segments.set_preceding_text(
+                  segments_.preceding_text());
+              ConversionRequest::Options rem_live_opts = base_live_options;
+              rem_live_opts.base_preedit_offset =
+                  Util::CharsLen(live_conversion_frozen_key_);
+              const ConversionRequest rem_live_req =
+                  ConversionRequestBuilder()
+                      .SetComposer(*post_step_composer)
+                      .SetRequestView(*request_)
+                      .SetContextView(effective_context)
+                      .SetConfigView(*config_)
+                      .SetOptions(std::move(rem_live_opts))
+                      .SetKey(remaining_key)
+                      .Build();
+              if (converter_->StartConversion(rem_live_req,
+                                              &remaining_live_segments) &&
+                  remaining_live_segments.conversion_segments_size() > 0) {
+                std::string rem_actual_key;
+                for (const Segment& s :
+                     remaining_live_segments.conversion_segments()) {
+                  rem_actual_key.append(s.key());
+                }
+                remaining_live_ok = (rem_actual_key == remaining_key);
+              }
+            }
+            segments_.clear_conversion_segments();
+            if (remaining_live_ok) {
+              for (const Segment& s :
+                   remaining_live_segments.conversion_segments()) {
+                Segment* copy = segments_.add_segment();
+                *copy = s;
+              }
+            } else {
+              for (size_t i = k;
+                   i < full_active_segments.conversion_segments_size(); ++i) {
+                Segment* copy = segments_.add_segment();
+                *copy = full_active_segments.conversion_segment(i);
+              }
+            }
+          }
+          froze_new_segments = true;
+          froze_from_full_active = true;
         }
+      } else {
+        const size_t k = CalculateFrontHalfSegmentsCount(segments_);
+        if (k > 0 && k < segments_.conversion_segments_size()) {
+          std::string fallback_newly_frozen_key;
+          for (size_t i = 0; i < k; ++i) {
+            fallback_newly_frozen_key.append(
+                segments_.conversion_segment(i).key());
+          }
+          if (full_active_ok && full_active_key == fallback_newly_frozen_key) {
+            for (const Segment& seg :
+                 full_active_segments.conversion_segments()) {
+              live_conversion_frozen_key_.append(seg.key());
+              live_conversion_frozen_segments_.push_back(seg);
+            }
+            froze_from_full_active = true;
+          } else {
+            for (size_t i = 0; i < k; ++i) {
+              Segment frozen_seg = segments_.conversion_segment(i);
+              live_conversion_frozen_key_.append(frozen_seg.key());
+              live_conversion_frozen_segments_.push_back(std::move(frozen_seg));
+            }
+          }
+          live_conversion_frozen_flagged_.resize(
+              live_conversion_frozen_segments_.size(), false);
+          segments_.erase_segments(segments_.history_segments_size(), k);
+          froze_new_segments = true;
+        }
+      }
+
+      if (froze_new_segments && !step_split_offsets.empty()) {
+        const size_t frozen_preedit_chars =
+            Util::CharsLen(live_conversion_frozen_key_);
+        size_t frozen_raw_end = 0;
+        for (const composer::ChunkSpan& span :
+             post_step_composer->GetChunkSpans()) {
+          if (span.preedit_len > 0 &&
+              span.preedit_start + span.preedit_len <= frozen_preedit_chars) {
+            frozen_raw_end =
+                std::max(frozen_raw_end, span.raw_start + span.raw_len);
+          }
+        }
+        AppendSortedUniqueOffsets(&live_conversion_frozen_split_offsets_,
+                                  step_split_offsets, frozen_raw_end);
       }
     }
 
@@ -1114,9 +1444,11 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
     // auto-commit is disabled—to highlight/replace immediately upon prefix
     // freezing—and when auto-commit is enabled—to gate next-keystroke commit).
     if (froze_new_segments) {
-      const bool has_flagged =
-          ReviewNewlyFrozenLiveSegments(*effective_composer, effective_context);
-      auto_commit_pending_ = auto_commit_enabled && !has_flagged;
+      const bool has_newly_flagged = ReviewNewlyFrozenLiveSegments(
+          *effective_composer, effective_context, &root_cfg,
+          /*composer_already_split=*/step_split_offsets.empty(),
+          /*already_full_converted=*/froze_from_full_active);
+      auto_commit_pending_ = auto_commit_enabled && !has_newly_flagged;
     }
     return true;
   }
@@ -1246,6 +1578,9 @@ bool EngineConverter::Predict(const composer::Composer& composer,
   live_conversion_frozen_key_.clear();
   live_conversion_frozen_split_offsets_.clear();
   auto_commit_pending_ = false;
+  live_conversion_presented_ = false;
+  conversion_segment_resized_ = false;
+  pending_separated_raw_offsets_.clear();
 
   // Initialize the segments and conversion_request for prediction
   ConversionRequest::Options options;
@@ -1339,6 +1674,7 @@ void EngineConverter::Reset() {
   live_session_preceding_text_.clear();
 
   if (CheckState(COMPOSITION)) {
+    ResetState();
     return;
   }
 
@@ -1358,6 +1694,25 @@ void EngineConverter::Commit(const composer::Composer& composer,
     return;
   }
 
+  const bool stats_enabled =
+      config::GruConfigManager::IsConversionStatsEnabled(true);
+  size_t total_segs = 0;
+  size_t top1_segs = 0;
+  if (stats_enabled) {
+    for (size_t i = 0; i < segments_.conversion_segments_size();
+         i += GetSegmentSpan(i)) {
+      total_segs += 1;
+      const int cand_idx = GetCandidateIndexForConverter(i);
+      const Segment& seg = segments_.conversion_segment(i);
+      const bool is_reranked =
+          seg.candidates_size() > 0 &&
+          (seg.candidate(0).attributes & converter::Attribute::RERANKED) != 0;
+      if (cand_idx == 0 && !is_reranked) {
+        top1_segs += 1;
+      }
+    }
+  }
+
   for (size_t i = 0; i < segments_.conversion_segments_size();
        i += GetSegmentSpan(i)) {
     const int cand_idx = GetCandidateIndexForConverter(i);
@@ -1375,21 +1730,8 @@ void EngineConverter::Commit(const composer::Composer& composer,
                                                    .SetConfigView(*config_)
                                                    .Build();
 
-  size_t total_segs = 0;
-  size_t top1_segs = 0;
-  if (config::GruConfigManager::IsConversionStatsEnabled(true)) {
-    for (size_t i = 0; i < segments_.conversion_segments_size();
-         i += GetSegmentSpan(i)) {
-      total_segs += 1;
-      const int cand_idx = GetCandidateIndexForConverter(i);
-      if (cand_idx == 0) {
-        top1_segs += 1;
-      }
-    }
-  }
-
   converter_->FinishConversion(conversion_request, &segments_);
-  if (config::GruConfigManager::IsConversionStatsEnabled(true)) {
+  if (stats_enabled) {
     const bool is_top1_commit =
         (total_segs > 0 && top1_segs == total_segs &&
          !conversion_segment_resized_);
@@ -1422,6 +1764,11 @@ bool EngineConverter::CommitSuggestionInternal(
     size_t* consumed_key_size) {
   DCHECK(consumed_key_size);
   DCHECK(CheckState(SUGGESTION));
+  if (live_conversion_active_) {
+    CommitPreedit(composer, context);
+    *consumed_key_size = kConsumedAllCharacters;
+    return true;
+  }
   ResetResult();
   const std::string preedit = composer.GetStringForPreedit();
 
@@ -1588,16 +1935,23 @@ void EngineConverter::CommitPreedit(const composer::Composer& composer,
         composer, live_conversion_frozen_split_offsets_,
         &effective_composer_storage);
     const std::string conv_key = effective_composer->GetQueryForConversion();
+    commands::Context effective_context_storage;
+    const commands::Context& effective_context =
+        ResolveContextWithPrecedingText(context, &effective_context_storage);
     // If a trailing 'n' was resolved to 'ん' by GetQueryForConversion()
     // (e.g. "kan" -> pred_key="か", conv_key="かん"), re-run conversion with
     // the full conversion key before committing.
     if (conv_key != live_conversion_key_ && conv_key.ends_with("ん")) {
+      bool can_reconvert = true;
       std::string active_conv_key = conv_key;
-      if (!live_conversion_frozen_key_.empty() &&
-          conv_key.starts_with(live_conversion_frozen_key_)) {
-        active_conv_key = conv_key.substr(live_conversion_frozen_key_.size());
+      if (!live_conversion_frozen_key_.empty()) {
+        if (conv_key.starts_with(live_conversion_frozen_key_)) {
+          active_conv_key = conv_key.substr(live_conversion_frozen_key_.size());
+        } else {
+          can_reconvert = false;
+        }
       }
-      if (!active_conv_key.empty()) {
+      if (can_reconvert && !active_conv_key.empty()) {
         ConversionRequest::Options live_options;
         live_options.enable_user_history_for_conversion =
             conversion_preferences_.use_history;
@@ -1606,11 +1960,13 @@ void EngineConverter::CommitPreedit(const composer::Composer& composer,
         live_options.force_live_typo_mode = true;
         SetRequestType(ConversionRequest::CONVERSION, live_options);
         const ConversionRequest::Options base_live_options = live_options;
-        segments_.clear_conversion_segments();
-        commands::Context effective_context_storage;
-        const commands::Context& effective_context =
-            ResolveContextWithPrecedingText(context,
-                                            &effective_context_storage);
+        Segments tmp_segments;
+        tmp_segments.set_max_history_segments_size(
+            segments_.max_history_segments_size());
+        for (const Segment& hseg : segments_.history_segments()) {
+          *tmp_segments.add_segment() = hseg;
+        }
+        tmp_segments.set_preceding_text(segments_.preceding_text());
         const ConversionRequest live_request =
             ConversionRequestBuilder()
                 .SetComposer(*effective_composer)
@@ -1620,8 +1976,9 @@ void EngineConverter::CommitPreedit(const composer::Composer& composer,
                 .SetOptions(std::move(live_options))
                 .SetKey(active_conv_key)
                 .Build();
-        if (converter_->StartConversion(live_request, &segments_) &&
-            segments_.conversion_segments_size() > 0) {
+        if (converter_->StartConversion(live_request, &tmp_segments) &&
+            tmp_segments.conversion_segments_size() > 0) {
+          segments_ = std::move(tmp_segments);
           std::string sep_conv_key;
           if (TryCrossBoundaryEnglishFallback(
                   *effective_composer, effective_context, live_request,
@@ -1684,6 +2041,9 @@ void EngineConverter::CommitPreedit(const composer::Composer& composer,
       }
 
       if (!tail.empty()) {
+        if (!result_.has_type()) {
+          result_.set_type(commands::Result::STRING);
+        }
         result_.mutable_key()->append(tail);
         result_.mutable_value()->append(tail);
         commands::ResultToken* token = result_.add_tokens();
@@ -1694,14 +2054,26 @@ void EngineConverter::CommitPreedit(const composer::Composer& composer,
                                      &result_);
 
       Segments commit_frozen;
-      if (!live_conversion_frozen_segments_.empty()) {
-        for (const Segment& seg : live_conversion_frozen_segments_) {
-          Segment* s = commit_frozen.add_segment();
-          *s = seg;
-          if (s->segment_type() == Segment::HISTORY ||
-              s->segment_type() == Segment::SUBMITTED) {
-            s->set_segment_type(Segment::FIXED_VALUE);
+      if (logical_frozen_segs > 0) {
+        for (size_t i = 0; i < live_conversion_frozen_segments_.size();) {
+          const Segment& seg = live_conversion_frozen_segments_[i];
+          if (seg.candidates_size() == 0) {
+            ++i;
+            continue;
           }
+          const size_t span = std::max<size_t>(
+              1, seg.candidate(0).effective_converted_segment_count());
+          const size_t span_end =
+              std::min(i + span, live_conversion_frozen_segments_.size());
+          for (size_t k = i; k < span_end; ++k) {
+            Segment* s = commit_frozen.add_segment();
+            *s = live_conversion_frozen_segments_[k];
+            if (s->segment_type() == Segment::HISTORY ||
+                s->segment_type() == Segment::SUBMITTED) {
+              s->set_segment_type(Segment::FIXED_VALUE);
+            }
+          }
+          i = span_end;
         }
         std::vector<size_t> cand_ids(logical_frozen_segs, 0);
         converter_->CommitSegments(&commit_frozen, cand_ids);
@@ -1734,7 +2106,7 @@ void EngineConverter::CommitPreedit(const composer::Composer& composer,
           ConversionRequestBuilder()
               .SetComposer(*effective_composer)
               .SetRequestView(*request_)
-              .SetContextView(context)
+              .SetContextView(effective_context)
               .SetConfigView(*config_)
               .SetOptions(std::move(finish_options))
               .Build();
@@ -1806,7 +2178,11 @@ void EngineConverter::CommitHead(size_t count,
   output::FillCursorOffsetResult(CalculateCursorOffset(composition), &result_);
 }
 
-void EngineConverter::Revert() { converter_->RevertConversion(&segments_); }
+void EngineConverter::Revert() {
+  converter_->RevertConversion(&segments_);
+  live_session_preceding_text_.clear();
+  last_context_.clear_preceding_text();
+}
 
 bool EngineConverter::DeleteCandidateFromHistory(std::optional<int> id) {
   if (id == std::nullopt) {
@@ -1904,7 +2280,6 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
   if (CheckState(PREDICTION)) {
     return;  // Do nothing.
   }
-  conversion_segment_resized_ = true;
   ResetResult();
 
   DCHECK(request_);
@@ -1952,7 +2327,7 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
   const int offset_length = target_len - static_cast<int>(segment.key_len());
 
   if (target_len <= 0 || target_len > std::numeric_limits<uint8_t>::max() ||
-      offset_length == 0) {
+      (offset_length == 0 && target_len == static_cast<int>(current_len))) {
     return;
   }
 
@@ -1977,13 +2352,22 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
     }
   }
 
-  if (!converter_->ResizeSegment(&segments_, conversion_request, segment_index_,
-                                 offset_length)) {
+  const bool resized =
+      (offset_length != 0)
+          ? converter_->ResizeSegment(&segments_, conversion_request,
+                                      segment_index_, offset_length)
+          : converter_->ResizeSegments(&segments_, conversion_request,
+                                       segment_index_,
+                                       {static_cast<uint8_t>(target_len)});
+  if (!resized) {
     for (size_t i = 0; i < saved_prefix_types.size(); ++i) {
       segments_.mutable_conversion_segment(i)->set_segment_type(
           saved_prefix_types[i]);
     }
     return;
+  }
+  if (is_step_resize) {
+    conversion_segment_resized_ = true;
   }
 
   if (!saved_prefix_segments.empty() &&
@@ -2229,8 +2613,12 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
     FillCandidateWindow(output->mutable_candidate_window());
   }
 
-  // All candidate words
-  if (CheckState(SUGGESTION | PREDICTION | CONVERSION) &&
+  // All candidate words (suppressed during live conversion, which hides the
+  // candidate list and holds multi-segment + frozen segments in SUGGESTION).
+  const bool suppress_live_candidates =
+      CheckState(SUGGESTION) && live_conversion_active_;
+  if (!suppress_live_candidates &&
+      CheckState(SUGGESTION | PREDICTION | CONVERSION) &&
       segment_index_ < segments_.conversion_segments_size()) {
     FillAllCandidateWords(output->mutable_all_candidate_words());
     // The bounds check must happen before mutable_incognito_candidate_words()
@@ -2244,7 +2632,8 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
   }
 
   // For debug. Removed candidate words through the conversion process.
-  if (CheckState(SUGGESTION | PREDICTION | CONVERSION) &&
+  if (!suppress_live_candidates &&
+      CheckState(SUGGESTION | PREDICTION | CONVERSION) &&
       segment_index_ < segments_.conversion_segments_size()) {
     output::FillRemovedCandidates(
         segments_.conversion_segment(segment_index_),
@@ -2305,8 +2694,16 @@ bool EngineConverter::BuildLiveConversionKeyAndTail(
     const composer::Composer& composer, absl::string_view frozen_key,
     int32_t excluded_hiragana_chars, bool is_temp_half_ascii,
     std::string* out_pred_key, std::string* out_active_key,
-    std::string* out_tail) {
-  const std::string pred_key = composer.GetQueryForPrediction();
+    std::string* out_tail,
+    std::optional<absl::string_view> precomputed_pred_key) {
+  std::string owned_pred_key;
+  absl::string_view pred_key;
+  if (precomputed_pred_key.has_value()) {
+    pred_key = *precomputed_pred_key;
+  } else {
+    owned_pred_key = composer.GetQueryForPrediction();
+    pred_key = owned_pred_key;
+  }
   if (pred_key.empty() ||
       (!Util::ContainsScriptType(pred_key, Util::HIRAGANA) &&
        frozen_key.empty())) {
@@ -2325,9 +2722,9 @@ bool EngineConverter::BuildLiveConversionKeyAndTail(
         Util::Utf8SubString(preedit, pred_chars, preedit_chars - pred_chars));
   }
 
-  std::string active_key = pred_key;
+  std::string active_key(pred_key);
   if (!frozen_key.empty() && pred_key.starts_with(frozen_key)) {
-    active_key = pred_key.substr(frozen_key.size());
+    active_key.assign(pred_key.substr(frozen_key.size()));
   }
 
   if (is_temp_half_ascii && !active_key.empty()) {
@@ -2343,28 +2740,34 @@ bool EngineConverter::BuildLiveConversionKeyAndTail(
   }
 
   if (excluded_hiragana_chars > 0 && !active_key.empty()) {
-    const std::u32string u32 = Util::Utf8ToUtf32(active_key);
+    size_t cut_pos = active_key.size();
     size_t trailing_hiragana_count = 0;
     while (trailing_hiragana_count <
                static_cast<size_t>(excluded_hiragana_chars) &&
-           trailing_hiragana_count < u32.size()) {
-      const char32_t c = u32[u32.size() - 1 - trailing_hiragana_count];
-      if (Util::GetScriptType(c) != Util::HIRAGANA) {
+           cut_pos > 0) {
+      size_t char_start = cut_pos - 1;
+      while (char_start > 0 &&
+             (static_cast<unsigned char>(active_key[char_start]) & 0xC0) ==
+                 0x80) {
+        --char_start;
+      }
+      const absl::string_view ch(active_key.data() + char_start,
+                                 cut_pos - char_start);
+      size_t mblen = 0;
+      const char32_t cp = Util::Utf8ToCodepoint(ch, &mblen);
+      if (mblen == 0 || Util::GetScriptType(cp) != Util::HIRAGANA) {
         break;
       }
+      cut_pos = char_start;
       ++trailing_hiragana_count;
     }
     if (trailing_hiragana_count > 0) {
-      const size_t remaining_chars = u32.size() - trailing_hiragana_count;
-      const std::string excluded_hiragana = std::string(Util::Utf8SubString(
-          active_key, remaining_chars, trailing_hiragana_count));
-      active_key =
-          std::string(Util::Utf8SubString(active_key, 0, remaining_chars));
-      tail = absl::StrCat(excluded_hiragana, tail);
+      tail = absl::StrCat(absl::string_view(active_key).substr(cut_pos), tail);
+      active_key.resize(cut_pos);
     }
   }
 
-  *out_pred_key = pred_key;
+  *out_pred_key = std::string(pred_key);
   *out_active_key = std::move(active_key);
   *out_tail = std::move(tail);
   return !out_active_key->empty();
@@ -2417,12 +2820,11 @@ bool EngineConverter::TryCrossBoundaryEnglishFallback(
     builder.SetKey(sep_active_key);
   } else if (!live_conversion_frozen_key_.empty()) {
     const std::string conv_key = separated_composer.GetQueryForConversion();
-    std::string active_conv_key = conv_key;
-    if (conv_key.starts_with(live_conversion_frozen_key_)) {
-      active_conv_key = conv_key.substr(live_conversion_frozen_key_.size());
-    } else {
-      sep_options.base_preedit_offset = 0;
+    if (!conv_key.starts_with(live_conversion_frozen_key_)) {
+      return false;
     }
+    const std::string active_conv_key =
+        conv_key.substr(live_conversion_frozen_key_.size());
     if (active_conv_key.empty()) {
       return false;
     }
@@ -2609,9 +3011,13 @@ bool EngineConverter::MaybePerformCommandCandidate(
     const converter::Candidate& candidate =
         segments_.conversion_segment(i).candidate(id);
     if (candidate.attributes & converter::Attribute::COMMAND_CANDIDATE) {
+      const commands::Context* cmd_ctx =
+          (context.ByteSizeLong() == 0 && last_context_.ByteSizeLong() > 0)
+              ? &last_context_
+              : &context;
       const config::InlineCommandResult cmd_res =
           config::GruConfigManager::ExecuteInlineCommandCandidate(
-              candidate.value, &context);
+              candidate.value, cmd_ctx);
       if (cmd_res.handled) {
         if (cmd_res.config_saved && converter_) {
           const_cast<ConverterInterface*>(converter_.get())->Reload();
@@ -2789,9 +3195,16 @@ const converter::Candidate& EngineConverter::GetSelectedCandidate(
 
 size_t EngineConverter::GetSegmentSpan(const size_t segment_index) const {
   const size_t conv_count = segments_.conversion_segments_size();
-  const size_t max_remaining =
-      segment_index < conv_count ? (conv_count - segment_index) : 1;
-  const converter::Candidate& candidate = GetSelectedCandidate(segment_index);
+  if (segment_index >= conv_count) {
+    return 1;
+  }
+  const Segment& segment = segments_.conversion_segment(segment_index);
+  const int id = GetCandidateIndexForConverter(segment_index);
+  if (!segment.is_valid_index(id)) {
+    return 1;
+  }
+  const size_t max_remaining = conv_count - segment_index;
+  const converter::Candidate& candidate = segment.candidate(id);
   const size_t count = std::min<size_t>(
       std::max<size_t>(1, candidate.effective_converted_segment_count()),
       max_remaining);
@@ -2803,7 +3216,7 @@ size_t EngineConverter::GetSegmentSpan(const size_t segment_index) const {
 }
 
 bool EngineConverter::IsFullSentenceCandidateSelected() const {
-  if (segment_index_ != 0) {
+  if (segment_index_ != 0 || segments_.conversion_segments_size() == 0) {
     return false;
   }
   return GetSelectedCandidate(0).effective_converted_segment_count() >=
@@ -2813,7 +3226,8 @@ bool EngineConverter::IsFullSentenceCandidateSelected() const {
 void EngineConverter::FillConversion(commands::Preedit* preedit) const {
   DCHECK(CheckState(PREDICTION | CONVERSION));
   const bool show_sep =
-      config::GruConfigManager::IsShowSegmentSeparatorInConversionEnabled(false);
+      config::GruConfigManager::GetCachedRootConfig()
+          .show_segment_separator_in_conversion;
   output::FillConversion(segments_, segment_index_,
                          candidate_list_.focused_id(), show_sep, preedit);
 }
@@ -2821,10 +3235,10 @@ void EngineConverter::FillConversion(commands::Preedit* preedit) const {
 void EngineConverter::FillLiveConversionPreedit(
     const composer::Composer& composer, commands::Preedit* preedit) const {
   DCHECK(CheckState(SUGGESTION));
-  const bool show_sep =
-      config::GruConfigManager::IsShowSegmentSeparatorInLiveConversionEnabled(false);
-  const bool typo_alert_enabled =
-      config::GruConfigManager::IsTypoLiveAlertEnabled(true);
+  const GruPenaltyConfig root_cfg =
+      config::GruConfigManager::GetCachedRootConfig();
+  const bool show_sep = root_cfg.show_segment_separator_in_live_conversion;
+  const bool typo_alert_enabled = root_cfg.enable_typo_live_alert;
   size_t cursor = 0;
   bool first_segment = true;
   bool any_flagged = false;
@@ -3005,10 +3419,26 @@ void EngineConverter::FillCandidateWindow(
   }
 
   // The position to display the candidate window.
+  const bool show_sep =
+      CheckState(CONVERSION) &&
+      config::GruConfigManager::GetCachedRootConfig()
+          .show_segment_separator_in_conversion;
   size_t position = 0;
-  std::string conversion;
+  bool first_segment = true;
   for (size_t i = 0; i < segment_index_; i += GetSegmentSpan(i)) {
-    position += Util::CharsLen(GetSelectedCandidate(i).value);
+    const std::string& val = GetSelectedCandidate(i).value;
+    if (!val.empty()) {
+      if (show_sep && !first_segment) {
+        position += 1;
+      }
+      first_segment = false;
+      position += Util::CharsLen(val);
+    }
+  }
+  if (show_sep && !first_segment &&
+      segment_index_ < segments_.conversion_segments_size() &&
+      !GetSelectedCandidate(segment_index_).value.empty()) {
+    position += 1;
   }
 
   // Temporarily added to see if this condition is really satisfied in the
@@ -3289,12 +3719,45 @@ size_t EngineConverter::CalculateFrontHalfSegmentsCount(
 
   size_t total_chars = 0;
   for (size_t i = 0; i < m; ++i) {
-    total_chars += Util::CharsLen(segments.conversion_segment(i).key());
+    total_chars += segments.conversion_segment(i).key_len();
   }
 
+  auto ends_with_punct = [](absl::string_view s) {
+    static constexpr absl::string_view kPuncts[] = {
+        "、", "。", "，", "．", "？", "！", ",", ".", "?", "!"};
+    for (absl::string_view p : kPuncts) {
+      if (absl::EndsWith(s, p)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  auto ends_with_particle = [](absl::string_view key, absl::string_view val) {
+    static constexpr absl::string_view kParticles[] = {
+        "から", "まで", "より", "ので", "のに", "けど", "けれど", "ながら",
+        "って", "たら", "なら", "には", "では", "とは", "へは", "にも",
+        "でも", "とも", "だけ", "しか", "ほど", "など", "は",   "が",
+        "を",   "に",   "で",   "と",   "の",   "へ",   "も",   "や",
+        "て",   "ば",   "か",   "ね",   "よ"};
+    for (absl::string_view p : kParticles) {
+      if (absl::EndsWith(key, p) && absl::EndsWith(val, p)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   const double half_chars = static_cast<double>(total_chars) / 2.0;
-  size_t best_k = 0;
-  double min_diff = 1e9;
+  const double min_preferred = static_cast<double>(total_chars) * 0.25;
+  const double max_preferred = static_cast<double>(total_chars) * 0.75;
+
+  size_t best_punct_k = 0;
+  double best_punct_diff = 1e9;
+  size_t best_particle_k = 0;
+  double best_particle_diff = 1e9;
+  size_t best_any_k = 0;
+  double best_any_diff = 1e9;
+
   size_t cum_chars = 0;
   for (size_t i = 0; i < m;) {
     const Segment& seg = segments.conversion_segment(i);
@@ -3310,22 +3773,61 @@ size_t EngineConverter::CalculateFrontHalfSegmentsCount(
     for (size_t j = i; j < next_i; ++j) {
       cum_chars += Util::CharsLen(segments.conversion_segment(j).key());
     }
-    const double diff = std::abs(static_cast<double>(cum_chars) - half_chars);
-    if (diff < min_diff) {
-      min_diff = diff;
-      best_k = next_i;
+    const double cur = static_cast<double>(cum_chars);
+    const double diff = std::abs(cur - half_chars);
+    if (diff < best_any_diff) {
+      best_any_diff = diff;
+      best_any_k = next_i;
+    }
+    if (cur >= min_preferred && cur <= max_preferred) {
+      const Segment& tail_seg = segments.conversion_segment(next_i - 1);
+      const absl::string_view tail_key =
+          (span > 1 && seg.candidates_size() > 0 && !seg.candidate(0).key.empty())
+              ? absl::string_view(seg.candidate(0).key)
+              : absl::string_view(tail_seg.key());
+      const absl::string_view tail_val =
+          (span > 1 && seg.candidates_size() > 0)
+              ? absl::string_view(seg.candidate(0).value)
+              : (tail_seg.candidates_size() > 0
+                     ? absl::string_view(tail_seg.candidate(0).value)
+                     : absl::string_view(tail_seg.key()));
+      if (ends_with_punct(tail_key) || ends_with_punct(tail_val)) {
+        if (diff < best_punct_diff) {
+          best_punct_diff = diff;
+          best_punct_k = next_i;
+        }
+      } else if (ends_with_particle(tail_key, tail_val)) {
+        if (diff < best_particle_diff) {
+          best_particle_diff = diff;
+          best_particle_k = next_i;
+        }
+      }
     }
     i = next_i;
   }
-  return best_k;
+  if (best_punct_k > 0) {
+    return best_punct_k;
+  }
+  if (best_particle_k > 0) {
+    return best_particle_k;
+  }
+  return best_any_k;
 }
 
 bool EngineConverter::ReviewNewlyFrozenLiveSegments(
-    const composer::Composer& composer, const commands::Context& context) {
+    const composer::Composer& composer, const commands::Context& context,
+    const GruPenaltyConfig* root_cfg, bool composer_already_split,
+    bool already_full_converted) {
   if (live_conversion_reviewed_count_ >=
       live_conversion_frozen_segments_.size()) {
     return false;
   }
+
+  std::optional<GruPenaltyConfig> local_cfg;
+  const GruPenaltyConfig& cfg =
+      root_cfg != nullptr ? *root_cfg
+                          : local_cfg.emplace(
+                                config::GruConfigManager::GetCachedRootConfig());
 
   const size_t old_reviewed = live_conversion_reviewed_count_;
   const size_t total_frozen = live_conversion_frozen_segments_.size();
@@ -3345,9 +3847,12 @@ bool EngineConverter::ReviewNewlyFrozenLiveSegments(
       ResolveContextWithPrecedingText(context, &effective_ctx_storage);
 
   std::optional<composer::Composer> split_composer_storage;
-  const composer::Composer* effective_composer = ApplyRawSplitOffsetsIfAny(
-      composer, live_conversion_frozen_split_offsets_,
-      &split_composer_storage);
+  const composer::Composer* effective_composer =
+      composer_already_split
+          ? &composer
+          : ApplyRawSplitOffsetsIfAny(composer,
+                                      live_conversion_frozen_split_offsets_,
+                                      &split_composer_storage);
 
   Segments review_segments;
   for (const Segment& hseg : segments_.history_segments()) {
@@ -3358,10 +3863,10 @@ bool EngineConverter::ReviewNewlyFrozenLiveSegments(
 
   // Re-convert the newly frozen prefix using a full CONVERSION_KEY request
   // (excluding ZenzaiRewriter so ReviewLiveAutoCommit still runs Zenzai once)
-  // before running Zenzai verification, ensuring full Viterbi, boundary history,
-  // and user segment history are reflected cleanly without live-tail noise.
-  bool full_conv_applied = false;
-  if (!newly_frozen_key.empty()) {
+  // before running Zenzai verification, unless the caller already ran full
+  // conversion across the active span before slicing the frozen prefix.
+  bool full_conv_applied = already_full_converted;
+  if (!already_full_converted && !newly_frozen_key.empty()) {
     Segments full_conv_segments;
     for (const Segment& hseg : segments_.history_segments()) {
       Segment* copy = full_conv_segments.add_segment();
@@ -3417,7 +3922,7 @@ bool EngineConverter::ReviewNewlyFrozenLiveSegments(
       full_conv_applied = true;
     }
   }
-  if (!full_conv_applied) {
+  if (already_full_converted || !full_conv_applied) {
     for (const Segment& fseg : live_conversion_frozen_segments_) {
       Segment* copy = review_segments.add_segment();
       *copy = fseg;
@@ -3462,8 +3967,7 @@ bool EngineConverter::ReviewNewlyFrozenLiveSegments(
   const bool any_new_flagged = converter_->ReviewLiveAutoCommit(
       review_request, old_reviewed, active_right_context,
       &review_segments, &new_flagged);
-  const bool typo_alert_enabled =
-      config::GruConfigManager::IsTypoLiveAlertEnabled(true);
+  const bool typo_alert_enabled = cfg.enable_typo_live_alert;
   bool any_typo_flagged = false;
   std::vector<converter::Segments::LiveAlertSpanDiff> typo_alert_diffs;
   if (typo_alert_enabled) {
@@ -3527,7 +4031,7 @@ bool EngineConverter::ReviewNewlyFrozenLiveSegments(
       seg_char_ends.reserve(live_conversion_frozen_segments_.size());
       size_t cum_chars = 0;
       for (const Segment& seg : live_conversion_frozen_segments_) {
-        cum_chars += Util::CharsLen(seg.key());
+        cum_chars += seg.key_len();
         seg_char_ends.push_back(cum_chars);
       }
       std::vector<size_t> filtered_raw_splits;
@@ -3551,9 +4055,7 @@ bool EngineConverter::ReviewNewlyFrozenLiveSegments(
         live_conversion_frozen_alert_diffs_.push_back(diff);
       }
     } else if (any_new_flagged) {
-      const std::string priority =
-          config::GruConfigManager::LoadConfig()
-              .live_conversion_auto_commit_priority;
+      const std::string& priority = cfg.live_conversion_auto_commit_priority;
       const bool zenzai_priority =
           (priority == "zenzai" || priority == "zenz");
       converter::Segments::LiveAlertSpanDiff cur;
@@ -3611,18 +4113,45 @@ bool EngineConverter::PopPendingAutoCommit(
   if (!auto_commit_pending_ || live_conversion_frozen_segments_.empty()) {
     return false;
   }
-  if (!config::GruConfigManager::IsLiveConversionAutoCommitEnabled(false)) {
+  const GruPenaltyConfig root_cfg =
+      config::GruConfigManager::GetCachedRootConfig();
+  if (!root_cfg.enable_live_conversion_auto_commit) {
     auto_commit_pending_ = false;
     return false;
   }
 
+  auto clear_frozen_and_cancel = [&]() {
+    live_conversion_frozen_segments_.clear();
+    live_conversion_frozen_flagged_.clear();
+    live_conversion_frozen_alert_diffs_.clear();
+    live_conversion_reviewed_count_ = 0;
+    live_conversion_frozen_key_.clear();
+    live_conversion_frozen_split_offsets_.clear();
+    auto_commit_pending_ = false;
+  };
+
+  if (!live_conversion_active_ ||
+      composer.GetCursor() != composer.GetLength()) {
+    clear_frozen_and_cancel();
+    return false;
+  }
+
+  std::optional<composer::Composer> effective_composer_storage;
+  const composer::Composer* effective_composer = ApplyRawSplitOffsetsIfAny(
+      composer, live_conversion_frozen_split_offsets_,
+      &effective_composer_storage);
+
+  if (!effective_composer->GetQueryForPrediction().starts_with(
+          live_conversion_frozen_key_)) {
+    clear_frozen_and_cancel();
+    return false;
+  }
+
   // Fallback review guard in case segments were not reviewed at freeze time.
-  {
-    std::optional<composer::Composer> effective_composer_storage;
-    const composer::Composer* effective_composer = ApplyRawSplitOffsetsIfAny(
-        composer, live_conversion_frozen_split_offsets_,
-        &effective_composer_storage);
-    if (ReviewNewlyFrozenLiveSegments(*effective_composer, context)) {
+  if (live_conversion_reviewed_count_ <
+      live_conversion_frozen_segments_.size()) {
+    if (ReviewNewlyFrozenLiveSegments(*effective_composer, context, &root_cfg,
+                                      /*composer_already_split=*/true)) {
       auto_commit_pending_ = false;
       return false;
     }
@@ -3672,18 +4201,30 @@ bool EngineConverter::PopPendingAutoCommit(
     *s = hseg;
   }
   commit_segments.set_preceding_text(segments_.preceding_text());
-  for (const Segment& seg : live_conversion_frozen_segments_) {
-    Segment* s = commit_segments.add_segment();
-    *s = seg;
-    if (s->segment_type() == Segment::HISTORY ||
-        s->segment_type() == Segment::SUBMITTED) {
-      s->set_segment_type(Segment::FIXED_VALUE);
+  for (size_t i = 0; i < live_conversion_frozen_segments_.size();) {
+    const Segment& seg = live_conversion_frozen_segments_[i];
+    if (seg.candidates_size() == 0) {
+      ++i;
+      continue;
     }
-    if (s->candidates_size() > 0) {
-      s->mutable_candidate(0)->attributes |=
-          (converter::Attribute::NO_HISTORY_LEARNING |
-           converter::Attribute::NO_SUGGEST_LEARNING);
+    const size_t span = std::max<size_t>(
+        1, seg.candidate(0).effective_converted_segment_count());
+    const size_t span_end =
+        std::min(i + span, live_conversion_frozen_segments_.size());
+    for (size_t k = i; k < span_end; ++k) {
+      Segment* s = commit_segments.add_segment();
+      *s = live_conversion_frozen_segments_[k];
+      if (s->segment_type() == Segment::HISTORY ||
+          s->segment_type() == Segment::SUBMITTED) {
+        s->set_segment_type(Segment::FIXED_VALUE);
+      }
+      if (s->candidates_size() > 0) {
+        s->mutable_candidate(0)->attributes |=
+            (converter::Attribute::NO_HISTORY_LEARNING |
+             converter::Attribute::NO_SUGGEST_LEARNING);
+      }
     }
+    i = span_end;
   }
   std::vector<size_t> cand_indices(logical_frozen_segs, 0);
   converter_->CommitSegments(&commit_segments, cand_indices);
@@ -3697,13 +4238,16 @@ bool EngineConverter::PopPendingAutoCommit(
     }
   }
 
+  commands::Context effective_ctx_storage;
+  const commands::Context& effective_ctx =
+      ResolveContextWithPrecedingText(context, &effective_ctx_storage);
   ConversionRequest::Options finish_options;
   finish_options.enable_user_history_for_conversion =
       conversion_preferences_.use_history;
   ConversionRequest finish_request =
       ConversionRequestBuilder()
           .SetRequestView(*request_)
-          .SetContextView(context)
+          .SetContextView(effective_ctx)
           .SetConfigView(*config_)
           .SetOptions(std::move(finish_options))
           .Build();
@@ -3728,7 +4272,7 @@ bool EngineConverter::PopPendingAutoCommit(
     }
   }
 
-  if (config::GruConfigManager::IsConversionStatsEnabled(true)) {
+  if (root_cfg.enable_conversion_stats) {
     const size_t total_chars = Util::CharsLen(committed_value);
     const std::string stats_path =
         config::GruConfigManager::GetConversionStatsPath();
@@ -3740,6 +4284,13 @@ bool EngineConverter::PopPendingAutoCommit(
     *out_split_raw_offsets = std::move(live_conversion_frozen_split_offsets_);
   }
   AppendToSessionPrecedingText(committed_value);
+  live_conversion_active_ = false;
+  live_conversion_key_.clear();
+  live_conversion_tail_.clear();
+  segments_.clear_conversion_segments();
+  candidate_list_.Clear();
+  candidate_list_visible_ = false;
+  state_ = COMPOSITION;
   live_conversion_frozen_segments_.clear();
   live_conversion_frozen_flagged_.clear();
   live_conversion_frozen_alert_diffs_.clear();

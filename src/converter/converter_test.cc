@@ -4328,5 +4328,33 @@ TEST_F(ConverterTest, PrecedingTextLifecycleAndEqualsMatcher) {
   EXPECT_EQ(pred_segments.preceding_text(), "予測用");
 }
 
+TEST_F(ConverterTest, CommitSegmentsShiftsAtomicSpansAndFinishClears) {
+  std::unique_ptr<Converter> converter = CreateStubbedConverter();
+
+  Segments segments;
+  Segment* s0 = segments.add_segment();
+  s0->set_key("きょう");  // 3 chars
+  s0->add_candidate()->value = "今日";
+  Segment* s1 = segments.add_segment();
+  s1->set_key("ぶぐぉ");  // 3 chars
+  s1->add_candidate()->value = "ぶぐぉ";
+  segments.set_atomic_romaji_spans({{0, 2}, {4, 2}});
+  segments.mutable_live_alert_diffs()->push_back(
+      {"きょう", "今日", "京", "Zenzai", "GRU"});
+
+  ASSERT_TRUE(converter->CommitSegments(&segments, {0}));
+  ASSERT_EQ(segments.atomic_romaji_spans().size(), 1);
+  EXPECT_EQ(segments.atomic_romaji_spans()[0].first, 1);
+  EXPECT_EQ(segments.atomic_romaji_spans()[0].second, 2);
+
+  const ConversionRequest convreq =
+      ConversionRequestBuilder()
+          .SetRequestType(ConversionRequest::CONVERSION)
+          .Build();
+  converter->FinishConversion(convreq, &segments);
+  EXPECT_TRUE(segments.atomic_romaji_spans().empty());
+  EXPECT_TRUE(segments.live_alert_diffs().empty());
+}
+
 }  // namespace converter
 }  // namespace mozc

@@ -85,7 +85,7 @@ message RendererCommand {
   message IndicatorInfo {
     optional Status status = 1;
     optional string profile_name = 2;
-    optional bool show_profile_in_mode_indicator = 3;
+    optional bool show_profile_in_mode_indicator = 3 [default = true];
   }
 
   // Application information Mozc UI is attaching

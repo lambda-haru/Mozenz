@@ -143,6 +143,9 @@ class ConversionStatsManager {
   // Resets stats to zero and saves to disk.
   static bool ResetStats(const std::string& explicit_path = "");
 
+  // Flushes any buffered in-memory stats updates to disk.
+  static void FlushPendingStats();
+
   // Recording API
   static void RecordLiveConversionCommit(
       size_t segment_count,

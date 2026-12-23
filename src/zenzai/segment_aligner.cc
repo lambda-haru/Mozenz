@@ -43,6 +43,7 @@
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "base/strings/japanese.h"
+#include "base/strings/unicode.h"
 #include "base/util.h"
 #include "converter/converter_util.h"
 #include "converter/inner_segment.h"
@@ -55,23 +56,33 @@ namespace {
 
 constexpr size_t kMaxCandidatesPerSegmentForDp = 64;
 
-void SplitUtf8Chars(absl::string_view text, std::vector<std::string>* chars,
-                    std::vector<size_t>* byte_offsets) {
-  chars->clear();
+void SplitUtf8Codepoints(absl::string_view text, std::vector<char32_t>* cps,
+                         std::vector<size_t>* byte_offsets) {
+  cps->clear();
   if (byte_offsets != nullptr) {
     byte_offsets->clear();
     byte_offsets->push_back(0);
   }
   size_t byte_pos = 0;
   for (ConstChar32Iterator iter(text); !iter.Done(); iter.Next()) {
-    std::string ch;
-    Util::CodepointToUtf8Append(iter.Get(), &ch);
-    byte_pos += ch.size();
-    chars->push_back(std::move(ch));
+    cps->push_back(iter.Get());
     if (byte_offsets != nullptr) {
+      const size_t char_len =
+          byte_pos < text.size()
+              ? std::min<size_t>(strings::OneCharLen(text[byte_pos]),
+                                 text.size() - byte_pos)
+              : 0;
+      byte_pos += char_len;
       byte_offsets->push_back(byte_pos);
     }
   }
+}
+
+inline char32_t NormalizeKanaCodepoint(char32_t cp) {
+  if ((cp >= 0x30A1 && cp <= 0x30F6) || cp == 0x30FD || cp == 0x30FE) {
+    return cp - 0x60;
+  }
+  return cp;
 }
 
 bool SplitsAtomicSpan(const std::vector<uint8_t>& sizes,
@@ -94,19 +105,21 @@ std::optional<std::vector<std::string>> AlignByCandidateDp(
   const size_t num_segs = span_end - span_start;
   struct DpState {
     size_t score = std::numeric_limits<size_t>::max();
-    std::vector<std::string> values;
+    size_t prev_pos = 0;
+    size_t piece_start = 0;
+    size_t piece_len = 0;
   };
 
-  absl::flat_hash_map<size_t, DpState> dp;
-  dp[0] = DpState{0, {}};
+  std::vector<absl::flat_hash_map<size_t, DpState>> layers(num_segs + 1);
+  layers[0][0] = DpState{0, 0, 0, 0};
 
   for (size_t i = 0; i < num_segs; ++i) {
     const Segment& seg = segments.segment(span_start + i);
     const size_t n_cand =
         std::min(seg.candidates_size(), kMaxCandidatesPerSegmentForDp);
-    absl::flat_hash_map<size_t, DpState> next_dp;
+    auto& next_dp = layers[i + 1];
 
-    for (const auto& [pos, state] : dp) {
+    for (const auto& [pos, state] : layers[i]) {
       for (size_t j = 0; j < n_cand; ++j) {
         const absl::string_view val = seg.candidate(j).value;
         if (val.empty()) {
@@ -122,11 +135,7 @@ std::optional<std::vector<std::string>> AlignByCandidateDp(
         const size_t next_score = state.score + j;
         auto it = next_dp.find(next_pos);
         if (it == next_dp.end() || next_score < it->second.score) {
-          DpState next_state;
-          next_state.score = next_score;
-          next_state.values = state.values;
-          next_state.values.emplace_back(val);
-          next_dp[next_pos] = std::move(next_state);
+          next_dp[next_pos] = DpState{next_score, pos, pos, val.size()};
         }
       }
     }
@@ -134,14 +143,21 @@ std::optional<std::vector<std::string>> AlignByCandidateDp(
     if (next_dp.empty()) {
       return std::nullopt;
     }
-    dp = std::move(next_dp);
   }
 
-  auto final_it = dp.find(output_text.size());
-  if (final_it == dp.end() || final_it->second.values.size() != num_segs) {
+  auto final_it = layers[num_segs].find(output_text.size());
+  if (final_it == layers[num_segs].end()) {
     return std::nullopt;
   }
-  return std::move(final_it->second.values);
+
+  std::vector<std::string> values(num_segs);
+  size_t cur_pos = output_text.size();
+  for (size_t i = num_segs; i > 0; --i) {
+    const DpState& st = layers[i].at(cur_pos);
+    values[i - 1].assign(output_text.substr(st.piece_start, st.piece_len));
+    cur_pos = st.prev_pos;
+  }
+  return values;
 }
 
 // Finds an alignment combining Mozc candidates, exact kana reading matches,
@@ -152,32 +168,33 @@ std::optional<std::vector<std::string>> AlignByHybridAnchorDp(
     const Segments& segments, size_t span_start, size_t span_end,
     absl::string_view output_text) {
   const size_t num_segs = span_end - span_start;
-  std::vector<std::string> out_chars;
+  std::vector<char32_t> out_chars;
   std::vector<size_t> out_byte_offsets;
-  SplitUtf8Chars(output_text, &out_chars, &out_byte_offsets);
+  SplitUtf8Codepoints(output_text, &out_chars, &out_byte_offsets);
   const size_t out_len = out_chars.size();
   if (out_len < num_segs) {
     return std::nullopt;
   }
 
-  std::vector<std::string> norm_out_chars(out_len);
-  std::vector<bool> out_is_katakana(out_len, false);
+  std::vector<char32_t> norm_out_chars(out_len);
+  std::vector<uint8_t> out_is_katakana(out_len, 0);
   for (size_t i = 0; i < out_len; ++i) {
-    norm_out_chars[i] = japanese::KatakanaToHiragana(out_chars[i]);
-    out_is_katakana[i] = Util::IsScriptType(out_chars[i], Util::KATAKANA);
+    norm_out_chars[i] = NormalizeKanaCodepoint(out_chars[i]);
+    out_is_katakana[i] =
+        (Util::GetScriptType(out_chars[i]) == Util::KATAKANA) ? 1 : 0;
   }
 
-  std::vector<std::vector<std::string>> seg_key_chars(num_segs);
-  std::vector<std::vector<std::string>> seg_norm_key_chars(num_segs);
+  std::vector<std::vector<char32_t>> seg_key_chars(num_segs);
+  std::vector<std::vector<char32_t>> seg_norm_key_chars(num_segs);
   for (size_t i = 0; i < num_segs; ++i) {
-    SplitUtf8Chars(segments.segment(span_start + i).key(), &seg_key_chars[i],
-                   nullptr);
+    SplitUtf8Codepoints(segments.segment(span_start + i).key(),
+                        &seg_key_chars[i], nullptr);
     if (seg_key_chars[i].empty()) {
       return std::nullopt;
     }
     seg_norm_key_chars[i].reserve(seg_key_chars[i].size());
-    for (const auto& ch : seg_key_chars[i]) {
-      seg_norm_key_chars[i].push_back(japanese::KatakanaToHiragana(ch));
+    for (char32_t cp : seg_key_chars[i]) {
+      seg_norm_key_chars[i].push_back(NormalizeKanaCodepoint(cp));
     }
   }
 
@@ -191,16 +208,18 @@ std::optional<std::vector<std::string>> AlignByHybridAnchorDp(
   struct DpVal {
     size_t cost = std::numeric_limits<size_t>::max();
     size_t strong_count = 0;
-    size_t kana_anchor_count = 0;
-    std::vector<std::string> values;
+    size_t anchored_count = 0;
+    size_t prev_key = 0;
+    size_t piece_start = 0;
+    size_t piece_len = 0;
   };
 
   auto boundary_splits_katakana = [&](size_t b) {
     return b > 0 && b < out_len && out_is_katakana[b - 1] && out_is_katakana[b];
   };
 
-  absl::flat_hash_map<size_t, DpVal> dp;
-  dp[encode_key(0, false, false)] = DpVal{0, 0, 0, {}};
+  std::vector<absl::flat_hash_map<size_t, DpVal>> layers(num_segs + 1);
+  layers[0][encode_key(0, false, false)] = DpVal{0, 0, 0, 0, 0, 0};
 
   for (size_t i = 0; i < num_segs; ++i) {
     const Segment& seg = segments.segment(span_start + i);
@@ -210,23 +229,18 @@ std::optional<std::vector<std::string>> AlignByHybridAnchorDp(
     const size_t n_cand =
         std::min(seg.candidates_size(), kMaxCandidatesPerSegmentForDp);
 
-    absl::flat_hash_map<size_t, DpVal> next_dp;
+    auto& next_dp = layers[i + 1];
     auto update_state = [&](size_t next_key, size_t cost, size_t strong_count,
-                            size_t kana_anchor_count, const DpVal& prev_val,
-                            absl::string_view piece) {
+                            size_t anchored_count, size_t prev_key,
+                            size_t piece_start, size_t piece_len) {
       auto it = next_dp.find(next_key);
       if (it == next_dp.end() || cost < it->second.cost) {
-        DpVal val;
-        val.cost = cost;
-        val.strong_count = strong_count;
-        val.kana_anchor_count = kana_anchor_count;
-        val.values = prev_val.values;
-        val.values.emplace_back(piece);
-        next_dp[next_key] = std::move(val);
+        next_dp[next_key] = DpVal{cost, strong_count, anchored_count, prev_key,
+                                  piece_start, piece_len};
       }
     };
 
-    for (const auto& [state_key, state_val] : dp) {
+    for (const auto& [state_key, state_val] : layers[i]) {
       const size_t pos = key_pos(state_key);
       const bool prev_weak = key_prev_weak(state_key);
       const bool prev_strong = key_prev_strong(state_key);
@@ -267,16 +281,18 @@ std::optional<std::vector<std::string>> AlignByHybridAnchorDp(
       for (size_t cand_end = (i + 1 == num_segs ? out_len : min_end);
            cand_end <= max_end; ++cand_end) {
         const size_t piece_chars = cand_end - pos;
-        const absl::string_view piece = output_text.substr(
-            start_byte, out_byte_offsets[cand_end] - start_byte);
+        const size_t piece_len = out_byte_offsets[cand_end] - start_byte;
+        const absl::string_view piece =
+            output_text.substr(start_byte, piece_len);
 
         // Mode A: Mozc candidate match (can follow any state, even kWeakBridge).
         if (auto cand_it = best_cand_rank_for_end.find(cand_end);
             cand_it != best_cand_rank_for_end.end()) {
           update_state(encode_key(cand_end, false, true),
                        state_val.cost + cand_it->second,
-                       state_val.strong_count + 1, state_val.kana_anchor_count,
-                       state_val, piece);
+                       state_val.strong_count + 1,
+                       state_val.anchored_count + 1, state_key, start_byte,
+                       piece_len);
           continue;
         }
 
@@ -297,7 +313,8 @@ std::optional<std::vector<std::string>> AlignByHybridAnchorDp(
           if (exact_kana) {
             update_state(encode_key(cand_end, false, true),
                          state_val.cost + 20, state_val.strong_count + 1,
-                         state_val.kana_anchor_count + 1, state_val, piece);
+                         state_val.anchored_count + 1, state_key, start_byte,
+                         piece_len);
             continue;
           }
         }
@@ -320,8 +337,8 @@ std::optional<std::vector<std::string>> AlignByHybridAnchorDp(
           if (cuts_katakana) {
             return false;
           }
-          const std::string& last_k = key_chars.back();
-          if (!Util::IsScriptType(last_k, Util::HIRAGANA)) {
+          const char32_t last_k = key_chars.back();
+          if (Util::GetScriptType(last_k) != Util::HIRAGANA) {
             return false;
           }
           if (norm_out_chars[cand_end - 1] != last_k) {
@@ -329,8 +346,8 @@ std::optional<std::vector<std::string>> AlignByHybridAnchorDp(
           }
           trailing_hiragana_match_len = 1;
           if (key_chars.size() >= 2 && piece_chars >= 2 &&
-              Util::IsScriptType(key_chars[key_chars.size() - 2],
-                                 Util::HIRAGANA) &&
+              Util::GetScriptType(key_chars[key_chars.size() - 2]) ==
+                  Util::HIRAGANA &&
               norm_out_chars[cand_end - 2] ==
                   key_chars[key_chars.size() - 2]) {
             trailing_hiragana_match_len = 2;
@@ -343,15 +360,15 @@ std::optional<std::vector<std::string>> AlignByHybridAnchorDp(
           if (cuts_katakana || i + 1 >= num_segs) {
             return false;
           }
-          const std::string& next_first = seg_key_chars[i + 1].front();
-          return Util::IsScriptType(next_first, Util::HIRAGANA) &&
+          const char32_t next_first = seg_key_chars[i + 1].front();
+          return Util::GetScriptType(next_first) == Util::HIRAGANA &&
                  cand_end < out_len &&
                  norm_out_chars[cand_end] == seg_norm_key_chars[i + 1].front();
         }();
 
         const bool self_leading_hiragana_ok = [&]() {
-          const std::string& first_k = key_chars.front();
-          return Util::IsScriptType(first_k, Util::HIRAGANA) &&
+          const char32_t first_k = key_chars.front();
+          return Util::GetScriptType(first_k) == Util::HIRAGANA &&
                  norm_out_chars[pos] == norm_key.front();
         }();
 
@@ -369,27 +386,25 @@ std::optional<std::vector<std::string>> AlignByHybridAnchorDp(
                        state_val.cost + 80 + next_bonus + two_char_bonus +
                            len_diff * 4,
                        state_val.strong_count,
-                       state_val.kana_anchor_count + (i + 1 < num_segs ? 1 : 0),
-                       state_val, piece);
+                       state_val.anchored_count + (i + 1 < num_segs ? 1 : 0),
+                       state_key, start_byte, piece_len);
           continue;
         }
 
         // Last segment whose left boundary was already anchored by the previous
         // segment: allow non-particle/bounded surface remainder.
-        if (i + 1 == num_segs && state_val.kana_anchor_count +
-                                         state_val.strong_count >=
-                                     num_segs - 1 &&
+        if (i + 1 == num_segs && state_val.anchored_count >= num_segs - 1 &&
             piece_chars <= std::max<size_t>(2, key_chars.size() * 2 + 2) &&
             !(key_chars.size() == 1 &&
-              Util::IsScriptType(key_chars.front(), Util::HIRAGANA) &&
+              Util::GetScriptType(key_chars.front()) == Util::HIRAGANA &&
               Util::IsScriptType(piece, Util::KANJI))) {
           const size_t len_diff =
               piece_chars > key_chars.size() ? piece_chars - key_chars.size()
                                              : key_chars.size() - piece_chars;
           update_state(encode_key(cand_end, false, false),
                        state_val.cost + 140 + len_diff * 4,
-                       state_val.strong_count, state_val.kana_anchor_count,
-                       state_val, piece);
+                       state_val.strong_count, state_val.anchored_count,
+                       state_key, start_byte, piece_len);
           continue;
         }
 
@@ -401,8 +416,8 @@ std::optional<std::vector<std::string>> AlignByHybridAnchorDp(
           update_state(encode_key(cand_end, false, false),
                        state_val.cost + 110 + len_diff * 4,
                        state_val.strong_count,
-                       state_val.kana_anchor_count + (i + 1 < num_segs ? 1 : 0),
-                       state_val, piece);
+                       state_val.anchored_count + (i + 1 < num_segs ? 1 : 0),
+                       state_key, start_byte, piece_len);
           continue;
         }
 
@@ -412,7 +427,7 @@ std::optional<std::vector<std::string>> AlignByHybridAnchorDp(
         // bridges (e.g. "おいしい" -> "旨"), blocking multi-kanji splits that
         // swallow adjacent morphemes (e.g. "ばいた" -> "陪多").
         const bool allows_weak_bridge =
-            !Util::IsScriptType(key_chars.back(), Util::HIRAGANA) ||
+            Util::GetScriptType(key_chars.back()) != Util::HIRAGANA ||
             piece_chars == 1;
         if (i > 0 && i + 1 < num_segs && prev_strong && allows_weak_bridge &&
             piece_chars <= std::max<size_t>(3, key_chars.size() * 2)) {
@@ -421,8 +436,8 @@ std::optional<std::vector<std::string>> AlignByHybridAnchorDp(
                                              : key_chars.size() - piece_chars;
           update_state(encode_key(cand_end, true, false),
                        state_val.cost + 500 + len_diff * 8,
-                       state_val.strong_count, state_val.kana_anchor_count,
-                       state_val, piece);
+                       state_val.strong_count, state_val.anchored_count,
+                       state_key, start_byte, piece_len);
         }
       }
     }
@@ -430,26 +445,34 @@ std::optional<std::vector<std::string>> AlignByHybridAnchorDp(
     if (next_dp.empty()) {
       return std::nullopt;
     }
-    dp = std::move(next_dp);
   }
 
+  size_t best_key = 0;
   const DpVal* best = nullptr;
-  for (const auto& [key, val] : dp) {
-    if (key_pos(key) != out_len || key_prev_weak(key) ||
-        val.values.size() != num_segs) {
+  for (const auto& [key, val] : layers[num_segs]) {
+    if (key_pos(key) != out_len || key_prev_weak(key)) {
       continue;
     }
-    if (val.strong_count == 0 && val.kana_anchor_count < num_segs - 1) {
+    if (val.strong_count == 0 && val.anchored_count < num_segs - 1) {
       continue;
     }
     if (best == nullptr || val.cost < best->cost) {
       best = &val;
+      best_key = key;
     }
   }
   if (best == nullptr) {
     return std::nullopt;
   }
-  return best->values;
+
+  std::vector<std::string> values(num_segs);
+  size_t cur_key = best_key;
+  for (size_t i = num_segs; i > 0; --i) {
+    const DpVal& st = layers[i].at(cur_key);
+    values[i - 1].assign(output_text.substr(st.piece_start, st.piece_len));
+    cur_key = st.prev_key;
+  }
+  return values;
 }
 
 }  // namespace
@@ -462,25 +485,20 @@ std::vector<AlignedDiffChunk> ComputeSegmentDiffChunks(
     return {};
   }
 
-  std::vector<std::string> draft_chars;
+  std::vector<char32_t> draft_chars;
   std::vector<size_t> draft_char_seg;
-  std::vector<size_t> seg_char_start(num_segs, 0);
-  std::vector<size_t> seg_char_end(num_segs, 0);
 
   for (size_t s = 0; s < num_segs; ++s) {
-    seg_char_start[s] = draft_chars.size();
-    std::vector<std::string> chars;
-    SplitUtf8Chars(seg_draft_texts[s], &chars, nullptr);
-    for (auto& ch : chars) {
-      draft_chars.push_back(std::move(ch));
+    for (ConstChar32Iterator iter(seg_draft_texts[s]); !iter.Done();
+         iter.Next()) {
+      draft_chars.push_back(iter.Get());
       draft_char_seg.push_back(s);
     }
-    seg_char_end[s] = draft_chars.size();
   }
 
-  std::vector<std::string> out_chars;
+  std::vector<char32_t> out_chars;
   std::vector<size_t> out_byte_offsets;
-  SplitUtf8Chars(output_text, &out_chars, &out_byte_offsets);
+  SplitUtf8Codepoints(output_text, &out_chars, &out_byte_offsets);
 
   const size_t nd = draft_chars.size();
   const size_t no = out_chars.size();

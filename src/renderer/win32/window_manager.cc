@@ -200,16 +200,20 @@ void WindowManager::UpdateLayout(const commands::RendererCommand& command) {
     main_window_->ShowWindow(SW_HIDE);
     infolist_window_->DelayHide(0);
     if (is_live_alert) {
-      CandidateWindowLayout candidate_layout;
       if (layout_manager_->LayoutCandidateWindow(app_info, &candidate_layout)) {
+        const RECT& exclude = candidate_layout.exclude_region();
+        const POINT ref_pt = (exclude.right > exclude.left &&
+                              exclude.bottom > exclude.top)
+                                 ? POINT{exclude.left, exclude.top}
+                                 : candidate_layout.position();
         RECT working_area = {};
-        GetWorkingAreaFromPoint(candidate_layout.position(), &working_area);
+        GetWorkingAreaFromPoint(ref_pt, &working_area);
         const bool is_vertical =
             (LayoutManager::GetWritingDirection(app_info) ==
              LayoutManager::VERTICAL_WRITING);
         live_alert_window_->UpdateLayout(
-            output.preedit(), candidate_layout.position(),
-            candidate_layout.exclude_region(), working_area, is_vertical);
+            output.preedit(), candidate_layout.position(), exclude,
+            working_area, is_vertical);
       } else {
         live_alert_window_->ShowWindow(SW_HIDE);
       }

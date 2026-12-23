@@ -188,9 +188,11 @@ class CharChunk final {
 
   friend bool operator==(const CharChunk& lhs, const CharChunk& rhs) {
     return std::tie(lhs.table_, lhs.raw_, lhs.conversion_, lhs.pending_,
-                    lhs.ambiguous_, lhs.transliterator_, lhs.attributes_) ==
+                    lhs.ambiguous_, lhs.transliterator_, lhs.attributes_,
+                    lhs.atomic_spans_) ==
            std::tie(rhs.table_, rhs.raw_, rhs.conversion_, rhs.pending_,
-                    rhs.ambiguous_, rhs.transliterator_, rhs.attributes_);
+                    rhs.ambiguous_, rhs.transliterator_, rhs.attributes_,
+                    rhs.atomic_spans_);
   }
 
   friend bool operator!=(const CharChunk& lhs, const CharChunk& rhs) {

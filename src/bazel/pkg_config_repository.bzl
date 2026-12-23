@@ -105,29 +105,21 @@ def _resolve_packages(repo_ctx, binary):
             return qt5_packages
     return packages
 
-def _exec_pkg_config(repo_ctx, flags):
-    binary = repo_ctx.which("pkg-config")
-    if not binary:
-        fail("pkg-config binary is not found in PATH")
-
-    packages = _resolve_packages(repo_ctx, binary)
+def _exec_pkg_config(repo_ctx, binary, packages, flags):
     result = repo_ctx.execute([binary] + flags + packages)
     if result.return_code != 0:
         fail("pkg-config failed for packages %s:\n%s" % (packages, result.stderr))
 
-    items = result.stdout.strip().split(" ")
+    raw = result.stdout.replace("\r", " ").replace("\n", " ").replace("\t", " ")
+    items = [item for item in raw.split(" ") if item]
     uniq_items = sorted({key: None for key in items}.keys())
     return uniq_items
 
-def _get_possible_pc_files(repo_ctx):
+def _get_possible_pc_files(repo_ctx, binary):
     """
     Get all possible .pc file paths for the given packages in pkg-config search
     paths.
     """
-    binary = repo_ctx.which("pkg-config")
-    if not binary:
-        return []
-
     pc_path_sep = ":"
     dir_sep = "/"
     if repo_ctx.os.name.lower().startswith("win"):
@@ -145,11 +137,18 @@ def _get_possible_pc_files(repo_ctx):
         pc_path = result.stdout.strip()
         pc_file_search_paths.extend(pc_path.split(pc_path_sep))
 
+    watch_packages = list(repo_ctx.attr.packages)
+    if "Qt6Core" in watch_packages:
+        for p in repo_ctx.attr.packages:
+            qt5_p = p.replace("Qt6", "Qt5")
+            if qt5_p not in watch_packages:
+                watch_packages.append(qt5_p)
+
     pc_files = []
     for path in pc_file_search_paths:
         if not path:
             continue
-        for package in repo_ctx.attr.packages:
+        for package in watch_packages:
             pc_file = path + dir_sep + package + ".pc"
             pc_files.append(pc_file)
     return pc_files
@@ -177,36 +176,41 @@ def _pkg_config_repository_impl(repo_ctx):
         repo_ctx.file("BUILD.bazel", BUILD_EMPTY_TEMPLATE.format(name = name))
         return
 
+    binary = repo_ctx.which("pkg-config")
+    if not binary:
+        fail("pkg-config binary is not found in PATH")
+
     # Register all possible .pc files for watching to trigger repository
     # reevaluation.
     # This includes files that don't exist yet but might be created later
     # (e.g., when a new package is installed).
-    pc_files = _get_possible_pc_files(repo_ctx)
+    pc_files = _get_possible_pc_files(repo_ctx, binary)
     for pc_file in pc_files:
         repo_ctx.watch(pc_file)
 
-    includes = _exec_pkg_config(repo_ctx, ["--cflags-only-I"])
+    packages = _resolve_packages(repo_ctx, binary)
+    includes = _exec_pkg_config(repo_ctx, binary, packages, ["--cflags-only-I"])
 
     # If includes is empty, pkg-config will be re-executed with
     # the --keep-system-cflags option added. Typically, -I/usr/include is
     # returned, enabling bazel to recognize packages as valid even when
     # pkg-config does not output cflags with standard options.
     if not includes or includes[0] == "":
-        includes = _exec_pkg_config(repo_ctx, ["--cflags-only-I", "--keep-system-cflags"])
+        includes = _exec_pkg_config(repo_ctx, binary, packages, ["--cflags-only-I", "--keep-system-cflags"])
     includes = [item[len("-I/"):] for item in includes]
     _symlinks(repo_ctx, includes)
     data = {
         "name": name,
         "hdrs": _make_strlist([item + "/**" for item in includes]),
-        "copts": _make_strlist(_exec_pkg_config(repo_ctx, ["--cflags-only-other"])),
+        "copts": _make_strlist(_exec_pkg_config(repo_ctx, binary, packages, ["--cflags-only-other"])),
         "includes": _make_strlist(includes),
-        "linkopts": _make_strlist(_exec_pkg_config(repo_ctx, ["--libs-only-l"])),
+        "linkopts": _make_strlist(_exec_pkg_config(repo_ctx, binary, packages, ["--libs-only-l"])),
     }
     build_file_data = BUILD_TEMPLATE.format(**data)
 
-    libexecdir = _exec_pkg_config(repo_ctx, ["--variable=libexecdir"])
+    libexecdir = _exec_pkg_config(repo_ctx, binary, packages, ["--variable=libexecdir"])
     if not libexecdir or libexecdir[0] == "":
-        libexecdir = _exec_pkg_config(repo_ctx, ["--variable=host_bins"])
+        libexecdir = _exec_pkg_config(repo_ctx, binary, packages, ["--variable=host_bins"])
     if len(libexecdir) == 1 and libexecdir[0] != "":
         repo_ctx.symlink(libexecdir[0], "libexec")
         build_file_data += EXPORTS_FILES_TEMPLATE

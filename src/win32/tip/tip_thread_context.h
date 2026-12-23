@@ -32,6 +32,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "win32/tip/tip_input_mode_manager.h"
 
@@ -63,14 +64,32 @@ class TipThreadContext {
   static const std::string& GetHostApplicationName();
 
   // Populates `context->application_name` from the host process executable and
-  // `context->window_id` from the root owner HWND (falling back to focus /
-  // foreground HWND when `window_handle_value` is 0).
-  static void FillApplicationContext(commands::Context* context,
-                                     uintptr_t window_handle_value = 0);
+  // `context->window_id` from the in-process root owner HWND (falling back to
+  // in-process focus / foreground HWND when `window_handle_value` is 0).
+  // When `attached_closed_window_ids` is non-null, dead window IDs are also
+  // attached as `close_window:<id>` experimental features and appended to
+  // `attached_closed_window_ids`; callers must call `CommitClosedWindows` once
+  // the IPC succeeds so failed IPCs do not lose close notifications.
+  void FillApplicationContext(
+      commands::Context* context, uintptr_t window_handle_value = 0,
+      std::vector<std::string>* attached_closed_window_ids = nullptr);
+
+  // Removes previously attached closed window IDs after a successful IPC.
+  static void CommitClosedWindows(
+      const std::vector<std::string>& closed_window_ids);
 
  private:
+  struct CachedWindowInfo {
+    uintptr_t raw_hwnd = 0;
+    uintptr_t root_hwnd = 0;
+    uint32_t pid = 0;
+    std::string window_id;
+    bool registered_in_seen = false;
+  };
+
   TipInputModeManager input_mode_manager_;
   int32_t focus_revision_ = 0;
+  CachedWindowInfo cached_window_info_;
 
   // A workaround for MS Word's failure mode.
   // See https://github.com/google/mozc/issues/819 for details.

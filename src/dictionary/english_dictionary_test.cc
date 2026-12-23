@@ -156,5 +156,21 @@ TEST(EnglishDictionaryTest, Google10000EnglishFileLoad) {
   EXPECT_EQ(dict.LongestPrefixMatch("to", 3), 0);
 }
 
+TEST(EnglishDictionaryTest, DuplicateAddAndInvalidInputLoad) {
+  EnglishDictionary dict;
+  dict.AddWord("test");
+  dict.AddWord("TEST");
+  dict.AddWord("Test");
+  EXPECT_EQ(dict.size(), 1);
+  std::string orig;
+  EXPECT_EQ(dict.LongestPrefixMatch("testing", 3, &orig), 4);
+  EXPECT_EQ(orig, "Test");
+
+  EnglishDictionary invalid_dict;
+  EXPECT_FALSE(invalid_dict.LoadFromString("# only comments\n\n12345\n日本語\n"));
+  EXPECT_TRUE(invalid_dict.empty());
+  EXPECT_EQ(invalid_dict.size(), 0);
+}
+
 }  // namespace
 }  // namespace mozc::dictionary

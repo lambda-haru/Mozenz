@@ -333,7 +333,14 @@ std::string SerializeAppProfileMap(
   std::vector<std::string> parts;
   parts.reserve(entries.size());
   for (const auto& entry : entries) {
-    const absl::string_view app = absl::StripAsciiWhitespace(entry.app_name);
+    std::string sanitized_app;
+    sanitized_app.reserve(entry.app_name.size());
+    for (char c : entry.app_name) {
+      if (c != ',' && c != ':' && c != '\r' && c != '\n') {
+        sanitized_app.push_back(c);
+      }
+    }
+    const absl::string_view app = absl::StripAsciiWhitespace(sanitized_app);
     const std::string prof =
         config::GruConfigManager::SanitizeProfileName(entry.profile_name);
     if (!app.empty() && !prof.empty()) {

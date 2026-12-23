@@ -84,7 +84,7 @@ private struct InfolistContentView: View {
 
             Divider()
 
-            ForEach(Array(state.items.enumerated()), id: \.element.id) { index, item in
+            ForEach(Array(state.items.enumerated()), id: \.offset) { index, item in
                 usageRow(item, isFocused: index == state.focusedIndex)
             }
         }

@@ -95,9 +95,36 @@ constexpr int kFadingOutAlphaDelta = 32;
 constexpr size_t kMaxCachedSprites = 64;
 
 double GetDPIScaling() {
-  wil::unique_hdc desktop_dc(::GetDC(nullptr));
-  const int dpi_x = ::GetDeviceCaps(desktop_dc.get(), LOGPIXELSX);
-  return static_cast<double>(dpi_x) / kDefaultDPI;
+  const UINT dpi = ::GetDpiForSystem();
+  return static_cast<double>(dpi > 0 ? dpi : kDefaultDPI) / kDefaultDPI;
+}
+
+std::string TruncateProfileLabel(const std::string& profile) {
+  constexpr size_t kMaxCodepoints = 16;
+  size_t count = 0;
+  size_t pos = 0;
+  while (pos < profile.size()) {
+    const unsigned char c = static_cast<unsigned char>(profile[pos]);
+    size_t char_len = 1;
+    if ((c & 0x80) == 0x00) {
+      char_len = 1;
+    } else if ((c & 0xE0) == 0xC0) {
+      char_len = 2;
+    } else if ((c & 0xF0) == 0xE0) {
+      char_len = 3;
+    } else if ((c & 0xF8) == 0xF0) {
+      char_len = 4;
+    }
+    if (pos + char_len > profile.size()) {
+      break;
+    }
+    if (count == kMaxCodepoints) {
+      return absl::StrCat(profile.substr(0, pos), "\xE2\x80\xA6");
+    }
+    pos += char_len;
+    ++count;
+  }
+  return profile;
 }
 
 int MeasureLabelWidth(const std::string& label, const std::string& font_name,
@@ -217,25 +244,33 @@ class IndicatorWindow::WindowImpl
     const char* base_label = GetBaseModeLabel(effective_mode);
     std::string final_label = base_label;
     if (!is_direct) {
-      commands::Context context;
-      if (app_info.has_application_name() &&
-          !app_info.application_name().empty()) {
-        context.set_application_name(app_info.application_name());
-      }
-      auto profile_info =
-          config::GruConfigManager::ResolveModeIndicatorProfileInfo(
-              &context, "", /*force_mtime_check=*/true);
+      std::string active_profile;
+      bool show_profile = true;
       if (indicator_info.has_profile_name() &&
-          !indicator_info.profile_name().empty()) {
-        profile_info.active_profile = indicator_info.profile_name();
-      }
-      if (indicator_info.has_show_profile_in_mode_indicator()) {
-        profile_info.show_profile_in_mode_indicator =
-            indicator_info.show_profile_in_mode_indicator();
+          !indicator_info.profile_name().empty() &&
+          indicator_info.has_show_profile_in_mode_indicator()) {
+        active_profile = indicator_info.profile_name();
+        show_profile = indicator_info.show_profile_in_mode_indicator();
+      } else {
+        commands::Context context;
+        if (app_info.has_application_name() &&
+            !app_info.application_name().empty()) {
+          context.set_application_name(app_info.application_name());
+        }
+        auto profile_info =
+            config::GruConfigManager::ResolveModeIndicatorProfileInfo(
+                &context, "", /*force_mtime_check=*/false);
+        active_profile = (indicator_info.has_profile_name() &&
+                          !indicator_info.profile_name().empty())
+                             ? indicator_info.profile_name()
+                             : profile_info.active_profile;
+        show_profile = indicator_info.has_show_profile_in_mode_indicator()
+                           ? indicator_info.show_profile_in_mode_indicator()
+                           : profile_info.show_profile_in_mode_indicator;
       }
       final_label = config::GruConfigManager::FormatModeIndicatorLabel(
-          base_label, /*is_direct=*/false, profile_info.active_profile,
-          profile_info.show_profile_in_mode_indicator);
+          base_label, /*is_direct=*/false, TruncateProfileLabel(active_profile),
+          show_profile);
     }
 
     const Sprite* sprite = GetOrCreateSprite(effective_mode, final_label);
@@ -259,6 +294,12 @@ class IndicatorWindow::WindowImpl
         }
         if (top_left_.x < working_area.left) {
           top_left_.x = working_area.left;
+        }
+        if (top_left_.y + bm.bmHeight > working_area.bottom) {
+          top_left_.y = working_area.bottom - bm.bmHeight;
+        }
+        if (top_left_.y < working_area.top) {
+          top_left_.y = working_area.top;
         }
       }
     }
@@ -389,12 +430,13 @@ class IndicatorWindow::WindowImpl
     }
 
     const double min_width = ceil(dpi_scaling_ * 45.0);
+    const double max_width = ceil(dpi_scaling_ * 220.0);
     const int text_width =
         MeasureLabelWidth(info.label, info.label_font, info.label_size);
     const double padded_width = static_cast<double>(text_width) +
                                 ceil(dpi_scaling_ * 18.0) +
                                 2.0 * info.frame_thickness;
-    info.rect_width = std::max(min_width, ceil(padded_width));
+    info.rect_width = std::clamp(ceil(padded_width), min_width, max_width);
 
     Sprite sprite;
     sprite.bitmap.reset(BalloonImage::Create(info, &sprite.offset));

@@ -69,16 +69,51 @@ function resolveRootWindow(window) {
       break;
     }
     seen.add(cur);
-    const parent =
-      typeof cur.get_transient_for === 'function'
-        ? cur.get_transient_for()
-        : null;
+    let parent = null;
+    try {
+      parent =
+        typeof cur.get_transient_for === 'function'
+          ? cur.get_transient_for()
+          : null;
+    } catch (_e) {
+      break;
+    }
     if (!parent) {
       break;
     }
     cur = parent;
   }
   return cur;
+}
+
+function isTrackableLifecycleWindow(win) {
+  if (!win) {
+    return false;
+  }
+  try {
+    if (typeof win.is_override_redirect === 'function' && win.is_override_redirect()) {
+      return false;
+    }
+    if (typeof win.get_window_type === 'function') {
+      const wtype = win.get_window_type();
+      if (
+        wtype === Meta.WindowType.DESKTOP ||
+        wtype === Meta.WindowType.DOCK ||
+        wtype === Meta.WindowType.SPLASHSCREEN ||
+        wtype === Meta.WindowType.DROPDOWN_MENU ||
+        wtype === Meta.WindowType.POPUP_MENU ||
+        wtype === Meta.WindowType.TOOLTIP ||
+        wtype === Meta.WindowType.NOTIFICATION ||
+        wtype === Meta.WindowType.COMBO ||
+        wtype === Meta.WindowType.DND
+      ) {
+        return false;
+      }
+    }
+  } catch (_e) {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -124,25 +159,40 @@ export default class MozenzAppTrackerExtension extends Extension {
       DBUS_INTERFACE_XML,
       this
     );
+    let dbusExported = false;
     try {
       this._dbusImpl.export(Gio.DBus.session, DBUS_PATH);
+      dbusExported = true;
     } catch (e) {
       console.error(`[Mozenz] Failed to export D-Bus object at ${DBUS_PATH}: ${e}`);
+      try {
+        this._dbusImpl.run_dispose?.();
+      } catch (_disposeErr) {
+        // Ignore dispose failure.
+      }
+      this._dbusImpl = null;
     }
 
-    const ownFlags =
-      Gio.BusNameOwnerFlags.ALLOW_REPLACEMENT |
-      Gio.BusNameOwnerFlags.REPLACE;
-    this._ownNameId = Gio.DBus.session.own_name(
-      DBUS_NAME,
-      ownFlags,
-      () => {
-        this._refreshFocusedApp(false);
-      },
-      () => {
-        this._ownNameId = 0;
-      }
-    );
+    this._ownNameId = 0;
+    if (dbusExported) {
+      const ownFlags =
+        Gio.BusNameOwnerFlags.ALLOW_REPLACEMENT |
+        Gio.BusNameOwnerFlags.REPLACE;
+      this._ownNameId = Gio.DBus.session.own_name(
+        DBUS_NAME,
+        ownFlags,
+        () => {
+          if (!this._dbusImpl) {
+            return;
+          }
+          this._refreshFocusedApp(false);
+        },
+        () => {
+          // Do not clear _ownNameId here; GLib still requires unown_name()
+          // in disable() to release the bus watcher and avoid leaking `this`.
+        }
+      );
+    }
 
     this._focusWindowSignalId = global.display.connect(
       'notify::focus-window',
@@ -150,12 +200,19 @@ export default class MozenzAppTrackerExtension extends Extension {
     );
     this._focusAppSignalId = this._tracker.connect(
       'notify::focus-app',
-      () => this._onFocusChanged()
+      () => this._onFocusAppChanged()
     );
     this._windowCreatedSignalId = global.display.connect(
       'window-created',
       (_display, win) => this._trackWindowLifecycle(win)
     );
+    this._overviewShowingSignalId = Main.overview?.connect?.('showing', () => {
+      this.ClearPreeditOverlay();
+      this._refreshFocusedApp(true);
+    }) ?? 0;
+    this._overviewHiddenSignalId = Main.overview?.connect?.('hidden', () => {
+      this._refreshFocusedApp(true);
+    }) ?? 0;
 
     const existingWindows =
       typeof global.display.list_all_windows === 'function'
@@ -170,12 +227,36 @@ export default class MozenzAppTrackerExtension extends Extension {
   }
 
   disable() {
-    this._destroyPreeditOverlay();
-    this._destroyThemeMonitoring();
+    this._lastOverlayPayload = null;
+    try {
+      this._destroyPreeditOverlay();
+    } catch (_e) {
+      // Ignore overlay teardown failure.
+    }
+    try {
+      this._destroyThemeMonitoring();
+    } catch (_e) {
+      // Ignore theme monitoring teardown failure.
+    }
     this._disconnectWindowSignals();
 
+    if (this._overviewShowingSignalId && Main.overview) {
+      try {
+        Main.overview.disconnect(this._overviewShowingSignalId);
+      } catch (_e) {}
+      this._overviewShowingSignalId = 0;
+    }
+    if (this._overviewHiddenSignalId && Main.overview) {
+      try {
+        Main.overview.disconnect(this._overviewHiddenSignalId);
+      } catch (_e) {}
+      this._overviewHiddenSignalId = 0;
+    }
+
     if (this._windowCreatedSignalId) {
-      global.display.disconnect(this._windowCreatedSignalId);
+      try {
+        global.display.disconnect(this._windowCreatedSignalId);
+      } catch (_e) {}
       this._windowCreatedSignalId = 0;
     }
     if (this._lifecycleSignals) {
@@ -191,16 +272,22 @@ export default class MozenzAppTrackerExtension extends Extension {
     }
 
     if (this._focusWindowSignalId) {
-      global.display.disconnect(this._focusWindowSignalId);
+      try {
+        global.display.disconnect(this._focusWindowSignalId);
+      } catch (_e) {}
       this._focusWindowSignalId = 0;
     }
     if (this._focusAppSignalId && this._tracker) {
-      this._tracker.disconnect(this._focusAppSignalId);
+      try {
+        this._tracker.disconnect(this._focusAppSignalId);
+      } catch (_e) {}
       this._focusAppSignalId = 0;
     }
 
     if (this._ownNameId) {
-      Gio.DBus.session.unown_name(this._ownNameId);
+      try {
+        Gio.DBus.session.unown_name(this._ownNameId);
+      } catch (_e) {}
       this._ownNameId = 0;
     }
 
@@ -227,8 +314,13 @@ export default class MozenzAppTrackerExtension extends Extension {
    * @returns {string}
    */
   GetFocusedApp() {
-    this._refreshFocusedApp(false);
-    return this._currentInfo?.app_name ?? '';
+    try {
+      this._refreshFocusedApp(false);
+      return this._currentInfo?.app_name ?? '';
+    } catch (e) {
+      console.error(`[Mozenz] GetFocusedApp failed: ${e}`);
+      return '';
+    }
   }
 
   /**
@@ -237,8 +329,13 @@ export default class MozenzAppTrackerExtension extends Extension {
    * @returns {Record<string, GLib.Variant>}
    */
   GetFocusedAppInfo() {
-    this._refreshFocusedApp(false);
-    return buildVariantDict(this._currentInfo ?? createEmptyAppInfo());
+    try {
+      this._refreshFocusedApp(false);
+      return buildVariantDict(this._currentInfo ?? createEmptyAppInfo());
+    } catch (e) {
+      console.error(`[Mozenz] GetFocusedAppInfo failed: ${e}`);
+      return buildVariantDict(createEmptyAppInfo());
+    }
   }
 
   /**
@@ -281,7 +378,7 @@ export default class MozenzAppTrackerExtension extends Extension {
 
     try {
       this._stThemeSettings = St.Settings.get();
-      if (this._stThemeSettings) {
+      if (this._stThemeSettings && 'color_scheme' in this._stThemeSettings) {
         this._stThemeSignalId = this._stThemeSettings.connect(
           'notify::color-scheme',
           () => this._onSystemThemeChanged()
@@ -306,6 +403,7 @@ export default class MozenzAppTrackerExtension extends Extension {
     } catch (_e) {
       this._interfaceSettings = null;
     }
+    this._isDarkTheme = this._computeIsDarkTheme();
   }
 
   _destroyThemeMonitoring() {
@@ -339,12 +437,14 @@ export default class MozenzAppTrackerExtension extends Extension {
   }
 
   _onSystemThemeChanged() {
+    this._isDarkTheme = this._computeIsDarkTheme();
+    this._appliedStyleKey = '';
     if (this._overlayBox?.visible && this._lastOverlayPayload?.visible) {
       this._renderPreeditOverlay(this._lastOverlayPayload);
     }
   }
 
-  _isDarkThemeActive() {
+  _computeIsDarkTheme() {
     let colorScheme = '';
     if (this._stThemeSettings && 'color_scheme' in this._stThemeSettings) {
       const val = this._stThemeSettings.color_scheme;
@@ -372,8 +472,13 @@ export default class MozenzAppTrackerExtension extends Extension {
 
   _createPreeditOverlay() {
     this._destroyPreeditOverlay();
+    this._appliedStyleKey = '';
+    this._lastHintText = null;
+    this._lastDiffMarkup = null;
+    this._lastPreeditMarkup = null;
+    const isDark = this._isDarkTheme ?? this._computeIsDarkTheme();
     const palette = resolveOverlayPalette({
-      isDark: this._isDarkThemeActive(),
+      isDark,
       isLiveAlert: false,
     });
     const boxProps = {
@@ -385,13 +490,27 @@ export default class MozenzAppTrackerExtension extends Extension {
         `border: ${palette.boxBorder}; ` +
         'border-radius: 8px; padding: 6px 10px; max-width: 560px;',
     };
-    if (Clutter.Orientation?.VERTICAL !== undefined) {
+    if (
+      'orientation' in St.BoxLayout.prototype &&
+      Clutter.Orientation?.VERTICAL !== undefined
+    ) {
       boxProps.orientation = Clutter.Orientation.VERTICAL;
     } else {
       boxProps.vertical = true;
     }
 
     this._overlayBox = new St.BoxLayout(boxProps);
+    this._overlayDestroySignalId = this._overlayBox.connect('destroy', () => {
+      this._overlayDestroySignalId = 0;
+      this._overlayBox = null;
+      this._overlayHintLabel = null;
+      this._overlayCompareLabel = null;
+      this._overlayPreeditLabel = null;
+      this._appliedStyleKey = '';
+      this._lastHintText = null;
+      this._lastDiffMarkup = null;
+      this._lastPreeditMarkup = null;
+    });
     this._overlayHintLabel = new St.Label({
       visible: false,
       style:
@@ -416,24 +535,38 @@ export default class MozenzAppTrackerExtension extends Extension {
     this._overlayBox.add_child(this._overlayHintLabel);
     this._overlayBox.add_child(this._overlayCompareLabel);
     this._overlayBox.add_child(this._overlayPreeditLabel);
-    Main.layoutManager.addTopChrome(this._overlayBox);
+    Main.uiGroup.add_child(this._overlayBox);
   }
 
   _destroyPreeditOverlay() {
-    if (!this._overlayBox) {
-      return;
-    }
-    this._overlayBox.visible = false;
-    try {
-      Main.layoutManager.removeChrome(this._overlayBox);
-    } catch (_e) {
-      // Chrome may already have been detached on teardown.
-    }
-    this._overlayBox.destroy();
+    const box = this._overlayBox;
     this._overlayBox = null;
     this._overlayHintLabel = null;
     this._overlayCompareLabel = null;
     this._overlayPreeditLabel = null;
+    this._appliedStyleKey = '';
+    this._lastHintText = null;
+    this._lastDiffMarkup = null;
+    this._lastPreeditMarkup = null;
+    if (!box) {
+      return;
+    }
+    if (this._overlayDestroySignalId) {
+      try {
+        box.disconnect(this._overlayDestroySignalId);
+      } catch (_e) {}
+      this._overlayDestroySignalId = 0;
+    }
+    try {
+      box.visible = false;
+      const parent = box.get_parent?.();
+      if (parent) {
+        parent.remove_child(box);
+      }
+      box.destroy();
+    } catch (_e) {
+      // Actor may already have been destroyed during shell shutdown.
+    }
   }
 
   _resolveCursorStageRect(payload) {
@@ -450,8 +583,8 @@ export default class MozenzAppTrackerExtension extends Extension {
         let rect = new Mtk.Rectangle({
           x: Math.round(shellCursor.x),
           y: Math.round(shellCursor.y),
-          width: Math.round(shellCursor.width),
-          height: Math.round(shellCursor.height),
+          width: Math.max(0, Math.round(shellCursor.width)),
+          height: Math.max(0, Math.round(shellCursor.height)),
         });
         if (
           !global.stage.key_focus &&
@@ -460,7 +593,23 @@ export default class MozenzAppTrackerExtension extends Extension {
         ) {
           rect = focusWindow.protocol_to_stage_rect(rect);
         }
-        return {x: rect.x, y: rect.y, width: rect.width, height: rect.height};
+        // Guard against stale Main.inputMethod._cursorRect from a prior window.
+        let cursorPlausible = true;
+        if (focusWindow && typeof focusWindow.get_frame_rect === 'function') {
+          const frame = focusWindow.get_frame_rect();
+          const margin = 200;
+          if (
+            rect.x < frame.x - margin ||
+            rect.x > frame.x + frame.width + margin ||
+            rect.y < frame.y - margin ||
+            rect.y > frame.y + frame.height + margin
+          ) {
+            cursorPlausible = false;
+          }
+        }
+        if (cursorPlausible) {
+          return {x: rect.x, y: rect.y, width: rect.width, height: rect.height};
+        }
       }
     }
 
@@ -470,32 +619,51 @@ export default class MozenzAppTrackerExtension extends Extension {
       payload.cursorW > 0 ||
       payload.cursorH > 0
     ) {
-      if (payload.cursorRelative && focusWindow) {
+      if (payload.cursorRelative) {
+        if (!focusWindow) {
+          return null;
+        }
+        const actor = focusWindow.get_compositor_private?.();
+        if (!actor) {
+          if (typeof focusWindow.get_frame_rect === 'function') {
+            const frame = focusWindow.get_frame_rect();
+            return {
+              x: frame.x + Math.round(frame.width * 0.2),
+              y: frame.y + Math.round(frame.height * 0.15),
+              width: 1,
+              height: 20,
+            };
+          }
+          return null;
+        }
+        const resourceScale =
+          typeof actor.get_resource_scale === 'function'
+            ? actor.get_resource_scale()
+            : 0;
         const shellScale =
-          St.ThemeContext.get_for_stage(global.stage).scale_factor || 1.0;
+          resourceScale > 0
+            ? resourceScale
+            : St.ThemeContext.get_for_stage(global.stage).scale_factor || 1.0;
         const factor = shellScale / (payload.cursorScale || 1.0);
         let rect = new Mtk.Rectangle({
           x: Math.round(payload.cursorX * factor),
           y: Math.round(payload.cursorY * factor),
-          width: Math.round(payload.cursorW * factor),
-          height: Math.round(payload.cursorH * factor),
+          width: Math.max(0, Math.round(payload.cursorW * factor)),
+          height: Math.max(0, Math.round(payload.cursorH * factor)),
         });
         if (typeof focusWindow.protocol_to_stage_rect === 'function') {
           rect = focusWindow.protocol_to_stage_rect(rect);
         }
-        const actor = focusWindow.get_compositor_private?.();
-        if (actor) {
-          rect.x += actor.x;
-          rect.y += actor.y;
-        }
+        rect.x += actor.x;
+        rect.y += actor.y;
         return {x: rect.x, y: rect.y, width: rect.width, height: rect.height};
       }
 
       let rect = new Mtk.Rectangle({
         x: Math.round(payload.cursorX),
         y: Math.round(payload.cursorY),
-        width: Math.round(payload.cursorW),
-        height: Math.round(payload.cursorH),
+        width: Math.max(0, Math.round(payload.cursorW)),
+        height: Math.max(0, Math.round(payload.cursorH)),
       });
       if (
         focusWindow &&
@@ -524,21 +692,37 @@ export default class MozenzAppTrackerExtension extends Extension {
       return;
     }
 
-    const isDark = this._isDarkThemeActive();
+    const isDark = this._isDarkTheme ?? this._computeIsDarkTheme();
     const palette = resolveOverlayPalette({
       isDark,
       isLiveAlert: payload.isLiveAlert,
     });
-    this._overlayBox.style =
-      `background-color: ${palette.boxBg}; ` +
-      `border: ${palette.boxBorder}; ` +
-      'border-radius: 8px; padding: 6px 10px; max-width: 560px;';
+    const styleKey = `${isDark ? '1' : '0'}:${payload.isLiveAlert ? '1' : '0'}`;
+    if (this._appliedStyleKey !== styleKey) {
+      this._overlayBox.style =
+        `background-color: ${palette.boxBg}; ` +
+        `border: ${palette.boxBorder}; ` +
+        'border-radius: 8px; padding: 6px 10px; max-width: 560px;';
+      if (this._overlayHintLabel) {
+        this._overlayHintLabel.style =
+          `color: ${palette.hintColor}; font-size: 9.5pt; font-weight: bold; margin-bottom: 3px;`;
+      }
+      if (this._overlayCompareLabel) {
+        this._overlayCompareLabel.style =
+          `color: ${palette.compareColor}; font-size: 10.5pt; margin-bottom: 4px;`;
+      }
+      this._overlayPreeditLabel.style =
+        `color: ${palette.preeditColor}; font-size: 12pt;`;
+      this._appliedStyleKey = styleKey;
+    }
 
     if (this._overlayHintLabel) {
-      this._overlayHintLabel.style =
-        `color: ${palette.hintColor}; font-size: 9.5pt; font-weight: bold; margin-bottom: 3px;`;
-      if (payload.isLiveAlert && payload.hintText) {
-        this._overlayHintLabel.set_text(payload.hintText);
+      const nextHint = payload.isLiveAlert && payload.hintText ? payload.hintText : '';
+      if (nextHint) {
+        if (this._lastHintText !== nextHint) {
+          this._overlayHintLabel.set_text(nextHint);
+          this._lastHintText = nextHint;
+        }
         this._overlayHintLabel.visible = true;
       } else {
         this._overlayHintLabel.visible = false;
@@ -546,26 +730,31 @@ export default class MozenzAppTrackerExtension extends Extension {
     }
 
     if (this._overlayCompareLabel) {
-      this._overlayCompareLabel.style =
-        `color: ${palette.compareColor}; font-size: 10.5pt; margin-bottom: 4px;`;
       const diffMarkup = payload.isLiveAlert
-        ? buildAlertDiffPangoMarkup(payload.alertDiffs, {isDark})
+        ? buildAlertDiffPangoMarkup(payload.alertDiffs, {isDark, palette})
         : '';
       if (diffMarkup) {
-        this._overlayCompareLabel.clutter_text.set_markup(diffMarkup);
+        if (this._lastDiffMarkup !== diffMarkup) {
+          this._overlayCompareLabel.clutter_text.set_markup(diffMarkup);
+          this._lastDiffMarkup = diffMarkup;
+        }
         this._overlayCompareLabel.visible = true;
       } else {
         this._overlayCompareLabel.visible = false;
       }
     }
 
-    this._overlayPreeditLabel.style = `color: ${palette.preeditColor}; font-size: 12pt;`;
     const markup = buildPreeditPangoMarkup(payload.segments, {
       isLiveAlert: payload.isLiveAlert,
       isDark,
+      palette,
     });
-    this._overlayPreeditLabel.clutter_text.set_markup(markup);
+    if (this._lastPreeditMarkup !== markup) {
+      this._overlayPreeditLabel.clutter_text.set_markup(markup);
+      this._lastPreeditMarkup = markup;
+    }
 
+    const wasVisible = this._overlayBox.visible;
     this._overlayBox.visible = true;
     const [, natWidth] = this._overlayBox.get_preferred_width(-1);
     const [, natHeight] = this._overlayBox.get_preferred_height(natWidth);
@@ -598,13 +787,15 @@ export default class MozenzAppTrackerExtension extends Extension {
     );
     this._overlayBox.set_position(pos.x, pos.y);
 
-    const parent = this._overlayBox.get_parent();
-    if (parent) {
-      const {keyboardBox} = Main.layoutManager;
-      if (keyboardBox && keyboardBox.get_parent() === parent) {
-        parent.set_child_above_sibling(this._overlayBox, keyboardBox);
-      } else {
-        parent.set_child_above_sibling(this._overlayBox, null);
+    if (!wasVisible) {
+      const parent = this._overlayBox.get_parent();
+      if (parent) {
+        const {keyboardBox} = Main.layoutManager;
+        if (keyboardBox && keyboardBox.get_parent() === parent) {
+          parent.set_child_above_sibling(this._overlayBox, keyboardBox);
+        } else {
+          parent.set_child_above_sibling(this._overlayBox, null);
+        }
       }
     }
   }
@@ -630,12 +821,23 @@ export default class MozenzAppTrackerExtension extends Extension {
   }
 
   _trackWindowLifecycle(win) {
-    if (!win || !this._lifecycleSignals || this._lifecycleSignals.has(win)) {
+    if (
+      !win ||
+      !this._lifecycleSignals ||
+      this._lifecycleSignals.has(win) ||
+      !isTrackableLifecycleWindow(win)
+    ) {
       return;
     }
     const winId = typeof win.get_id === 'function' ? win.get_id() : 0;
     const sigId = win.connect('unmanaged', () => {
       this._lifecycleSignals?.delete(win);
+      try {
+        win.disconnect(sigId);
+      } catch (_e) {}
+      if (win === this._trackedWindow) {
+        this._disconnectWindowSignals();
+      }
       if (winId > 0 && this._dbusImpl) {
         try {
           this._dbusImpl.emit_signal(
@@ -682,31 +884,36 @@ export default class MozenzAppTrackerExtension extends Extension {
     };
   }
 
-  _captureWindowSnapshot(window) {
+  _resolveFocusWindowInfo(window) {
     if (!window) {
-      return null;
+      return createEmptyAppInfo();
     }
     const rootWin = resolveRootWindow(window);
     const rootWindowId =
       rootWin && typeof rootWin.get_id === 'function' ? rootWin.get_id() : 0;
     const snapshot = this._extractWindowMetadata(window, rootWindowId);
-    if (rootWin && rootWin !== window) {
-      const resolved = resolveFocusedWindowInfo(snapshot, this._procReader);
-      if (!resolved.app_name) {
-        return this._extractWindowMetadata(rootWin, rootWindowId);
-      }
+    const resolved = resolveFocusedWindowInfo(snapshot, this._procReader);
+    if (rootWin && rootWin !== window && !resolved.app_name) {
+      const rootSnapshot = this._extractWindowMetadata(rootWin, rootWindowId);
+      return resolveFocusedWindowInfo(rootSnapshot, this._procReader);
     }
-    return snapshot;
+    return resolved;
   }
 
   _disconnectWindowSignals() {
-    if (this._trackedWindow && this._windowSignalIds.length > 0) {
-      for (const id of this._windowSignalIds) {
-        this._trackedWindow.disconnect(id);
-      }
-    }
+    const win = this._trackedWindow;
+    const ids = this._windowSignalIds;
     this._windowSignalIds = [];
     this._trackedWindow = null;
+    if (win && ids.length > 0) {
+      for (const id of ids) {
+        try {
+          win.disconnect(id);
+        } catch (_e) {
+          // Window may already be finalized/disposed.
+        }
+      }
+    }
   }
 
   _rebindWindowSignals(window) {
@@ -718,25 +925,43 @@ export default class MozenzAppTrackerExtension extends Extension {
       return;
     }
     this._trackedWindow = window;
-    this._windowSignalIds.push(
-      window.connect('notify::wm-class', () => this._refreshFocusedApp(true)),
-      window.connect('notify::gtk-application-id', () =>
-        this._refreshFocusedApp(true)
-      )
-    );
+    try {
+      this._windowSignalIds.push(
+        window.connect('notify::wm-class', () => this._refreshFocusedApp(true))
+      );
+      this._windowSignalIds.push(
+        window.connect('notify::gtk-application-id', () =>
+          this._refreshFocusedApp(true)
+        )
+      );
+    } catch (_e) {
+      this._disconnectWindowSignals();
+    }
   }
 
   _onFocusChanged() {
-    this.ClearPreeditOverlay();
     const focusWindow = global.display.focus_window ?? null;
+    if (focusWindow !== this._trackedWindow) {
+      this.ClearPreeditOverlay();
+    }
     this._rebindWindowSignals(focusWindow);
     this._refreshFocusedApp(true);
   }
 
-  _refreshFocusedApp(emitSignal) {
+  _onFocusAppChanged() {
     const focusWindow = global.display.focus_window ?? null;
-    const snapshot = this._captureWindowSnapshot(focusWindow);
-    const nextInfo = resolveFocusedWindowInfo(snapshot, this._procReader);
+    if (focusWindow !== this._trackedWindow) {
+      this.ClearPreeditOverlay();
+      this._rebindWindowSignals(focusWindow);
+    }
+    this._refreshFocusedApp(true);
+  }
+
+  _refreshFocusedApp(emitSignal) {
+    const focusWindow = Main.overview?.visible
+      ? null
+      : (global.display.focus_window ?? null);
+    const nextInfo = this._resolveFocusWindowInfo(focusWindow);
 
     if (isSameAppInfo(this._currentInfo, nextInfo)) {
       return;

@@ -31,12 +31,12 @@
 #include "gru_scorer/math_ops.hh"
 #include "gru_scorer/charindex.hh"
 
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <iostream>
 #include <vector>
 
 namespace gruscorer
@@ -75,31 +75,71 @@ uint64_t ComputeFnv1a64(const void *data, size_t num_bytes, uint64_t seed = 1469
     return hash;
 }
 
-std::vector<uint16_t> EncodeUtf8ToTokenIds(const charindex::CharIndex &indexer,
-                                           std::string_view utf8_str,
-                                           uint32_t vocab_size)
+std::string MakeUniqueTempPath(const std::string &path)
 {
-    std::vector<uint16_t> token_ids;
-    token_ids.reserve(utf8_str.size());
-    std::string_view remaining = utf8_str;
-    while (!remaining.empty())
-    {
-        size_t bytes_consumed = 0;
-        const char32_t cp = indexer.DecodeUtf8Char(remaining, bytes_consumed);
-        if (bytes_consumed == 0)
-        {
-            break;
-        }
-        uint16_t tid = indexer.Char2Index(cp);
-        if (vocab_size > 0 && tid >= vocab_size) [[unlikely]]
-        {
-            tid = kUnkTokenId;
-        }
-        token_ids.push_back(tid);
-        remaining.remove_prefix(bytes_consumed);
-    }
-    return token_ids;
+    static std::atomic<uint64_t> counter{0};
+    const uint64_t id = counter.fetch_add(1, std::memory_order_relaxed);
+    return path + ".tmp." + std::to_string(id);
 }
+
+struct TokenBuffer
+{
+    static constexpr size_t kStackCap = 128;
+    uint16_t stack[kStackCap];
+    std::vector<uint16_t> heap;
+    size_t count = 0;
+
+    void Encode(const charindex::CharIndex &indexer,
+                std::string_view utf8_str,
+                uint32_t vocab_size)
+    {
+        count = 0;
+        heap.clear();
+        std::string_view remaining = utf8_str;
+        while (!remaining.empty())
+        {
+            size_t bytes_consumed = 0;
+            const char32_t cp = indexer.DecodeUtf8Char(remaining, bytes_consumed);
+            if (bytes_consumed == 0)
+            {
+                break;
+            }
+            uint16_t tid = indexer.Char2Index(cp);
+            if (vocab_size > 0 && tid >= vocab_size) [[unlikely]]
+            {
+                tid = kUnkTokenId;
+            }
+            if (heap.empty())
+            {
+                if (count < kStackCap)
+                {
+                    stack[count++] = tid;
+                }
+                else
+                {
+                    heap.reserve(kStackCap * 2);
+                    heap.assign(stack, stack + kStackCap);
+                    heap.push_back(tid);
+                    ++count;
+                }
+            }
+            else
+            {
+                heap.push_back(tid);
+                ++count;
+            }
+            remaining.remove_prefix(bytes_consumed);
+        }
+    }
+
+    const uint16_t *data() const noexcept
+    {
+        return heap.empty() ? stack : heap.data();
+    }
+
+    size_t size() const noexcept { return count; }
+    bool empty() const noexcept { return count == 0; }
+};
 
 [[maybe_unused]] void *AllocateAlignedBytes(size_t total_bytes) noexcept
 {
@@ -147,10 +187,46 @@ GruModel::GruModel(GruModel &&) noexcept = default;
 
 GruModel &GruModel::operator=(GruModel &&) noexcept = default;
 
-bool GruModel::LoadModel(const std::string &path)
+void GruModel::ClearState() noexcept
 {
     is_loaded_ = false;
     has_revert_snapshot_ = false;
+    use_fp16_ = false;
+    has_user_delta_ = false;
+    is_output_only_delta_ = true;
+    vocab_size_ = 0;
+    hidden_size_ = 0;
+    total_elements_ = 0;
+    precomputed_gi_elements_ = 0;
+    w_out_fp16_elements_ = 0;
+    base_model_hash_ = 0;
+
+    weights_buffer_.reset();
+    base_weights_buffer_.reset();
+    revert_weights_buffer_.reset();
+    precomputed_gi_.reset();
+    w_out_fp16_.reset();
+
+    w_emb_ = nullptr;
+    w_ih_ = nullptr;
+    w_hh_ = nullptr;
+    b_ih_ = nullptr;
+    b_hh_ = nullptr;
+    w_out_ = nullptr;
+    b_out_ = nullptr;
+
+    base_w_emb_ = nullptr;
+    base_w_ih_ = nullptr;
+    base_w_hh_ = nullptr;
+    base_b_ih_ = nullptr;
+    base_b_hh_ = nullptr;
+    base_w_out_ = nullptr;
+    base_b_out_ = nullptr;
+}
+
+bool GruModel::LoadModel(const std::string &path)
+{
+    ClearState();
 
     std::ifstream fin(path, std::ios::binary);
     if (!fin.is_open())
@@ -175,11 +251,15 @@ bool GruModel::LoadModel(const std::string &path)
         return false;
     }
 
-    vocab_size_ = header.vocab_size;
-    hidden_size_ = header.hidden_size;
+    // Reject zero or absurd dimensions to prevent multiplication overflow / OOM.
+    if (header.vocab_size == 0 || header.hidden_size == 0 ||
+        header.vocab_size > (1u << 20) || header.hidden_size > (1u << 14))
+    {
+        return false;
+    }
 
-    const size_t H = hidden_size_;
-    const size_t V = vocab_size_;
+    const size_t H = header.hidden_size;
+    const size_t V = header.vocab_size;
 
     const size_t size_emb = V * H;
     const size_t size_ih  = 3 * H * H;
@@ -194,37 +274,34 @@ bool GruModel::LoadModel(const std::string &path)
 
     float *raw_buf = AllocateAlignedFloats(total_elements);
     float *base_buf = AllocateAlignedFloats(total_elements);
-    float *revert_buf = AllocateAlignedFloats(total_elements);
 
-    if (raw_buf == nullptr || base_buf == nullptr || revert_buf == nullptr)
+    if (raw_buf == nullptr || base_buf == nullptr)
     {
         AlignedDeleter deleter;
         if (raw_buf) deleter(raw_buf);
         if (base_buf) deleter(base_buf);
-        if (revert_buf) deleter(revert_buf);
         return false;
     }
 
-    weights_buffer_.reset(raw_buf);
-    base_weights_buffer_.reset(base_buf);
-    revert_weights_buffer_.reset(revert_buf);
+    std::unique_ptr<float[], AlignedDeleter> new_weights(raw_buf);
+    std::unique_ptr<float[], AlignedDeleter> new_base(base_buf);
 
-    fin.read(reinterpret_cast<char *>(raw_buf), total_bytes);
+    fin.read(reinterpret_cast<char *>(raw_buf), static_cast<std::streamsize>(total_bytes));
     if (static_cast<size_t>(fin.gcount()) != total_bytes)
     {
-        weights_buffer_.reset();
-        base_weights_buffer_.reset();
-        revert_weights_buffer_.reset();
         return false;
     }
 
     std::memcpy(base_buf, raw_buf, total_bytes);
-    std::memcpy(revert_buf, raw_buf, total_bytes);
+    vocab_size_ = header.vocab_size;
+    hidden_size_ = header.hidden_size;
     total_elements_ = total_elements;
     base_model_hash_ = ComputeFnv1a64(raw_buf, total_bytes);
+    weights_buffer_ = std::move(new_weights);
+    base_weights_buffer_ = std::move(new_base);
 
     // Map weight pointers
-    float *ptr = raw_buf;
+    float *ptr = weights_buffer_.get();
     w_emb_ = ptr; ptr += size_emb;
     w_ih_  = ptr; ptr += size_ih;
     w_hh_  = ptr; ptr += size_hh;
@@ -234,7 +311,7 @@ bool GruModel::LoadModel(const std::string &path)
     b_out_ = ptr; ptr += size_bout;
 
     // Map read-only base weight pointers
-    const float *bptr = base_buf;
+    const float *bptr = base_weights_buffer_.get();
     base_w_emb_ = bptr; bptr += size_emb;
     base_w_ih_  = bptr; bptr += size_ih;
     base_w_hh_  = bptr; bptr += size_hh;
@@ -309,7 +386,8 @@ bool GruModel::SwapUserWeights(const std::string &path)
         return false;
     }
     ResetToBaseWeights();
-    if (path.empty() || !std::filesystem::exists(path))
+    std::error_code ec;
+    if (path.empty() || !std::filesystem::exists(path, ec) || ec)
     {
         return true;
     }
@@ -330,7 +408,7 @@ bool GruModel::SaveModel(const std::string &path) const
         std::filesystem::create_directories(target_path.parent_path(), ec);
     }
 
-    const std::string tmp_path = path + ".tmp";
+    const std::string tmp_path = MakeUniqueTempPath(path);
     {
         std::ofstream fout(tmp_path, std::ios::binary | std::ios::trunc);
         if (!fout.is_open())
@@ -348,7 +426,7 @@ bool GruModel::SaveModel(const std::string &path) const
 
         fout.write(reinterpret_cast<const char *>(&header), sizeof(ModelHeader));
         fout.write(reinterpret_cast<const char *>(weights_buffer_.get()),
-                   total_elements_ * sizeof(float));
+                   static_cast<std::streamsize>(total_elements_ * sizeof(float)));
         fout.flush();
         if (!fout.good())
         {
@@ -425,6 +503,7 @@ void GruModel::InitPrecomputedInputGates()
     if (!is_loaded_ || w_ih_ == nullptr || w_emb_ == nullptr || b_ih_ == nullptr)
     {
         precomputed_gi_.reset();
+        precomputed_gi_elements_ = 0;
         return;
     }
 
@@ -433,13 +512,18 @@ void GruModel::InitPrecomputedInputGates()
     const size_t V = vocab_size_;
     const size_t total_gi = V * H3;
 
-    float *buf = AllocateAlignedFloats(total_gi);
-    if (buf == nullptr)
+    if (!precomputed_gi_ || precomputed_gi_elements_ != total_gi)
     {
-        precomputed_gi_.reset();
-        return;
+        float *buf = AllocateAlignedFloats(total_gi);
+        if (buf == nullptr)
+        {
+            precomputed_gi_.reset();
+            precomputed_gi_elements_ = 0;
+            return;
+        }
+        precomputed_gi_.reset(buf);
+        precomputed_gi_elements_ = total_gi;
     }
-    precomputed_gi_.reset(buf);
 
     for (size_t v = 0; v < V; ++v)
     {
@@ -452,33 +536,46 @@ void GruModel::InitPrecomputedInputGates()
 void GruModel::InitFp16Weights()
 {
     use_fp16_ = false;
-    w_out_fp16_.reset();
 
 #if defined(__aarch64__) || defined(_M_ARM64)
 #if defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC) || (defined(__clang__) || defined(__GNUC__))
     const char *disable_fp16_env = std::getenv("MOGRU_DISABLE_FP16");
     if (disable_fp16_env != nullptr && std::strcmp(disable_fp16_env, "1") == 0)
     {
+        w_out_fp16_.reset();
+        w_out_fp16_elements_ = 0;
         return;
     }
 
     if (!is_loaded_ || w_out_ == nullptr || vocab_size_ == 0 || hidden_size_ == 0)
     {
+        w_out_fp16_.reset();
+        w_out_fp16_elements_ = 0;
         return;
     }
 
     if (math::HasArmFp16())
     {
         const size_t out_elements = static_cast<size_t>(vocab_size_) * hidden_size_;
-        void *raw_buf = AllocateAlignedBytes(out_elements * sizeof(uint16_t));
-        if (raw_buf != nullptr)
+        if (!w_out_fp16_ || w_out_fp16_elements_ != out_elements)
         {
+            void *raw_buf = AllocateAlignedBytes(out_elements * sizeof(uint16_t));
+            if (raw_buf == nullptr)
+            {
+                w_out_fp16_.reset();
+                w_out_fp16_elements_ = 0;
+                return;
+            }
             w_out_fp16_.reset(static_cast<uint16_t *>(raw_buf));
-            math::ConvertFp32ToFp16(w_out_, reinterpret_cast<__fp16 *>(raw_buf), out_elements);
-            use_fp16_ = true;
+            w_out_fp16_elements_ = out_elements;
         }
+        math::ConvertFp32ToFp16(w_out_, reinterpret_cast<__fp16 *>(w_out_fp16_.get()), out_elements);
+        use_fp16_ = true;
     }
 #endif
+#else
+    w_out_fp16_.reset();
+    w_out_fp16_elements_ = 0;
 #endif
 }
 
@@ -511,9 +608,12 @@ void GruModel::ForwardGruCellWithWeights(uint16_t token_id,
 
     if (H3 > kMaxStackH3) [[unlikely]]
     {
-        gi_heap.resize(H3);
+        if (precomputed_gi == nullptr)
+        {
+            gi_heap.resize(H3);
+            gi = gi_heap.data();
+        }
         gh_heap.resize(H3);
-        gi = gi_heap.data();
         gh = gh_heap.data();
     }
 
@@ -540,6 +640,7 @@ void GruModel::ForwardGruCellWithWeights(uint16_t token_id,
 
     // 4. Update GRU gates and compute h_next
     alignas(64) float zero_h[256] = {0.0f};
+    std::vector<float> zero_h_heap;
     const float *prev_h_vec = h_prev;
     if (prev_h_vec == nullptr)
     {
@@ -549,8 +650,8 @@ void GruModel::ForwardGruCellWithWeights(uint16_t token_id,
         }
         else
         {
-            gi_heap.assign(H, 0.0f);
-            prev_h_vec = gi_heap.data();
+            zero_h_heap.assign(H, 0.0f);
+            prev_h_vec = zero_h_heap.data();
         }
     }
 
@@ -682,44 +783,36 @@ GruContext GruModel::ComputeContext(const charindex::CharIndex &indexer,
         return ctx;
     }
 
-    std::vector<uint16_t> token_ids;
-    token_ids.reserve(prefix.size());
-
-    std::string_view remaining = prefix;
-    while (!remaining.empty())
-    {
-        size_t bytes_consumed = 0;
-        char32_t cp = indexer.DecodeUtf8Char(remaining, bytes_consumed);
-        if (bytes_consumed == 0)
-        {
-            break;
-        }
-        token_ids.push_back(indexer.Char2Index(cp));
-        remaining.remove_prefix(bytes_consumed);
-    }
-
-    if (token_ids.empty())
+    TokenBuffer tokens;
+    tokens.Encode(indexer, prefix, vocab_size_);
+    if (tokens.empty())
     {
         return ctx;
     }
 
     const size_t H = hidden_size_;
-    std::vector<float> h_buf1(H, 0.0f);
-    std::vector<float> h_buf2(H, 0.0f);
-    float *h_curr = h_buf1.data();
-    float *h_next = h_buf2.data();
+    constexpr size_t kMaxStackH = 256;
+    alignas(64) float h_stack1[kMaxStackH];
+    alignas(64) float h_stack2[kMaxStackH];
+    std::vector<float> h_heap1;
+    std::vector<float> h_heap2;
+    float *h_curr = h_stack1;
+    float *h_next = h_stack2;
+    if (H > kMaxStackH) [[unlikely]]
+    {
+        h_heap1.assign(H, 0.0f);
+        h_heap2.assign(H, 0.0f);
+        h_curr = h_heap1.data();
+        h_next = h_heap2.data();
+    }
 
+    const uint16_t *tids = tokens.data();
+    const size_t T = tokens.size();
     uint16_t prev_token = kBosTokenId;
-    for (size_t t = 0; t < token_ids.size(); ++t)
+    for (size_t t = 0; t < T; ++t)
     {
         ForwardGruCell(prev_token, (t == 0) ? nullptr : h_curr, h_next);
-
-        uint16_t target_token = token_ids[t];
-        if (target_token >= vocab_size_) [[unlikely]]
-        {
-            target_token = kUnkTokenId;
-        }
-        prev_token = target_token;
+        prev_token = tids[t];
         std::swap(h_curr, h_next);
     }
 
@@ -742,27 +835,39 @@ GruContext GruModel::ComputeBaseContext(const charindex::CharIndex &indexer,
         return ctx;
     }
 
-    const std::vector<uint16_t> token_ids =
-        EncodeUtf8ToTokenIds(indexer, prefix, vocab_size_);
-    if (token_ids.empty())
+    TokenBuffer tokens;
+    tokens.Encode(indexer, prefix, vocab_size_);
+    if (tokens.empty())
     {
         return ctx;
     }
 
     const size_t H = hidden_size_;
-    std::vector<float> h_buf1(H, 0.0f);
-    std::vector<float> h_buf2(H, 0.0f);
-    float *h_curr = h_buf1.data();
-    float *h_next = h_buf2.data();
+    constexpr size_t kMaxStackH = 256;
+    alignas(64) float h_stack1[kMaxStackH];
+    alignas(64) float h_stack2[kMaxStackH];
+    std::vector<float> h_heap1;
+    std::vector<float> h_heap2;
+    float *h_curr = h_stack1;
+    float *h_next = h_stack2;
+    if (H > kMaxStackH) [[unlikely]]
+    {
+        h_heap1.assign(H, 0.0f);
+        h_heap2.assign(H, 0.0f);
+        h_curr = h_heap1.data();
+        h_next = h_heap2.data();
+    }
 
+    const uint16_t *tids = tokens.data();
+    const size_t T = tokens.size();
     uint16_t prev_token = kBosTokenId;
-    for (size_t t = 0; t < token_ids.size(); ++t)
+    for (size_t t = 0; t < T; ++t)
     {
         ForwardGruCellWithWeights(prev_token, (t == 0) ? nullptr : h_curr, h_next,
                                   base_w_emb_, base_w_ih_, base_w_hh_,
                                   base_b_ih_, base_b_hh_,
                                   /*precomputed_gi=*/nullptr);
-        prev_token = token_ids[t];
+        prev_token = tids[t];
         std::swap(h_curr, h_next);
     }
 
@@ -783,32 +888,49 @@ float GruModel::ScoreDeltaWithContext(const charindex::CharIndex &indexer,
         return 0.0f;
     }
 
-    const std::vector<uint16_t> token_ids =
-        EncodeUtf8ToTokenIds(indexer, utf8_str, vocab_size_);
-    if (token_ids.empty())
+    TokenBuffer tokens;
+    tokens.Encode(indexer, utf8_str, vocab_size_);
+    if (tokens.empty())
     {
         return 0.0f;
     }
 
     const size_t H = hidden_size_;
+    constexpr size_t kMaxStackH = 256;
     const bool user_has_ctx = (!user_ctx.is_empty && user_ctx.h.size() == H);
-    std::vector<float> h_user_1 = user_has_ctx ? user_ctx.h : std::vector<float>(H, 0.0f);
-    std::vector<float> h_user_2(H, 0.0f);
-    float *hu_curr = h_user_1.data();
-    float *hu_next = h_user_2.data();
+
+    alignas(64) float hu_stack1[kMaxStackH];
+    alignas(64) float hu_stack2[kMaxStackH];
+    std::vector<float> hu_heap1;
+    std::vector<float> hu_heap2;
+    float *hu_curr = hu_stack1;
+    float *hu_next = hu_stack2;
+    if (H > kMaxStackH) [[unlikely]]
+    {
+        hu_heap1.resize(H);
+        hu_heap2.resize(H);
+        hu_curr = hu_heap1.data();
+        hu_next = hu_heap2.data();
+    }
+    if (user_has_ctx)
+    {
+        std::memcpy(hu_curr, user_ctx.h.data(), H * sizeof(float));
+    }
     uint16_t prev_user_tok = user_has_ctx ? user_ctx.last_token : kBosTokenId;
 
+    const uint16_t *tids = tokens.data();
+    const size_t T = tokens.size();
     float total_delta = 0.0f;
     size_t valid_count = 0;
 
     if (is_output_only_delta_)
     {
-        for (size_t t = 0; t < token_ids.size(); ++t)
+        for (size_t t = 0; t < T; ++t)
         {
             const float *h_prev = (t == 0 && !user_has_ctx) ? nullptr : hu_curr;
             ForwardGruCell(prev_user_tok, h_prev, hu_next);
 
-            const uint16_t target_tok = token_ids[t];
+            const uint16_t target_tok = tids[t];
             if (target_tok != kUnkTokenId)
             {
                 const float lp_user = ComputeTargetLogProbFromHidden(
@@ -825,13 +947,26 @@ float GruModel::ScoreDeltaWithContext(const charindex::CharIndex &indexer,
     else
     {
         const bool base_has_ctx = (!base_ctx.is_empty && base_ctx.h.size() == H);
-        std::vector<float> h_base_1 = base_has_ctx ? base_ctx.h : std::vector<float>(H, 0.0f);
-        std::vector<float> h_base_2(H, 0.0f);
-        float *hb_curr = h_base_1.data();
-        float *hb_next = h_base_2.data();
+        alignas(64) float hb_stack1[kMaxStackH];
+        alignas(64) float hb_stack2[kMaxStackH];
+        std::vector<float> hb_heap1;
+        std::vector<float> hb_heap2;
+        float *hb_curr = hb_stack1;
+        float *hb_next = hb_stack2;
+        if (H > kMaxStackH) [[unlikely]]
+        {
+            hb_heap1.resize(H);
+            hb_heap2.resize(H);
+            hb_curr = hb_heap1.data();
+            hb_next = hb_heap2.data();
+        }
+        if (base_has_ctx)
+        {
+            std::memcpy(hb_curr, base_ctx.h.data(), H * sizeof(float));
+        }
         uint16_t prev_base_tok = base_has_ctx ? base_ctx.last_token : kBosTokenId;
 
-        for (size_t t = 0; t < token_ids.size(); ++t)
+        for (size_t t = 0; t < T; ++t)
         {
             const float *hu_prev = (t == 0 && !user_has_ctx) ? nullptr : hu_curr;
             const float *hb_prev = (t == 0 && !base_has_ctx) ? nullptr : hb_curr;
@@ -841,7 +976,7 @@ float GruModel::ScoreDeltaWithContext(const charindex::CharIndex &indexer,
                                       base_b_ih_, base_b_hh_,
                                       /*precomputed_gi=*/nullptr);
 
-            const uint16_t target_tok = token_ids[t];
+            const uint16_t target_tok = tids[t];
             if (target_tok != kUnkTokenId)
             {
                 const float lp_user = ComputeTargetLogProbFromHidden(
@@ -865,61 +1000,130 @@ float GruModel::ScoreDeltaWithContext(const charindex::CharIndex &indexer,
     return total_delta;
 }
 
+GruContext GruModel::AdvanceContext(const charindex::CharIndex &indexer,
+                                    std::string_view text,
+                                    const GruContext &context) const
+{
+    if (!is_loaded_)
+    {
+        return GruContext{};
+    }
+    const size_t H = hidden_size_;
+    const bool has_ctx = (!context.is_empty && context.h.size() == H);
+    if (text.empty())
+    {
+        return has_ctx ? context : GruContext{};
+    }
+
+    TokenBuffer tokens;
+    tokens.Encode(indexer, text, vocab_size_);
+    if (tokens.empty())
+    {
+        return has_ctx ? context : GruContext{};
+    }
+
+    constexpr size_t kMaxStackH = 256;
+    alignas(64) float h_stack1[kMaxStackH];
+    alignas(64) float h_stack2[kMaxStackH];
+    std::vector<float> h_heap1;
+    std::vector<float> h_heap2;
+    float *h_curr = h_stack1;
+    float *h_next = h_stack2;
+    if (H > kMaxStackH) [[unlikely]]
+    {
+        h_heap1.resize(H);
+        h_heap2.resize(H);
+        h_curr = h_heap1.data();
+        h_next = h_heap2.data();
+    }
+    if (has_ctx)
+    {
+        std::memcpy(h_curr, context.h.data(), H * sizeof(float));
+    }
+
+    const uint16_t *tids = tokens.data();
+    const size_t T = tokens.size();
+    uint16_t prev_token = has_ctx ? context.last_token : kBosTokenId;
+    for (size_t t = 0; t < T; ++t)
+    {
+        ForwardGruCell(prev_token, (t == 0 && !has_ctx) ? nullptr : h_curr, h_next);
+        prev_token = tids[t];
+        std::swap(h_curr, h_next);
+    }
+
+    GruContext out;
+    out.h.assign(h_curr, h_curr + H);
+    out.last_token = prev_token;
+    out.is_empty = false;
+    return out;
+}
+
 float GruModel::ScoreStringWithContext(const charindex::CharIndex &indexer,
                                        std::string_view utf8_str,
                                        const GruContext &context,
-                                       bool normalize) const
+                                       bool normalize,
+                                       GruContext *out_next_context) const
 {
     if (!is_loaded_ || utf8_str.empty())
     {
-        return 0.0f;
-    }
-
-    if (context.is_empty || context.h.empty())
-    {
-        return ScoreString(indexer, utf8_str, nullptr, normalize);
-    }
-
-    std::vector<uint16_t> token_ids;
-    token_ids.reserve(utf8_str.size());
-
-    std::string_view remaining = utf8_str;
-    while (!remaining.empty())
-    {
-        size_t bytes_consumed = 0;
-        char32_t cp = indexer.DecodeUtf8Char(remaining, bytes_consumed);
-        if (bytes_consumed == 0)
+        if (out_next_context != nullptr)
         {
-            break;
+            *out_next_context = (!context.is_empty && context.h.size() == hidden_size_)
+                                    ? context
+                                    : GruContext{};
         }
-        token_ids.push_back(indexer.Char2Index(cp));
-        remaining.remove_prefix(bytes_consumed);
-    }
-
-    if (token_ids.empty())
-    {
         return 0.0f;
     }
 
     const size_t H = hidden_size_;
-    std::vector<float> h_buf1(context.h);
-    std::vector<float> h_buf2(H, 0.0f);
-    float *h_curr = h_buf1.data();
-    float *h_next = h_buf2.data();
-
-    float total_log_prob = 0.0f;
-    uint16_t prev_token = context.last_token;
-
-    for (size_t t = 0; t < token_ids.size(); ++t)
+    const bool has_ctx = (!context.is_empty && context.h.size() == H);
+    if (!has_ctx && out_next_context == nullptr)
     {
-        uint16_t target_token = token_ids[t];
-        if (target_token >= vocab_size_) [[unlikely]]
+        return ScoreString(indexer, utf8_str, nullptr, normalize);
+    }
+
+    TokenBuffer tokens;
+    tokens.Encode(indexer, utf8_str, vocab_size_);
+    if (tokens.empty())
+    {
+        if (out_next_context != nullptr)
         {
-            target_token = kUnkTokenId;
+            *out_next_context = has_ctx ? context : GruContext{};
         }
+        return 0.0f;
+    }
+
+    constexpr size_t kMaxStackH = 256;
+    alignas(64) float h_stack1[kMaxStackH];
+    alignas(64) float h_stack2[kMaxStackH];
+    std::vector<float> h_heap1;
+    std::vector<float> h_heap2;
+    float *h_curr = h_stack1;
+    float *h_next = h_stack2;
+    if (H > kMaxStackH) [[unlikely]]
+    {
+        h_heap1.resize(H);
+        h_heap2.resize(H);
+        h_curr = h_heap1.data();
+        h_next = h_heap2.data();
+    }
+    if (has_ctx)
+    {
+        std::memcpy(h_curr, context.h.data(), H * sizeof(float));
+    }
+
+    const uint16_t *tids = tokens.data();
+    const size_t T = tokens.size();
+    float total_log_prob = 0.0f;
+    uint16_t prev_token = has_ctx ? context.last_token : kBosTokenId;
+
+    for (size_t t = 0; t < T; ++t)
+    {
+        const uint16_t target_token = tids[t];
 
         // Fast zero-store step: directly computes log P(target_token | history)
-        float token_log_prob = StepWithTargetLogProb(prev_token, h_curr, h_next, target_token);
+        float token_log_prob = StepWithTargetLogProb(
+            prev_token, (t == 0 && !has_ctx) ? nullptr : h_curr, h_next, target_token);
 
         if (target_token == kUnkTokenId)
         {
@@ -931,9 +1135,16 @@ float GruModel::ScoreStringWithContext(const charindex::CharIndex &indexer,
         std::swap(h_curr, h_next);
     }
 
+    if (out_next_context != nullptr)
+    {
+        out_next_context->h.assign(h_curr, h_curr + H);
+        out_next_context->last_token = prev_token;
+        out_next_context->is_empty = false;
+    }
+
     if (normalize)
     {
-        return total_log_prob / static_cast<float>(token_ids.size());
+        return total_log_prob / static_cast<float>(T);
     }
 
     return total_log_prob;
@@ -949,51 +1160,42 @@ float GruModel::ScoreString(const charindex::CharIndex &indexer,
         return 0.0f;
     }
 
-    // Parse UTF-8 string into token IDs
-    std::vector<uint16_t> token_ids;
-    token_ids.reserve(utf8_str.size());
-
-    std::string_view remaining = utf8_str;
-    while (!remaining.empty())
-    {
-        size_t bytes_consumed = 0;
-        char32_t cp = indexer.DecodeUtf8Char(remaining, bytes_consumed);
-        if (bytes_consumed == 0)
-        {
-            break;
-        }
-        token_ids.push_back(indexer.Char2Index(cp));
-        remaining.remove_prefix(bytes_consumed);
-    }
-
-    if (token_ids.empty())
+    TokenBuffer tokens;
+    tokens.Encode(indexer, utf8_str, vocab_size_);
+    if (tokens.empty())
     {
         return 0.0f;
     }
 
     const size_t H = hidden_size_;
-
-    // Ping-pong buffers for hidden states
-    std::vector<float> h_buf1(H, 0.0f);
-    std::vector<float> h_buf2(H, 0.0f);
-    float *h_curr = h_buf1.data();
-    float *h_next = h_buf2.data();
+    constexpr size_t kMaxStackH = 256;
+    alignas(64) float h_stack1[kMaxStackH];
+    alignas(64) float h_stack2[kMaxStackH];
+    std::vector<float> h_heap1;
+    std::vector<float> h_heap2;
+    float *h_curr = h_stack1;
+    float *h_next = h_stack2;
+    if (H > kMaxStackH) [[unlikely]]
+    {
+        h_heap1.resize(H);
+        h_heap2.resize(H);
+        h_curr = h_heap1.data();
+        h_next = h_heap2.data();
+    }
 
     if (initial_h != nullptr)
     {
         std::memcpy(h_curr, initial_h, H * sizeof(float));
     }
 
+    const uint16_t *tids = tokens.data();
+    const size_t T = tokens.size();
     float total_log_prob = 0.0f;
     uint16_t prev_token = kBosTokenId;
 
-    for (size_t t = 0; t < token_ids.size(); ++t)
+    for (size_t t = 0; t < T; ++t)
     {
-        uint16_t target_token = token_ids[t];
-        if (target_token >= vocab_size_) [[unlikely]]
-        {
-            target_token = kUnkTokenId;
-        }
+        const uint16_t target_token = tids[t];
 
         // Fast zero-store step: directly computes log P(target_token | history)
         float token_log_prob = StepWithTargetLogProb(
@@ -1014,7 +1216,7 @@ float GruModel::ScoreString(const charindex::CharIndex &indexer,
 
     if (normalize)
     {
-        return total_log_prob / static_cast<float>(token_ids.size());
+        return total_log_prob / static_cast<float>(T);
     }
 
     return total_log_prob;
@@ -1081,12 +1283,19 @@ float GruModel::TrainOnStringWithContext(const charindex::CharIndex &indexer,
         return ScoreStringWithContext(indexer, utf8_str, context, true);
     }
 
-    // Snapshot current weights for RevertLastTrainStep()
-    if (revert_weights_buffer_ && weights_buffer_)
+    // Lazily allocate and snapshot current weights for RevertLastTrainStep()
+    if (weights_buffer_)
     {
-        std::memcpy(revert_weights_buffer_.get(), weights_buffer_.get(),
-                    total_elements_ * sizeof(float));
-        has_revert_snapshot_ = true;
+        if (!revert_weights_buffer_)
+        {
+            revert_weights_buffer_.reset(AllocateAlignedFloats(total_elements_));
+        }
+        if (revert_weights_buffer_)
+        {
+            std::memcpy(revert_weights_buffer_.get(), weights_buffer_.get(),
+                        total_elements_ * sizeof(float));
+            has_revert_snapshot_ = true;
+        }
     }
 
     // Instant mode strictly enforces output-only updates to protect recurrence dynamics
@@ -1175,8 +1384,16 @@ float GruModel::TrainOnStringWithContext(const charindex::CharIndex &indexer,
         const uint16_t y_t = token_ids[t];
         x_tokens[t] = x_t;
 
-        const float *e_t = &w_emb_[static_cast<size_t>(x_t) * H];
-        math::Gemv(w_ih_, e_t, b_ih_, gi.data(), H3, H);
+        const float *gi_ptr = gi.data();
+        if (!full_bptt && precomputed_gi_)
+        {
+            gi_ptr = &precomputed_gi_[static_cast<size_t>(x_t) * H3];
+        }
+        else
+        {
+            const float *e_t = &w_emb_[static_cast<size_t>(x_t) * H];
+            math::Gemv(w_ih_, e_t, b_ih_, gi.data(), H3, H);
+        }
 
         if (t > 0 || has_initial_h)
         {
@@ -1187,9 +1404,9 @@ float GruModel::TrainOnStringWithContext(const charindex::CharIndex &indexer,
             std::memcpy(gh.data(), b_hh_, H3 * sizeof(float));
         }
 
-        const float *gi_r = gi.data();
-        const float *gi_z = gi.data() + H;
-        const float *gi_n = gi.data() + 2 * H;
+        const float *gi_r = gi_ptr;
+        const float *gi_z = gi_ptr + H;
+        const float *gi_n = gi_ptr + 2 * H;
 
         const float *gh_r = gh.data();
         const float *gh_z = gh.data() + H;

@@ -166,6 +166,13 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
   }
   live_alert_window_->Hide();
 
+  if (!has_candidates) {
+    candidate_window_->Hide();
+    cascading_window_->Hide();
+    infolist_window_->Hide();
+    return true;
+  }
+
   candidate_window_->SetCandidateWindow(command_.output().candidate_window());
 
   bool cascading_visible = false;
@@ -196,7 +203,8 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
     if (candidate_window.has_focused_index() && candidate_window.candidate_size() > 0) {
       const int focused_row =
           candidate_window.focused_index() - candidate_window.candidate(0).index();
-      if (candidate_window.candidate_size() >= focused_row &&
+      if (focused_row >= 0 &&
+          focused_row < candidate_window.candidate_size() &&
           candidate_window.candidate(focused_row).has_information_id()) {
         infolist_window_->DelayShow(candidate_window.usages().delay());
       } else {
@@ -289,8 +297,14 @@ void CandidateController::AlignWindows() {
   // Fix cascading window position
   // 1. starting position is at the focused row
   const commands::CandidateWindow &candidate_window = command_.output().candidate_window();
+  if (!candidate_window.has_focused_index()) {
+    return;
+  }
   mozc::Rect focused_rect =
       candidate_window_->GetCandidateRowRect(candidate_window.focused_index());
+  if (focused_rect.size.width == 0 && focused_rect.size.height == 0) {
+    focused_rect = mozc::Rect(0, 0, candidate_rect.size.width, 27);
+  }
   // move the focused_rect to the monitor's coordinates
   focused_rect.origin.x += candidate_rect.origin.x;
   focused_rect.origin.y += candidate_rect.origin.y;

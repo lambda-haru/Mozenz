@@ -759,7 +759,6 @@ void Composer::ApplyTemporaryInputMode(const absl::string_view input,
       (caps_locked && ('A' <= key && key <= 'Z')) ||
       (!caps_locked && ('a' <= key && key <= 'z'));
 
-  const bool immediate_revert = IsShiftImmediateJapaneseReturnEnabled();
   const bool can_switch =
       (switch_mode == config::Config::ASCII_INPUT_MODE ||
        switch_mode == config::Config::KATAKANA_INPUT_MODE);
@@ -782,20 +781,17 @@ void Composer::ApplyTemporaryInputMode(const absl::string_view input,
     }
     ++shifted_sequence_count_;
   } else if (alpha_without_shift) {
-    if (immediate_revert) {
-      // When shift is released and a non-shifted alphabet key is pressed,
-      // immediately return to the original input mode (preferring
-      // Romaji/Hiragana input).
-      if (can_switch && has_temporary_mode) {
+    if (has_temporary_mode) {
+      if (can_switch && IsShiftImmediateJapaneseReturnEnabled()) {
+        // When shift is released and a non-shifted alphabet key is pressed,
+        // immediately return to the original input mode (preferring
+        // Romaji/Hiragana input).
         SetInputMode(comeback_input_mode_);
-      }
-    } else {
-      // Legacy Mozc behavior: revert ASCII mode only after continuous shifted
-      // input, and always revert Katakana mode on lowercase input.
-      if (((shifted_sequence_count_ > 1 &&
-            switch_mode == config::Config::ASCII_INPUT_MODE) ||
-           switch_mode == config::Config::KATAKANA_INPUT_MODE) &&
-          has_temporary_mode) {
+      } else if ((shifted_sequence_count_ > 1 &&
+                  switch_mode == config::Config::ASCII_INPUT_MODE) ||
+                 switch_mode == config::Config::KATAKANA_INPUT_MODE) {
+        // Legacy Mozc behavior: revert ASCII mode only after continuous shifted
+        // input, and always revert Katakana mode on lowercase input.
         SetInputMode(comeback_input_mode_);
       }
     }
@@ -804,7 +800,8 @@ void Composer::ApplyTemporaryInputMode(const absl::string_view input,
     // Non-alphabet ASCII character (symbols, digits, space, etc.):
     // When immediate Japanese return is enabled, exit temporary Shift mode
     // immediately so symbols and spaces are handled in the original mode.
-    if (immediate_revert && can_switch && has_temporary_mode) {
+    if (can_switch && has_temporary_mode &&
+        IsShiftImmediateJapaneseReturnEnabled()) {
       SetInputMode(comeback_input_mode_);
     }
     // Reset shifted_sequence_count_ because continuous shifted input resets

@@ -31,6 +31,8 @@ class MozcDirectClient : public MozcClientInterface {
   void set_client_capability(
       const mozc::commands::Capability& capability) override;
   bool SyncData() override;
+  bool ReloadConfig() override;
+  bool IsInProcess() const override { return true; }
   bool LaunchTool(const std::string& mode, std::string_view arg) override;
   bool LaunchToolWithProtoBuf(const mozc::commands::Output& output) override;
 
@@ -65,11 +67,14 @@ class MozcDirectClient : public MozcClientInterface {
   // The most primitive Call method
   bool Call(const mozc::commands::Input& input, mozc::commands::Output* output);
 
+  void RefreshDirectModeKeysIfNeeded(bool force = false) const;
+
   uint64_t id_;
   std::unique_ptr<mozc::commands::Request> request_;
   ServerStatus server_status_ = SERVER_INVALID_SESSION;
   // List of key combinations used in the direct input mode.
-  std::vector<mozc::KeyInformation> direct_mode_keys_;
+  mutable std::vector<mozc::KeyInformation> direct_mode_keys_;
+  mutable uint64_t direct_mode_keys_generation_ = 0;
   mozc::commands::Capability client_capability_;
 };
 }  // namespace fcitx

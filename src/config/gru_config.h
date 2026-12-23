@@ -291,8 +291,15 @@ class GruConfigManager {
   static std::string ExtractAppNameFromExecutablePath(
       absl::string_view exe_path);
 
-  // Forces the next call to ResolveEffectiveActiveProfile to re-read mozenz_config.ini.
+  // Forces the next call to ResolveEffectiveActiveProfile / GetCachedRootConfig
+  // and fast query helpers to re-read mozenz_config.ini.
   static void InvalidateConfigCache();
+
+  // Returns a 1-second throttled cached root GruPenaltyConfig snapshot
+  // (bypassing the throttle in test environments for immediate test visibility).
+  static GruPenaltyConfig GetCachedRootConfig(
+      const std::string& explicit_config_path = "",
+      bool force_mtime_check = false);
 
   // Returns built-in default profile configs for presets (business, coding, casual, creative, instant).
   static std::map<std::string, GruPenaltyConfig> GetBuiltinDefaultProfiles(
@@ -406,7 +413,7 @@ class GruConfigManager {
       const GruPenaltyConfig& base_config = GruPenaltyConfig());
 
   // Saves `config` to mozenz_config.ini and synchronizes any secondary profile
-  // copies as well as ~/.config/fcitx5/conf/mozenz.conf on Linux if present.
+  // copies if present.
   static bool SaveConfig(const GruPenaltyConfig& config,
                          const std::string& explicit_path = "");
 

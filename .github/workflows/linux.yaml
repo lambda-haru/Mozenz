@@ -53,15 +53,13 @@ jobs:
             models/ZENZAI_LICENSE.txt
           key: zenzai-models-v1-${{ hashFiles('scripts/download_zenzai_models.py') }}
 
-      - name: Download Zenzai GGUF models
-        if: steps.zenzai-cache.outputs.cache-hit != 'true'
+      - name: Verify / Download Zenzai GGUF models
         run: python3 scripts/download_zenzai_models.py --models small,xsmall
 
       - name: bazel build
         working-directory: ./src
         run: |
-          bazelisk build --repository_cache=${HOME}/.cache/bazel-repo package --config release_build
-          bazelisk build --repository_cache=${HOME}/.cache/bazel-repo -c opt //unix/fcitx5:fcitx5-mozenz.so //gui/tool:mozc_tool --//unix/fcitx5:use_server=False
+          bazelisk build --repository_cache=${HOME}/.cache/bazel-repo --config release_build //unix/fcitx5:fcitx5-mozenz.so //gui/tool:mozc_tool --//unix/fcitx5:use_server=False
 
       - name: Prepare Mozenz Linux Package
         run: |
@@ -71,33 +69,16 @@ jobs:
           mkdir -p package_linux/icons/mozenz
           mkdir -p package_linux/models
 
-          # 既存 package (旧 mozc.zip) の全成果物を展開
-          unzip -q src/bazel-bin/unix/mozc.zip -d package_linux/
-          # 不要な IBus / Emacs / 旧 mozc ディレクトリを削除しスリム化
-          rm -rf package_linux/usr/share/ibus* package_linux/usr/lib/ibus* package_linux/usr/share/icons/mozc package_linux/tmp package_linux/usr/bin/mozc_emacs_helper package_linux/usr/share/emacs package_linux/mozc_tool
-          if [ -d package_linux/usr/lib/mozc ]; then
-            mkdir -p package_linux/usr/lib/mozenz
-            mv -f package_linux/usr/lib/mozc/* package_linux/usr/lib/mozenz/ 2>/dev/null || true
-            rm -rf package_linux/usr/lib/mozc
-          fi
-
-          # fcitx5-mozenz.so を追加（ルート直下および usr/lib/fcitx5 配下）
-          cp -f src/bazel-bin/unix/fcitx5/fcitx5-mozenz.so package_linux/
-          mkdir -p package_linux/usr/lib/fcitx5
-          cp -f src/bazel-bin/unix/fcitx5/fcitx5-mozenz.so package_linux/usr/lib/fcitx5/
-
-          # GUI ツールをルート直下にコピー (mozenz_tool のみ配置し、mozc_tool は排除)
+          # fcitx5-mozenz.so および GUI 設定ツール (mozenz_tool) を直接配置
+          cp -f src/bazel-bin/unix/fcitx5/fcitx5-mozenz.so package_linux/fcitx5-mozenz.so
           cp -f src/bazel-bin/gui/tool/mozc_tool package_linux/mozenz_tool
-          rm -f package_linux/mozc_tool
-          if [ -f package_linux/usr/lib/mozenz/mozc_tool ]; then
-            mv -f package_linux/usr/lib/mozenz/mozc_tool package_linux/usr/lib/mozenz/mozenz_tool
-          fi
+          chmod 755 package_linux/fcitx5-mozenz.so package_linux/mozenz_tool
 
-          # モデルファイル (GRU + Zenzai GGUF + ライセンス)
-          cp -f models/*.bin package_linux/models/ 2>/dev/null || true
-          cp -f models/*.gguf package_linux/models/ 2>/dev/null || true
-          cp -f models/ZENZAI_LICENSE.txt package_linux/models/ 2>/dev/null || true
-          cp -f models/*.ini package_linux/models/ 2>/dev/null || true
+          # モデルファイル (GRU + Zenzai GGUF + ライセンス + 英語辞書 + 初期設定)
+          cp -f models/grumodel.bin models/chardata.bin models/grumodel_new.bin models/chardata_new.bin package_linux/models/
+          cp -f models/zenz-v3.2-small-Q5_K_M.gguf models/zenz-v3.2-xsmall-Q5_K_M.gguf models/ZENZAI_LICENSE.txt package_linux/models/
+          cp -f models/mozenz_config.ini package_linux/models/
+          cp -f src/data/english/google-10000-english.txt package_linux/models/
 
           # アイコンアセット（128x128）
           cp -f src/data/images/product_icon_32bpp-128.png package_linux/icons/hicolor/128x128/apps/fcitx_mozenz.png
@@ -139,14 +120,14 @@ jobs:
         with:
           name: Mozenz-linux
           path: package_linux/
-          if-no-files-found: warn
+          if-no-files-found: error
 
       - name: Upload fcitx5-mozenz Artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: fcitx5-mozenz.so
           path: src/bazel-bin/unix/fcitx5/fcitx5-mozenz.so
-          if-no-files-found: warn
+          if-no-files-found: error
 
   test:
     # https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2604-Readme.md

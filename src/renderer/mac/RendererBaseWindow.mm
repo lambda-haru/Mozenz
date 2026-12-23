@@ -62,6 +62,9 @@ void RendererBaseWindow::InitWindow() {
   [window_ setDisplaysWhenScreenProfileChanges:YES];
   [window_ setFloatingPanel:YES];
   [window_ setWorksWhenModal:YES];
+  [window_ setCollectionBehavior:NSWindowCollectionBehaviorCanJoinAllSpaces |
+                                 NSWindowCollectionBehaviorFullScreenAuxiliary |
+                                 NSWindowCollectionBehaviorTransient];
   [window_ setBackgroundColor:NSColor.whiteColor];
   [window_ setReleasedWhenClosed:NO];
   [window_ setLevel:window_level_];

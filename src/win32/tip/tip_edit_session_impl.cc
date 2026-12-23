@@ -408,6 +408,10 @@ HRESULT UpdatePrivateContext(TipTextService* text_service, ITfContext* context,
   const Status& status = output.status();
   TipInputModeManager* input_mode_manager =
       text_service->GetThreadContext()->GetInputModeManager();
+  if (status.has_show_profile_in_mode_indicator()) {
+    input_mode_manager->UpdateShowProfileInModeIndicator(
+        status.show_profile_in_mode_indicator());
+  }
   const std::string active_profile =
       status.has_active_profile() ? status.active_profile() : "";
   const TipInputModeManager::NotifyActionSet action_set =
@@ -632,6 +636,7 @@ HRESULT TipEditSessionImpl::OnCompositionTerminated(
     return E_FAIL;
   }
   commands::Context mozc_context;
+  std::vector<std::string> closed_windows;
   HWND attached_window = nullptr;
   if (context != nullptr) {
     wil::com_ptr_nothrow<ITfContextView> context_view;
@@ -640,12 +645,17 @@ HRESULT TipEditSessionImpl::OnCompositionTerminated(
       context_view->GetWnd(&attached_window);
     }
   }
-  TipThreadContext::FillApplicationContext(
-      &mozc_context, reinterpret_cast<uintptr_t>(attached_window));
+  if (TipThreadContext* thread_context = text_service->GetThreadContext();
+      thread_context != nullptr) {
+    thread_context->FillApplicationContext(
+        &mozc_context, reinterpret_cast<uintptr_t>(attached_window),
+        &closed_windows);
+  }
   if (!private_context->GetClient()->SendCommandWithContext(
           command, mozc_context, &output)) {
     return E_FAIL;
   }
+  TipThreadContext::CommitClosedWindows(closed_windows);
   const HRESULT result = DoEditSessionAfterComposition(text_service, context,
                                                        write_cookie, output);
   UpdateUI(text_service, context, write_cookie);

@@ -54,7 +54,7 @@ class MozcResponseParser {
   // object. Returns true if response.consumed() is true. fcitx_mozc must be non
   // NULL. This function does not take ownership of fcitx_mozc.
   bool ParseResponse(const mozc::commands::Output& response,
-                     InputContext* ic) const;
+                     InputContext* ic, bool allow_callback = true) const;
 
  private:
   void UpdateDeletionRange(const mozc::commands::Output& response,

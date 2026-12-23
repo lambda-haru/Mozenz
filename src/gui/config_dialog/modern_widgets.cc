@@ -58,10 +58,15 @@ QString RgbaCss(const QColor& c, int alpha) {
       .arg(alpha);
 }
 
+qreal SafePointSizeF(const QFont& f, qreal fallback = 10.0) {
+  return f.pointSizeF() > 0.0 ? f.pointSizeF() : fallback;
+}
+
 }  // namespace
 
 ToggleSwitch::ToggleSwitch(QWidget* parent) : QAbstractButton(parent) {
   setCheckable(true);
+  setAttribute(Qt::WA_Hover, true);
   setCursor(Qt::PointingHandCursor);
   setFocusPolicy(Qt::StrongFocus);
   setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
@@ -105,7 +110,6 @@ void ToggleSwitch::checkStateSet() {
 
 void ToggleSwitch::nextCheckState() {
   QAbstractButton::nextCheckState();
-  AnimateTo(isChecked());
 }
 
 void ToggleSwitch::AnimateTo(bool checked) {
@@ -272,7 +276,7 @@ QWidget* SettingCard::AddControlRow(const QString& title,
     sub_label->setObjectName(QStringLiteral("SettingSubtitle"));
     sub_label->setWordWrap(true);
     QFont sf = sub_label->font();
-    sf.setPointSizeF(std::max(8.5, sf.pointSizeF() - 1.0));
+    sf.setPointSizeF(std::max(8.5, SafePointSizeF(sf) - 1.0));
     sub_label->setFont(sf);
     text_col->addWidget(sub_label);
   }
@@ -306,7 +310,7 @@ QLabel* CreateSectionTitleLabel(const QString& text, QWidget* parent) {
   auto* label = new QLabel(text, parent);
   label->setObjectName(QStringLiteral("SectionTitle"));
   QFont f = label->font();
-  f.setPointSizeF(std::max(9.0, f.pointSizeF() - 0.5));
+  f.setPointSizeF(std::max(9.0, SafePointSizeF(f) - 0.5));
   f.setWeight(QFont::Bold);
   label->setFont(f);
   return label;
@@ -318,7 +322,7 @@ QLabel* CreateBadgeLabel(const QString& text, const char* tone,
   badge->setObjectName(QStringLiteral("StatusBadge"));
   badge->setProperty("badgeTone", QString::fromLatin1(tone));
   QFont f = badge->font();
-  f.setPointSizeF(std::max(8.0, f.pointSizeF() - 1.5));
+  f.setPointSizeF(std::max(8.0, SafePointSizeF(f) - 1.5));
   f.setWeight(QFont::DemiBold);
   badge->setFont(f);
   badge->setVisible(!text.isEmpty());

@@ -59,15 +59,23 @@ mozc_cc_library(
     deps = [
         ":mozc_client_interface",
         "//base:config_file_stream",
+        "//base:process",
         "//base:vlog",
         "//config:config_handler",
+        "//config:gru_config",
         "//data_manager/oss:oss_data_manager",
         "//engine",
         "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
         "//session:key_info_util",
         "//session:session_handler",
+        "@com_google_absl//absl/base:no_destructor",
+        "@com_google_absl//absl/flags:flag",
         "@com_google_absl//absl/log",
+        "@com_google_absl//absl/log:check",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/time",
+        "@fcitx5",
     ],
 )
 
@@ -182,7 +190,7 @@ mozc_cc_library(
         "//config:gru_config",
         "//protocol:candidate_window_cc_proto",
         "//protocol:commands_cc_proto",
-        "@com_google_absl//absl/flags:flag",
+        "@com_google_absl//absl/strings",
         "@fcitx5",
     ] + select({
         ":without_server": [
@@ -209,6 +217,7 @@ mozc_cc_library(
         "//base:vlog",
         "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
+        "@com_google_absl//absl/base:no_destructor",
         "@com_google_absl//absl/log:check",
         "@fcitx5",
     ],

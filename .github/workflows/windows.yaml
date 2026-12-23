@@ -75,10 +75,19 @@ jobs:
 
       - name: Save Qt build cache
         if: steps.qt-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: src/third_party/qt
           key: ${{ steps.qt-cache.outputs.cache-primary-key }}
+
+      - name: Restore Bazel repository cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.cache/bazel-repo
+          key: bazel-repo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/MODULE.bazel', 'src/MODULE.bazel.lock') }}
+          restore-keys: |
+            bazel-repo-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Restore Zenzai GGUF models cache
         id: zenzai-cache-x64
@@ -90,8 +99,7 @@ jobs:
             models/ZENZAI_LICENSE.txt
           key: zenzai-models-v1-${{ hashFiles('scripts/download_zenzai_models.py') }}
 
-      - name: Download Zenzai GGUF models
-        if: steps.zenzai-cache-x64.outputs.cache-hit != 'true'
+      - name: Verify / Download Zenzai GGUF models
         shell: cmd
         run: python scripts\download_zenzai_models.py --models small,xsmall
 
@@ -101,13 +109,13 @@ jobs:
         env:
           ANDROID_NDK_HOME: ""
         run: |
-          bazelisk build package --config release_build
+          bazelisk build --repository_cache=%USERPROFILE%\.cache\bazel-repo package --config release_build
 
       - name: Prepare Mozenz Windows Package
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path package_win -Force | Out-Null
-          Copy-Item src\bazel-bin\win32\installer\*.msi package_win\ -Force
+          Copy-Item src\bazel-bin\win32\installer\Mozenz64.msi package_win\ -Force
           Copy-Item scripts\install_windows.ps1 package_win\install.ps1 -Force
 
       - name: upload Mozenz-windows-x64.zip
@@ -115,14 +123,14 @@ jobs:
         with:
           name: Mozenz-windows-x64
           path: package_win/
-          if-no-files-found: warn
+          if-no-files-found: error
 
       - name: upload Mozenz64_x64.msi
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: Mozenz64_x64.msi
-          path: src/bazel-bin/win32/installer/*.msi
-          if-no-files-found: warn
+          path: src/bazel-bin/win32/installer/Mozenz64.msi
+          if-no-files-found: error
 
   build_on_arm64:
     # https://github.com/actions/runner-images/blob/main/images/windows/Windows11-Arm64-Readme.md
@@ -184,10 +192,19 @@ jobs:
 
       - name: Save Qt build cache
         if: steps.qt-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: src/third_party/qt
           key: ${{ steps.qt-cache.outputs.cache-primary-key }}
+
+      - name: Restore Bazel repository cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.cache/bazel-repo
+          key: bazel-repo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/MODULE.bazel', 'src/MODULE.bazel.lock') }}
+          restore-keys: |
+            bazel-repo-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Restore Zenzai GGUF models cache
         id: zenzai-cache-arm64
@@ -199,8 +216,7 @@ jobs:
             models/ZENZAI_LICENSE.txt
           key: zenzai-models-v1-${{ hashFiles('scripts/download_zenzai_models.py') }}
 
-      - name: Download Zenzai GGUF models
-        if: steps.zenzai-cache-arm64.outputs.cache-hit != 'true'
+      - name: Verify / Download Zenzai GGUF models
         shell: cmd
         run: python scripts\download_zenzai_models.py --models small,xsmall
 
@@ -210,13 +226,13 @@ jobs:
         env:
           ANDROID_NDK_HOME: ""
         run: |
-          bazelisk build package --config release_build
+          bazelisk build --repository_cache=%USERPROFILE%\.cache\bazel-repo package --config release_build
 
       - name: Prepare Mozenz Windows ARM64 Package
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path package_win_arm64 -Force | Out-Null
-          Copy-Item src\bazel-bin\win32\installer\*.msi package_win_arm64\ -Force
+          Copy-Item src\bazel-bin\win32\installer\Mozenz64.msi package_win_arm64\ -Force
           Copy-Item scripts\install_windows.ps1 package_win_arm64\install.ps1 -Force
 
       - name: upload Mozenz-windows-arm64.zip
@@ -224,14 +240,14 @@ jobs:
         with:
           name: Mozenz-windows-arm64
           path: package_win_arm64/
-          if-no-files-found: warn
+          if-no-files-found: error
 
       - name: upload Mozenz64_arm64.msi
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: Mozenz64_arm64.msi
-          path: src/bazel-bin/win32/installer/*.msi
-          if-no-files-found: warn
+          path: src/bazel-bin/win32/installer/Mozenz64.msi
+          if-no-files-found: error
 
   test_on_x64:
     # https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-Readme.md
@@ -258,13 +274,21 @@ jobs:
         run: |
           python build_tools/update_deps.py
 
+      - name: Restore Bazel repository cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.cache/bazel-repo
+          key: bazel-repo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/MODULE.bazel', 'src/MODULE.bazel.lock') }}
+          restore-keys: |
+            bazel-repo-${{ runner.os }}-${{ runner.arch }}-
+
       - name: runtests
         shell: cmd
         working-directory: .\src
         env:
           ANDROID_NDK_HOME: ""
         run: |
-          bazelisk test ... -c dbg --build_tests_only --build_event_json_file=bep.jsonl
+          bazelisk test --repository_cache=%USERPROFILE%\.cache\bazel-repo ... -c dbg --build_tests_only --build_event_json_file=bep.jsonl
 
       - name: Collect failing test logs
         if: failure()
@@ -306,13 +330,21 @@ jobs:
         run: |
           python build_tools/update_deps.py
 
+      - name: Restore Bazel repository cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.cache/bazel-repo
+          key: bazel-repo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/MODULE.bazel', 'src/MODULE.bazel.lock') }}
+          restore-keys: |
+            bazel-repo-${{ runner.os }}-${{ runner.arch }}-
+
       - name: runtests
         shell: cmd
         working-directory: .\src
         env:
           ANDROID_NDK_HOME: ""
         run: |
-          bazelisk test ... -c dbg --build_tests_only --build_event_json_file=bep.jsonl
+          bazelisk test --repository_cache=%USERPROFILE%\.cache\bazel-repo ... -c dbg --build_tests_only --build_event_json_file=bep.jsonl
 
       - name: Collect failing test logs
         if: failure()

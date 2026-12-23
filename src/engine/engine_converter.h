@@ -41,6 +41,7 @@
 #include <vector>
 
 #include "absl/strings/string_view.h"
+#include "config/gru_config.h"
 #include "converter/candidate.h"
 #include "converter/converter_interface.h"
 #include "converter/segments.h"
@@ -412,7 +413,8 @@ class EngineConverter : public EngineConverterInterface {
       const composer::Composer& composer, absl::string_view frozen_key,
       int32_t excluded_hiragana_chars, bool is_temp_half_ascii,
       std::string* out_pred_key, std::string* out_active_key,
-      std::string* out_tail);
+      std::string* out_tail,
+      std::optional<absl::string_view> precomputed_pred_key = std::nullopt);
 
   // Re-runs StartConversion on a temporary chunk-separated Composer copy when
   // high-cost cross-boundary English matches are detected. If `is_live` is
@@ -483,8 +485,11 @@ class EngineConverter : public EngineConverterInterface {
   // starting at live_conversion_reviewed_count_, updating
   // live_conversion_frozen_segments_ and live_conversion_frozen_flagged_.
   // Returns true if any segment was flagged as discrepant.
-  bool ReviewNewlyFrozenLiveSegments(const composer::Composer& composer,
-                                     const commands::Context& context);
+  bool ReviewNewlyFrozenLiveSegments(
+      const composer::Composer& composer, const commands::Context& context,
+      const GruPenaltyConfig* root_cfg = nullptr,
+      bool composer_already_split = false,
+      bool already_full_converted = false);
   void TrimSessionPrecedingText();
   void AppendToSessionPrecedingText(absl::string_view text);
   const commands::Context& ResolveContextWithPrecedingText(

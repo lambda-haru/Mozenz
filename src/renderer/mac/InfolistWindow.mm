@@ -51,6 +51,7 @@ using mozc::commands::SessionCommand;
 }
 - (InfolistWindowTimerHandler*)initWithInfolistWindow:
     (mozc::renderer::mac::InfolistWindow*)infolist_window;
+- (void)invalidateWindow;
 - (void)onTimer:(NSTimer*)timer;
 @end
 
@@ -60,6 +61,9 @@ using mozc::commands::SessionCommand;
   self = [super init];
   infolist_window_ = infolist_window;
   return self;
+}
+- (void)invalidateWindow {
+  infolist_window_ = nullptr;
 }
 - (void)onTimer:(NSTimer*)timer {
   if (infolist_window_) {
@@ -71,12 +75,37 @@ using mozc::commands::SessionCommand;
 namespace mozc {
 namespace renderer {
 namespace mac {
+namespace {
 
-InfolistWindow::InfolistWindow() : lasttimer_(nullptr), command_sender_(nullptr) {
+NSString *NSStringFromUtf8(const std::string &s) {
+  if (s.empty()) {
+    return @"";
+  }
+  NSString *str = [[NSString alloc] initWithBytes:s.data()
+                                           length:s.size()
+                                         encoding:NSUTF8StringEncoding];
+  return str ? str : @"";
+}
+
+}  // namespace
+
+InfolistWindow::InfolistWindow()
+    : lasttimer_(nullptr),
+      visible_(false),
+      preferred_size_(NSZeroSize),
+      command_sender_(nullptr) {
   timer_handler_ = [[InfolistWindowTimerHandler alloc] initWithInfolistWindow:this];
 }
 
-InfolistWindow::~InfolistWindow() {}
+InfolistWindow::~InfolistWindow() {
+  if (lasttimer_) {
+    [lasttimer_ invalidate];
+    lasttimer_ = nil;
+  }
+  if (timer_handler_) {
+    [timer_handler_ invalidateWindow];
+  }
+}
 
 void InfolistWindow::SetSendCommandInterface(client::SendCommandInterface* send_command_interface) {
   command_sender_ = send_command_interface;
@@ -94,8 +123,8 @@ void InfolistWindow::SetCandidateWindow(const CandidateWindow& candidate_window)
   for (const auto &information : candidate_window.usages().information()) {
     MoGRUUsageItem *item = [[MoGRUUsageItem alloc]
         initWithInformationID:information.id()
-        title:[NSString stringWithUTF8String:information.title().c_str()]
-        descriptionText:[NSString stringWithUTF8String:information.description().c_str()]];
+        title:NSStringFromUtf8(information.title())
+        descriptionText:NSStringFromUtf8(information.description())];
     [items addObject:item];
   }
 
@@ -104,7 +133,19 @@ void InfolistWindow::SetCandidateWindow(const CandidateWindow& candidate_window)
                 focusedIndex:candidate_window.usages().has_focused_index()
                     ? candidate_window.usages().focused_index() : -1];
   const NSSize size = infolist_view.preferredSize;
-  ResizeWindow(std::ceil(size.width), std::ceil(size.height));
+  preferred_size_ = NSMakeSize(std::ceil(size.width), std::ceil(size.height));
+}
+
+Size InfolistWindow::GetWindowSize() const {
+  return Size(preferred_size_.width, preferred_size_.height);
+}
+
+void InfolistWindow::MoveWindow(const NSPoint &point) {
+  const NSRect frame = {point, preferred_size_};
+  if (!NSEqualRects([window_ frame], frame)) {
+    [window_ setFrame:frame display:NO animate:NO];
+    [window_ invalidateShadow];
+  }
 }
 
 void InfolistWindow::InitWindow() {
@@ -149,7 +190,12 @@ void InfolistWindow::Hide() {
 }
 
 void InfolistWindow::Show() {
-  RendererBaseWindow::Show();
+  if (!window_) {
+    InitWindow();
+  }
+  MoveWindow([window_ frame].origin);
+  [view_ layoutSubtreeIfNeeded];
+  [window_ orderFrontRegardless];
   visible_ = true;
 }
 

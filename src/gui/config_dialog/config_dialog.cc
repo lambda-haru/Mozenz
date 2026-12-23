@@ -115,6 +115,29 @@ void ApplyPreeditComboToProto(const QComboBox* combo, config::Config* config) {
   }
 }
 
+qreal SafePointSizeF(const QFont& f, qreal fallback = 10.0) {
+  return f.pointSizeF() > 0.0 ? f.pointSizeF() : fallback;
+}
+
+void PopulateProfileComboDefaultFirst(
+    QComboBox* combo,
+    const std::map<std::string, GruPenaltyConfig>& working_profiles,
+    bool is_ja) {
+  if (combo == nullptr) return;
+  combo->clear();
+  if (working_profiles.find("default") != working_profiles.end()) {
+    combo->addItem(
+        QString::fromUtf8(FormatProfileDisplayName("default", is_ja).c_str()),
+        QStringLiteral("default"));
+  }
+  for (const auto& kv : working_profiles) {
+    if (kv.first == "default") continue;
+    combo->addItem(
+        QString::fromUtf8(FormatProfileDisplayName(kv.first, is_ja).c_str()),
+        QString::fromUtf8(kv.first.c_str()));
+  }
+}
+
 }  // namespace
 
 ConfigDialog::ConfigDialog()
@@ -122,7 +145,6 @@ ConfigDialog::ConfigDialog()
 
 ConfigDialog::ConfigDialog(std::unique_ptr<client::ClientInterface> client)
     : client_(std::move(client)),
-      model_avail_(DetectLocalComputeTierModelAvailability()),
       is_ja_(DetectJapaneseUi()) {
   setObjectName(QStringLiteral("MainSettingsDialog"));
   Qt::WindowFlags flags = windowFlags();
@@ -204,13 +226,13 @@ void ConfigDialog::BuildUi() {
   auto* brand_title = new QLabel(GuiUtil::ProductName(), sidebar_pane);
   brand_title->setObjectName(QStringLiteral("SidebarBrandTitle"));
   QFont btf = brand_title->font();
-  btf.setPointSizeF(btf.pointSizeF() + 4.0);
+  btf.setPointSizeF(SafePointSizeF(btf) + 4.0);
   brand_title->setFont(btf);
   auto* brand_sub = new QLabel(
       LText(is_ja_, "日本語入力システム", "Japanese Input"), sidebar_pane);
   brand_sub->setObjectName(QStringLiteral("SidebarBrandSubtitle"));
   QFont bsf = brand_sub->font();
-  bsf.setPointSizeF(std::max(8.5, bsf.pointSizeF() - 1.5));
+  bsf.setPointSizeF(std::max(8.5, SafePointSizeF(bsf) - 1.5));
   brand_sub->setFont(bsf);
   brand_box->addWidget(brand_title);
   brand_box->addWidget(brand_sub);
@@ -308,7 +330,7 @@ QWidget* ConfigDialog::WrapInScrollPage(const QString& title,
   auto* title_label = new QLabel(title, contents);
   title_label->setObjectName(QStringLiteral("PageTitle"));
   QFont tf = title_label->font();
-  tf.setPointSizeF(tf.pointSizeF() + 4.0);
+  tf.setPointSizeF(SafePointSizeF(tf) + 4.0);
   tf.setWeight(QFont::Bold);
   title_label->setFont(tf);
   layout->addWidget(title_label);
@@ -1093,13 +1115,12 @@ QWidget* ConfigDialog::BuildProfilesPage() {
     app_profile_table_->setItem(row, 0, app_item);
 
     auto* combo = new QComboBox(app_profile_table_);
-    for (const auto& kv : state_.working_profiles) {
-      combo->addItem(QString::fromUtf8(
-                         FormatProfileDisplayName(kv.first, is_ja_).c_str()),
-                     QString::fromUtf8(kv.first.c_str()));
-    }
-    const int def_idx =
+    PopulateProfileComboDefaultFirst(combo, state_.working_profiles, is_ja_);
+    int def_idx =
         combo->findData(QString::fromUtf8(state_.current_profile.c_str()));
+    if (def_idx < 0) {
+      def_idx = combo->findData(QStringLiteral("default"));
+    }
     combo->setCurrentIndex(def_idx >= 0 ? def_idx : 0);
     QObject::connect(combo,
                      QOverload<int>::of(&QComboBox::currentIndexChanged), this,
@@ -1407,29 +1428,23 @@ void ConfigDialog::PopulateAllUiFromState() {
 
   is_populating_ui_ = false;
 
+  RefreshModelAvailabilityStatus();
   PopulateProfileRelatedUi();
   RebuildAppProfileTable();
-  RefreshModelAvailabilityStatus();
   RefreshStatsSummary();
 }
 
 void ConfigDialog::PopulateProfileRelatedUi() {
   is_populating_ui_ = true;
 
-  profile_combo_->clear();
-  int selected_idx = 0;
-  int idx = 0;
-  for (const auto& kv : state_.working_profiles) {
-    profile_combo_->addItem(
-        QString::fromUtf8(
-            FormatProfileDisplayName(kv.first, is_ja_).c_str()),
-        QString::fromUtf8(kv.first.c_str()));
-    if (kv.first == state_.current_profile) {
-      selected_idx = idx;
-    }
-    ++idx;
+  PopulateProfileComboDefaultFirst(profile_combo_, state_.working_profiles,
+                                   is_ja_);
+  int selected_idx =
+      profile_combo_->findData(QString::fromUtf8(state_.current_profile.c_str()));
+  if (selected_idx < 0) {
+    selected_idx = profile_combo_->findData(QStringLiteral("default"));
   }
-  profile_combo_->setCurrentIndex(selected_idx);
+  profile_combo_->setCurrentIndex(selected_idx >= 0 ? selected_idx : 0);
   delete_profile_button_->setEnabled(state_.current_profile != "default");
 
   profile_desc_label_->setText(QString::fromUtf8(
@@ -1493,10 +1508,13 @@ void ConfigDialog::UpdateComputeTierDisplay(ComputeTier tier) {
       break;
     case ComputeTier::kLight:
       badge_text = LText(is_ja_, "段階 2: 軽量", "Level 2: Light");
-      summary_text = LText(
-          is_ja_,
-          "ハイブリッド自動切替 + 軽量 Zenzai (xsmall) + 軽量 GRU（ライブ固定 16文字）。負荷を抑えつつ AI 変換を活用します。",
-          "Hybrid auto mode + Zenzai xsmall + lightweight GRU (live freeze at 16 chars).");
+      summary_text = model_avail_.has_xsmall_zenzai
+                         ? LText(is_ja_,
+                                 "ハイブリッド自動切替 + 軽量 Zenzai (xsmall) + 軽量 GRU（ライブ固定 16文字）。負荷を抑えつつ AI 変換を活用します。",
+                                 "Hybrid auto mode + Zenzai xsmall + lightweight GRU (live freeze at 16 chars).")
+                         : LText(is_ja_,
+                                 "ハイブリッド自動切替 + Zenzai (標準モデル) + 軽量 GRU（ライブ固定 16文字）。負荷を抑えつつ AI 変換を活用します。",
+                                 "Hybrid auto mode + default Zenzai + lightweight GRU (live freeze at 16 chars).");
       break;
     case ComputeTier::kBalanced:
       badge_text = LText(is_ja_, "段階 3: バランス (推奨)",
@@ -1509,18 +1527,24 @@ void ConfigDialog::UpdateComputeTierDisplay(ComputeTier tier) {
       break;
     case ComputeTier::kHighQuality:
       badge_text = LText(is_ja_, "段階 4: 高品質", "Level 4: High Quality");
-      summary_text = LText(
-          is_ja_,
-          "ハイブリッド自動切替 + 高精度 Zenzai (small) + 高精度 GRU (grumodel_new.bin・ライブ固定 24文字)。文脈の一貫性を重視します。",
-          "Hybrid auto mode + Zenzai small + high-precision GRU (grumodel_new.bin, live freeze at 24 chars).");
+      summary_text = model_avail_.has_new_gru
+                         ? LText(is_ja_,
+                                 "ハイブリッド自動切替 + 高精度 Zenzai (small) + 高精度 GRU (grumodel_new.bin・ライブ固定 24文字)。文脈の一貫性を重視します。",
+                                 "Hybrid auto mode + Zenzai small + high-precision GRU (grumodel_new.bin, live freeze at 24 chars).")
+                         : LText(is_ja_,
+                                 "ハイブリッド自動切替 + 高精度 Zenzai (small) + 標準 GRU（ライブ固定 24文字）。文脈の一貫性を重視します。",
+                                 "Hybrid auto mode + Zenzai small + standard GRU (live freeze at 24 chars).");
       break;
     case ComputeTier::kMaxAccuracy:
       badge_text = LText(is_ja_, "段階 5: 高精度・AIフル活用",
                          "Level 5: Max Accuracy");
-      summary_text = LText(
-          is_ja_,
-          "ライブ変換中も常に Zenzai (small) を優先し、高精度 GRU と広い探索幅を使用します（ライブ固定 28文字・GPU 環境推奨）。",
-          "Always prioritizes Zenzai small even during Live Conversion with high-precision GRU (live freeze at 28 chars, GPU recommended).");
+      summary_text = model_avail_.has_new_gru
+                         ? LText(is_ja_,
+                                 "ライブ変換中も常に Zenzai (small) を優先し、高精度 GRU と広い探索幅を使用します（ライブ固定 28文字・GPU 環境推奨）。",
+                                 "Always prioritizes Zenzai small even during Live Conversion with high-precision GRU (live freeze at 28 chars, GPU recommended).")
+                         : LText(is_ja_,
+                                 "ライブ変換中も常に Zenzai (small) を優先し、広い探索幅を使用します（ライブ固定 28文字・GPU 環境推奨）。",
+                                 "Always prioritizes Zenzai small even during Live Conversion with wider candidate search (live freeze at 28 chars, GPU recommended).");
       break;
     case ComputeTier::kCustom:
       badge_text = LText(is_ja_, "カスタム", "Custom");
@@ -1543,8 +1567,14 @@ void ConfigDialog::UpdateComputeTierDisplay(ComputeTier tier) {
 void ConfigDialog::OnComputeTierChosen(int tier_value) {
   const int clamped = std::clamp(tier_value, 1, 5);
   const ComputeTier tier = static_cast<ComputeTier>(clamped);
+  const ComputeTierSpec spec = GetComputeTierSpec(tier);
   ApplyComputeTier(tier, model_avail_, &state_.root_gru_config,
                    MutableActiveProfile(&state_));
+  for (auto& kv : state_.working_profiles) {
+    kv.second.neural_engine_mode = spec.neural_engine_mode;
+    kv.second.zenzai_max_rerank_candidates = spec.zenzai_max_rerank_candidates;
+    kv.second.zenzai_max_beam_candidates = spec.zenzai_max_beam_candidates;
+  }
   UpdateComputeTierDisplay(tier);
   MarkDirty();
 }
@@ -1626,13 +1656,12 @@ void ConfigDialog::RebuildAppProfileTable() {
     app_profile_table_->setItem(row, 0, app_item);
 
     auto* combo = new QComboBox(app_profile_table_);
-    for (const auto& kv : state_.working_profiles) {
-      combo->addItem(QString::fromUtf8(
-                         FormatProfileDisplayName(kv.first, is_ja_).c_str()),
-                     QString::fromUtf8(kv.first.c_str()));
-    }
-    const int idx = combo->findData(
+    PopulateProfileComboDefaultFirst(combo, state_.working_profiles, is_ja_);
+    int idx = combo->findData(
         QString::fromUtf8(entries[row].profile_name.c_str()));
+    if (idx < 0) {
+      idx = combo->findData(QStringLiteral("default"));
+    }
     combo->setCurrentIndex(idx >= 0 ? idx : 0);
     QObject::connect(combo,
                      QOverload<int>::of(&QComboBox::currentIndexChanged), this,
@@ -1753,17 +1782,12 @@ void ConfigDialog::OnOpenAdvancedSettings() {
 }
 
 void ConfigDialog::OnCheckConfigModified() {
-  if (state_.gru_config_path.empty()) return;
+  if (state_.gru_config_path.empty() || has_unapplied_edits_) return;
   const int64_t current_mtime =
       config::GruConfigManager::GetFileMtime(state_.gru_config_path);
   if (current_mtime > 0 && current_mtime != state_.gru_config_mtime) {
-    const bool was_dirty = has_unapplied_edits_;
     ReloadGruConfigFromDiskIntoState(&state_);
     PopulateAllUiFromState();
-    has_unapplied_edits_ = was_dirty;
-    if (QPushButton* apply_btn = button_box_->button(QDialogButtonBox::Apply)) {
-      apply_btn->setEnabled(was_dirty);
-    }
   }
 }
 

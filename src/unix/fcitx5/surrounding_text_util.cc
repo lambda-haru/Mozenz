@@ -215,12 +215,38 @@ bool GetSurroundingText(InputContext* ic, SurroundingTextInfo* info,
 
   const size_t selection_start = std::min(cursor_pos, anchor_pos);
   const size_t selection_length = std::abs(info->relative_selected_length);
-  info->preceding_text =
-      std::string(Util::Utf8SubString(surrounding_text, 0, selection_start));
-  info->selection_text = std::string(
-      Util::Utf8SubString(surrounding_text, selection_start, selection_length));
-  info->following_text = std::string(Util::Utf8SubString(
-      surrounding_text, selection_start + selection_length));
+  const size_t selection_end = selection_start + selection_length;
+  // Slice preceding/selection/following in a single UTF-8 pass.
+  const size_t total_bytes = surrounding_text.size();
+  size_t byte_pos = 0;
+  size_t char_idx = 0;
+  size_t start_byte = total_bytes;
+  size_t end_byte = total_bytes;
+  while (byte_pos < total_bytes) {
+    if (char_idx == selection_start) {
+      start_byte = byte_pos;
+    }
+    if (char_idx == selection_end) {
+      end_byte = byte_pos;
+      break;
+    }
+    size_t char_bytes = 0;
+    Util::Utf8ToCodepoint(surrounding_text.data() + byte_pos,
+                          surrounding_text.data() + total_bytes, &char_bytes);
+    byte_pos = std::min(total_bytes, byte_pos + std::max<size_t>(1, char_bytes));
+    ++char_idx;
+  }
+  if (char_idx == selection_start) {
+    start_byte = byte_pos;
+  }
+  if (char_idx == selection_end) {
+    end_byte = byte_pos;
+  }
+  info->preceding_text.assign(surrounding_text, 0, start_byte);
+  info->selection_text.assign(surrounding_text, start_byte,
+                              end_byte - start_byte);
+  info->following_text.assign(surrounding_text, end_byte,
+                              total_bytes - end_byte);
   return true;
 }
 

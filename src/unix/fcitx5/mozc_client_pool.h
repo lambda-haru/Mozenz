@@ -51,7 +51,8 @@ class MozcClientPool : public TrackableObject<MozcClientPool> {
   void setPolicy(PropertyPropagatePolicy policy);
   PropertyPropagatePolicy policy() const { return policy_; }
 
-  std::shared_ptr<MozcClientInterface> requestClient(InputContext* ic);
+  std::shared_ptr<MozcClientInterface> requestClient(InputContext* ic,
+                                                     bool* created = nullptr);
 
  private:
   std::shared_ptr<MozcClientInterface> registerClient(

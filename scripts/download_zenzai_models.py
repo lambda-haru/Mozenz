@@ -6,8 +6,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
-import shutil
 import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Dict, List
@@ -44,6 +47,18 @@ https://www.apache.org/licenses/LICENSE-2.0
 """
 
 
+class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects that downgrade away from HTTPS."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parsed = urllib.parse.urlparse(newurl)
+        if parsed.scheme.lower() != "https":
+            raise urllib.error.URLError(
+                f"Refusing non-HTTPS redirect target: {newurl}"
+            )
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def compute_sha256(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
@@ -55,48 +70,111 @@ def compute_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def download_file(url: str, dest: Path, expected_sha256: str, expected_size: int) -> None:
-    tmp_path = dest.with_name(dest.name + ".tmp")
-    if tmp_path.exists():
-        tmp_path.unlink()
+def _parse_content_length(raw_value: str | None, fallback: int) -> int:
+    if raw_value:
+        try:
+            parsed = int(raw_value.strip())
+            if parsed > 0:
+                return parsed
+        except ValueError:
+            pass
+    return fallback if fallback > 0 else 0
 
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": "Mozenz-Model-Downloader/1.0"},
-    )
-    print(f"Downloading {dest.name} from {url} ...")
-    with urllib.request.urlopen(req, timeout=120) as resp, tmp_path.open("wb") as out:
-        total = int(resp.headers.get("Content-Length", expected_size or 0))
-        downloaded = 0
-        last_pct = -1
-        while True:
-            chunk = resp.read(256 * 1024)
-            if not chunk:
-                break
-            out.write(chunk)
-            downloaded += len(chunk)
-            if total > 0:
-                pct = int(downloaded * 100 / total)
-                if pct // 10 != last_pct // 10:
-                    last_pct = pct
-                    print(f"  {dest.name}: {pct}% ({downloaded}/{total} bytes)", flush=True)
 
-    actual_size = tmp_path.stat().st_size
-    if expected_size and actual_size != expected_size:
-        tmp_path.unlink(missing_ok=True)
-        raise RuntimeError(
-            f"Size mismatch for {dest.name}: expected {expected_size}, got {actual_size}"
-        )
+def download_file(
+    url: str,
+    dest: Path,
+    expected_sha256: str,
+    expected_size: int,
+    max_attempts: int = 3,
+) -> None:
+    if urllib.parse.urlparse(url).scheme.lower() != "https":
+        raise ValueError(f"Refusing non-HTTPS download URL: {url}")
 
-    actual_sha = compute_sha256(tmp_path)
-    if actual_sha.lower() != expected_sha256.lower():
-        tmp_path.unlink(missing_ok=True)
-        raise RuntimeError(
-            f"SHA256 mismatch for {dest.name}: expected {expected_sha256}, got {actual_sha}"
-        )
+    opener = urllib.request.build_opener(_HttpsOnlyRedirectHandler)
+    last_error: Exception | None = None
 
-    os.replace(tmp_path, dest)
-    print(f"Verified {dest.name} (sha256={actual_sha[:16]}...)")
+    for attempt in range(1, max_attempts + 1):
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="wb",
+                dir=dest.parent,
+                prefix=f".{dest.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp_file:
+                tmp_path = Path(tmp_file.name)
+                req = urllib.request.Request(
+                    url,
+                    headers={"User-Agent": "Mozenz-Model-Downloader/1.0"},
+                )
+                print(
+                    f"Downloading {dest.name} from {url} "
+                    f"(attempt {attempt}/{max_attempts}) ..."
+                )
+                hasher = hashlib.sha256()
+                downloaded = 0
+                last_pct = -1
+                with opener.open(req, timeout=120) as resp:
+                    total = _parse_content_length(
+                        resp.headers.get("Content-Length"), expected_size
+                    )
+                    while True:
+                        chunk = resp.read(256 * 1024)
+                        if not chunk:
+                            break
+                        tmp_file.write(chunk)
+                        hasher.update(chunk)
+                        downloaded += len(chunk)
+                        if total > 0:
+                            pct = int(downloaded * 100 / total)
+                            if pct // 10 != last_pct // 10:
+                                last_pct = pct
+                                print(
+                                    f"  {dest.name}: {pct}% ({downloaded}/{total} bytes)",
+                                    flush=True,
+                                )
+                tmp_file.flush()
+
+            actual_size = tmp_path.stat().st_size
+            if expected_size and actual_size != expected_size:
+                raise RuntimeError(
+                    f"Size mismatch for {dest.name}: "
+                    f"expected {expected_size}, got {actual_size}"
+                )
+
+            actual_sha = hasher.hexdigest()
+            if actual_sha.lower() != expected_sha256.lower():
+                raise RuntimeError(
+                    f"SHA256 mismatch for {dest.name}: "
+                    f"expected {expected_sha256}, got {actual_sha}"
+                )
+
+            os.replace(tmp_path, dest)
+            tmp_path = None
+            print(f"Verified {dest.name} (sha256={actual_sha[:16]}...)")
+            return
+        except (urllib.error.URLError, TimeoutError, OSError, RuntimeError) as exc:
+            last_error = exc
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
+            if attempt < max_attempts:
+                delay = 2 ** attempt
+                print(
+                    f"Download failed for {dest.name} ({exc}); "
+                    f"retrying in {delay}s...",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                time.sleep(delay)
+        except BaseException:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
+            raise
+
+    assert last_error is not None
+    raise last_error
 
 
 def parse_args(argv: List[str]) -> argparse.Namespace:
@@ -146,7 +224,10 @@ def main(argv: List[str]) -> int:
         expected_size = int(spec["size"])
 
         if target.exists() and not args.force:
-            if target.stat().st_size == expected_size and compute_sha256(target).lower() == expected_sha.lower():
+            if (
+                target.stat().st_size == expected_size
+                and compute_sha256(target).lower() == expected_sha.lower()
+            ):
                 print(f"Already present and verified: {target}")
                 continue
             print(f"Existing file {target.name} failed verification, re-downloading...")

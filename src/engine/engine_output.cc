@@ -499,7 +499,11 @@ void FillConversion(const Segments& segments, const size_t segment_index,
 
   bool first_segment = true;
   for (size_t i = 0; i < conversion_segments.size();) {
-    if (show_segment_separator && !first_segment) {
+    const Segment& segment = conversion_segments[i];
+    const bool is_focused = (i == focused_segment_index);
+    const converter::Candidate& candidate =
+        is_focused ? segment.candidate(candidate_id) : segment.candidate(0);
+    if (show_segment_separator && !first_segment && !candidate.value.empty()) {
       commands::Preedit::Segment* sep = preedit->add_segment();
       sep->set_key("/");
       sep->set_value("/");
@@ -507,11 +511,11 @@ void FillConversion(const Segments& segments, const size_t segment_index,
       sep->set_annotation(commands::Preedit::Segment::NONE);
       cursor += 1;
     }
-    first_segment = false;
+    if (!candidate.value.empty()) {
+      first_segment = false;
+    }
 
-    const Segment& segment = conversion_segments[i];
-    if (i == focused_segment_index) {
-      const converter::Candidate& candidate = segment.candidate(candidate_id);
+    if (is_focused) {
       if (AddSegment(GetKey(segment, candidate), candidate.value,
                      kBaseType | FOCUSED, preedit) &&
           (!preedit->has_highlighted_position())) {
@@ -521,7 +525,6 @@ void FillConversion(const Segments& segments, const size_t segment_index,
       i += GetSegmentSpan(i, focused_segment_index, conversion_segments.size(),
                           candidate);
     } else {
-      const converter::Candidate& candidate = segment.candidate(0);
       AddSegment(GetKey(segment, candidate), candidate.value, kBaseType,
                  preedit);
       cursor += Util::CharsLen(candidate.value);

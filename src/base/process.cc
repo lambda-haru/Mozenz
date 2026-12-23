@@ -41,6 +41,8 @@
 #include "absl/strings/string_view.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
+#include "base/const.h"
+#include "base/environ.h"
 #include "base/file_util.h"
 #include "base/strings/pfchar.h"
 #include "base/system_util.h"
@@ -50,7 +52,6 @@
 #include <wil/resource.h>
 #include <windows.h>
 
-#include "base/const.h"
 #include "base/win32/wide_char.h"
 #include "base/win32/win_util.h"
 #else  // _WIN32
@@ -239,7 +240,8 @@ bool Process::SpawnProcess(absl::string_view path, absl::string_view arg,
 bool Process::SpawnMozcProcess(absl::string_view filename,
                                absl::string_view arg, size_t* pid) {
 #ifdef __linux__
-  if (const char* home = std::getenv("HOME")) {
+  const std::string home = Environ::GetEnv("HOME");
+  if (!home.empty()) {
     const std::string local_path = FileUtil::JoinPath(
         home, FileUtil::JoinPath(".local/lib/mozenz", filename));
     if (FileUtil::FileExists(local_path).ok()) {
@@ -248,6 +250,9 @@ bool Process::SpawnMozcProcess(absl::string_view filename,
     // Fallback: search mozenz_tool or mozc_tool interchangeably within Mozenz dir
     if (filename == "mozenz_tool" || filename == "mozc_tool") {
       for (const char* alt_name : {"mozenz_tool", "mozc_tool"}) {
+        if (filename == alt_name) {
+          continue;
+        }
         const std::string alt_path = FileUtil::JoinPath(
             home, FileUtil::JoinPath(".local/lib/mozenz", alt_name));
         if (FileUtil::FileExists(alt_path).ok()) {
@@ -265,6 +270,9 @@ bool Process::SpawnMozcProcess(absl::string_view filename,
 #ifdef __linux__
   if (filename == "mozenz_tool" || filename == "mozc_tool") {
     for (const char* alt_name : {"mozenz_tool", "mozc_tool"}) {
+      if (filename == alt_name) {
+        continue;
+      }
       const std::string alt_server_path =
           FileUtil::JoinPath(SystemUtil::GetServerDirectory(), alt_name);
       if (FileUtil::FileExists(alt_server_path).ok()) {
@@ -424,11 +432,10 @@ bool Process::LaunchErrorMessageDialog(absl::string_view error_type) {
 #endif  // _WIN32
 
 #if defined(__linux__) && !defined(__ANDROID__)
-  constexpr char kMozcTool[] = "mozc_tool";
   const std::string arg =
       absl::StrCat("--mode=error_message_dialog --error_type=", error_type);
   size_t pid = 0;
-  if (!Process::SpawnProcess(SystemUtil::GetToolPath(), arg, &pid)) {
+  if (!Process::SpawnMozcProcess(kMozcTool, arg, &pid)) {
     LOG(ERROR) << "cannot launch " << kMozcTool;
     return false;
   }

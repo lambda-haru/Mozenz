@@ -147,7 +147,8 @@ class LlamaZenzaiEngine final : public ZenzaiEngineInterface {
                                 int32_t prev1, uint64_t reading_hash,
                                 const PersonalNgramModel* personal_ngram,
                                 float personalization_scale,
-                                float* out_log_prob)
+                                float* out_log_prob,
+                                float* out_raw_log_denom = nullptr)
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   float ComputeTokenLogProbLocked(const float* raw_logits, int32_t target_token,
                                   int32_t prev2, int32_t prev1,
@@ -157,8 +158,9 @@ class LlamaZenzaiEngine final : public ZenzaiEngineInterface {
                                   bool apply_personal_bias,
                                   bool reading_only = false)
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
-  float ComputeTokensLogSumProbLocked(const float* raw_logits,
-                                      const std::vector<int32_t>& target_tokens)
+  float ComputeTokensLogSumProbLocked(
+      const float* raw_logits, const std::vector<int32_t>& target_tokens,
+      std::optional<float> precomputed_log_denom = std::nullopt)
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
 
   mutable absl::Mutex mutex_;
@@ -171,8 +173,10 @@ class LlamaZenzaiEngine final : public ZenzaiEngineInterface {
   int32_t n_vocab_ ABSL_GUARDED_BY(mutex_) = 0;
   uint64_t vocab_fingerprint_ ABSL_GUARDED_BY(mutex_) = 0;
   std::vector<int32_t> eog_tokens_ ABSL_GUARDED_BY(mutex_);
+  std::vector<uint8_t> stop_token_flags_ ABSL_GUARDED_BY(mutex_);
   std::string loaded_path_ ABSL_GUARDED_BY(mutex_);
   std::vector<int32_t> cached_tokens_ ABSL_GUARDED_BY(mutex_);
+  std::vector<std::pair<int32_t, float>> bias_scratch_ ABSL_GUARDED_BY(mutex_);
   std::vector<float> logits_scratch_ ABSL_GUARDED_BY(mutex_);
 };
 

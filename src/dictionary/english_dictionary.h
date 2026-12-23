@@ -30,21 +30,23 @@
 #ifndef MOZC_DICTIONARY_ENGLISH_DICTIONARY_H_
 #define MOZC_DICTIONARY_ENGLISH_DICTIONARY_H_
 
+#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <istream>
 #include <string>
 #include <vector>
 
 #include "absl/strings/string_view.h"
-#include "base/container/trie.h"
 
 namespace mozc::dictionary {
 
-// A dictionary class that manages English words using Trie for fast
-// prefix search and longest match.
+// A dictionary class that manages English words using a compact flat 28-way
+// ASCII Trie ([a-z], '-', '\'') for zero-allocation prefix search and longest
+// match.
 class EnglishDictionary {
  public:
-  EnglishDictionary() = default;
+  EnglishDictionary();
   ~EnglishDictionary() = default;
 
   EnglishDictionary(EnglishDictionary&&) noexcept = default;
@@ -90,7 +92,29 @@ class EnglishDictionary {
                                         size_t limit = 10) const;
 
  private:
-  mozc::Trie<std::string> trie_;
+  static constexpr int kAlphabetSize = 28;  // 'a'..'z' (0..25), '-' (26), '\'' (27)
+
+  struct Node {
+    std::array<int32_t, kAlphabetSize> next;
+    int32_t word_idx = -1;
+
+    Node() { next.fill(-1); }
+  };
+
+  static inline int CharToSlot(char c) noexcept {
+    if (c >= 'a' && c <= 'z') return c - 'a';
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c == '-') return 26;
+    if (c == '\'') return 27;
+    return -1;
+  }
+
+  bool AddWordInternal(absl::string_view word);
+  void CollectPredictive(int32_t node_idx, size_t limit,
+                         std::vector<std::string>* out) const;
+
+  std::vector<Node> nodes_;
+  std::vector<std::string> words_;
   size_t word_count_ = 0;
 };
 

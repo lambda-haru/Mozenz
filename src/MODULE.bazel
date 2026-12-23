@@ -418,7 +418,7 @@ http_archive(
 new_local_repository(
     name = "mogru_models",
     build_file_content = """
-exports_files(glob(["*.bin", "*.ini", "*.gguf", "*.txt"]))
+exports_files(glob(["*.bin", "*.ini", "*.gguf", "*.txt"], allow_empty = True))
 
 filegroup(
     name = "model_files",

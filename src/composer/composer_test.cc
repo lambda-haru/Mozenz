@@ -3429,6 +3429,16 @@ TEST_F(ComposerTest, SeparateChunksAtRawBoundaries) {
       EXPECT_TRUE(span.atomic_subspans.empty());
     }
   }
+
+  // Multiple raw boundaries where one matches a chunk start and another falls
+  // inside the same chunk must both be handled without skipping.
+  {
+    Composer composer = create_default_composer("abugwo");
+    // "a" [0,1), "b" [1,2), "u" [2,3), "gwo" [3,6) -> boundary at 3 (chunk
+    // start) and boundary at 4 (inside "gwo") must split "gwo" -> "g"+"wo".
+    EXPECT_TRUE(composer.SeparateChunksAtRawBoundaries({3, 4}));
+    EXPECT_EQ(composer.GetStringForPreedit(), "あぶｇを");
+  }
 }
 
 }  // namespace composer

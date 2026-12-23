@@ -61,10 +61,19 @@ jobs:
 
       - name: Save Qt build cache
         if: steps.qt-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: src/third_party/qt
           key: ${{ steps.qt-cache.outputs.cache-primary-key }}
+
+      - name: Restore Bazel repository cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.cache/bazel-repo
+          key: bazel-repo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/MODULE.bazel', 'src/MODULE.bazel.lock') }}
+          restore-keys: |
+            bazel-repo-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Restore Zenzai GGUF models cache
         id: zenzai-cache
@@ -76,19 +85,18 @@ jobs:
             models/ZENZAI_LICENSE.txt
           key: zenzai-models-v1-${{ hashFiles('scripts/download_zenzai_models.py') }}
 
-      - name: Download Zenzai GGUF models
-        if: steps.zenzai-cache.outputs.cache-hit != 'true'
+      - name: Verify / Download Zenzai GGUF models
         run: python3 scripts/download_zenzai_models.py --models small,xsmall
 
       - name: bazel build
         working-directory: ./src
         run: |
-          bazelisk build package --macos_cpus=arm64 --config release_build
+          bazelisk build --repository_cache=${HOME}/.cache/bazel-repo package --macos_cpus=arm64 --config release_build
 
       - name: Prepare Mozenz macOS Package
         run: |
           mkdir -p package_mac
-          cp -f src/bazel-bin/mac/*.pkg package_mac/
+          cp -f src/bazel-bin/mac/Mozenz.pkg package_mac/
           cp -f scripts/install_macos.sh package_mac/install.sh
           chmod 755 package_mac/install.sh
 
@@ -97,14 +105,14 @@ jobs:
         with:
           name: Mozenz-macOS-arm64
           path: package_mac/
-          if-no-files-found: warn
+          if-no-files-found: error
 
       - name: upload artifacts
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: Mozenz_arm64.pkg
-          path: src/bazel-bin/mac/*.pkg
-          if-no-files-found: warn
+          path: src/bazel-bin/mac/Mozenz.pkg
+          if-no-files-found: error
 
   test:
     # https://github.com/actions/runner-images/blob/main/images/macos/macos-26-arm64-Readme.md
@@ -130,10 +138,18 @@ jobs:
         run: |
           python3 build_tools/update_deps.py
 
+      - name: Restore Bazel repository cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.cache/bazel-repo
+          key: bazel-repo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/MODULE.bazel', 'src/MODULE.bazel.lock') }}
+          restore-keys: |
+            bazel-repo-${{ runner.os }}-${{ runner.arch }}-
+
       - name: bazel test
         working-directory: ./src
         run: |
-          bazelisk test ... -c dbg --build_tests_only --build_event_json_file=bep.jsonl
+          bazelisk test --repository_cache=${HOME}/.cache/bazel-repo ... -c dbg --build_tests_only --build_event_json_file=bep.jsonl
 
       - name: Collect failing test logs
         if: failure()

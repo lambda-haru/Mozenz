@@ -91,6 +91,12 @@ TEST_F(SystemUtilTest, GetUserProfileDirectory) {
   environ_mock.SetEnv("XDG_CONFIG_HOME", "");
   EXPECT_EQ("/home/mozcuser/.config/mozenz", SystemUtil::GetUserProfileDirectory());
 
+  // Even when $HOME is unset, $XDG_CONFIG_HOME takes precedence.
+  SystemUtil::SetUserProfileDirectory("");
+  environ_mock.SetEnv("HOME", "");
+  environ_mock.SetEnv("XDG_CONFIG_HOME", "/tmp/xdg_only");
+  EXPECT_EQ("/tmp/xdg_only/mozenz", SystemUtil::GetUserProfileDirectory());
+
   // Resets again to avoid side effects to other tests.
   SystemUtil::SetUserProfileDirectory("");
 

@@ -105,23 +105,23 @@ struct PenaltyResult {
   PenaltyType type = PenaltyType::NONE;
 };
 
-bool ContainsEmoji(const charindex::CharIndex& indexer, const std::string& str) {
-  std::string_view sv = str;
-  while (!sv.empty()) {
-    size_t consumed = 0;
-    const char32_t cp = indexer.DecodeUtf8Char(sv, consumed);
-    if (consumed == 0) break;
-    if (charindex::IsEmojiCodePoint(cp)) return true;
-    sv.remove_prefix(consumed);
+bool ContainsEmoji(absl::string_view str) {
+  for (ConstChar32Iterator iter(str); !iter.Done(); iter.Next()) {
+    if (charindex::IsEmojiCodePoint(iter.Get())) return true;
   }
   return false;
 }
 
-bool IsCandidateEmoji(const charindex::CharIndex& indexer,
-                      const Segment::Candidate& cand) {
+bool IsCandidateEmoji(const Segment::Candidate& cand) {
   if (cand.category == converter::Candidate::SYMBOL) return true;
   if (absl::StrContains(cand.description, "絵文字")) return true;
-  return ContainsEmoji(indexer, cand.value);
+  return ContainsEmoji(cand.value);
+}
+
+bool SafeFileExists(const std::string& path) {
+  if (path.empty()) return false;
+  std::error_code ec;
+  return std::filesystem::exists(path, ec) && !ec;
 }
 
 bool IsSymbolSegment(const Segment& seg) {
@@ -228,9 +228,10 @@ float ScoreCandidateWithContext(const gruscorer::GruModel& model,
                                 const charindex::CharIndex& indexer,
                                 const Segment::Candidate& cand,
                                 const gruscorer::GruContext& context,
-                                const GruPenaltyConfig& config) {
-  const float score =
-      model.ScoreStringWithContext(indexer, cand.value, context, true);
+                                const GruPenaltyConfig& config,
+                                gruscorer::GruContext* out_next_ctx = nullptr) {
+  const float score = model.ScoreStringWithContext(
+      indexer, cand.value, context, /*normalize=*/true, out_next_ctx);
   return score * static_cast<float>(
                      ComputeScriptMultiplierImpl(cand.value, config));
 }
@@ -435,16 +436,23 @@ std::vector<CandidateScore> EvaluateSegmentCandidates(
     const GruPenaltyConfig& penalty_config,
     double alpha_base,
     bool enable_auto_alpha,
-    double* out_alpha_eff) {
+    double* out_alpha_eff,
+    std::vector<gruscorer::GruContext>* out_next_contexts = nullptr) {
   const size_t num_eval = std::min(seg.candidates_size(), max_eval);
   std::vector<CandidateScore> scored;
   scored.reserve(num_eval);
+  if (out_next_contexts != nullptr) {
+    out_next_contexts->clear();
+    out_next_contexts->resize(num_eval);
+  }
 
   for (size_t i = 0; i < num_eval; ++i) {
     const auto& cand = seg.candidate(i);
-    const bool is_emoji = IsCandidateEmoji(indexer, cand);
-    const float gru_score =
-        ScoreCandidateWithContext(model, indexer, cand, context, penalty_config);
+    const bool is_emoji = IsCandidateEmoji(cand);
+    gruscorer::GruContext* next_ctx_ptr =
+        (out_next_contexts != nullptr) ? &(*out_next_contexts)[i] : nullptr;
+    const float gru_score = ScoreCandidateWithContext(
+        model, indexer, cand, context, penalty_config, next_ctx_ptr);
     const PenaltyResult penalty_res =
         CalculatePenalty(cand, is_emoji, penalty_config);
     const bool within = IsCandidateWithinCostDiff(cand, ref_min_cost);
@@ -578,73 +586,108 @@ GruRewriter::~GruRewriter() {
   Sync();
 }
 
+void GruRewriter::RefreshConfigLocked(const commands::Context* context) const {
+  const absl::Time now = absl::Now();
+  const bool should_check =
+      !config_loaded_ || (now - last_config_check_time_) >= absl::Seconds(1);
+
+  if (should_check) {
+    last_config_check_time_ = now;
+    if (config_file_path_.empty()) {
+      config_file_path_ = config::GruConfigManager::ResolveConfigFilePath(
+          absl::GetFlag(FLAGS_gru_config_path), /*allow_in_test=*/false);
+      config::GruConfigManager::EnsureConfigFileExists(config_file_path_);
+    }
+
+    const int64_t current_mtime =
+        config::GruConfigManager::GetFileMtime(config_file_path_);
+
+    if (!config_loaded_ || current_mtime != last_config_mtime_) {
+      config_loaded_ = true;
+      last_config_mtime_ = current_mtime;
+      GruPenaltyConfig base;
+      base.enable_gru_rewriter = absl::GetFlag(FLAGS_enable_gru_rewriter);
+      base.gru_model_path = absl::GetFlag(FLAGS_gru_model_path);
+      base.gru_chardata_path = absl::GetFlag(FLAGS_gru_chardata_path);
+      base.gru_user_model_path = absl::GetFlag(FLAGS_gru_user_model_path);
+      base.gru_score_weight = absl::GetFlag(FLAGS_gru_score_weight);
+      base.enable_auto_alpha = absl::GetFlag(FLAGS_enable_gru_auto_alpha);
+      base.show_gru_score = absl::GetFlag(FLAGS_show_gru_score);
+      base.katakana_multiplier = absl::GetFlag(FLAGS_gru_katakana_multiplier);
+      base.hiragana_multiplier = absl::GetFlag(FLAGS_gru_hiragana_multiplier);
+      base.hiragana_length_power =
+          absl::GetFlag(FLAGS_gru_hiragana_length_power);
+      base.enable_resegmentation =
+          absl::GetFlag(FLAGS_enable_gru_resegmentation);
+      base.resegment_threshold =
+          static_cast<double>(absl::GetFlag(FLAGS_gru_resegment_cost_threshold));
+      base.enable_online_learning =
+          absl::GetFlag(FLAGS_enable_gru_online_learning);
+
+      GruPenaltyConfig root_config;
+      if (SafeFileExists(config_file_path_)) {
+        root_config = config::GruConfigManager::ParseConfigFile(
+            config_file_path_, base);
+      } else {
+        root_config = base;
+      }
+      config::GruConfigManager::ApplyEnvOverrides(&root_config);
+      root_penalty_config_ = root_config;
+
+      const std::string root_default = root_config.current_profile.empty()
+                                           ? "default"
+                                           : root_config.current_profile;
+      std::string target_profile;
+      if (context != nullptr) {
+        target_profile =
+            config::GruConfigManager::ResolveActiveProfileForContext(
+                root_config, context);
+      } else if (root_default != last_root_default_profile_) {
+        target_profile = root_default;
+      } else {
+        target_profile = active_profile_.empty() ? root_default : active_profile_;
+      }
+      last_root_default_profile_ = root_default;
+      SwitchProfileLocked(target_profile, root_config);
+
+      LOG(INFO) << "GruRewriter: Hot-reloaded configuration from "
+                << config_file_path_ << ": profile=" << active_profile_
+                << ", enable_gru_rewriter=" << penalty_config_.enable_gru_rewriter
+                << ", enable_live_conversion=" << penalty_config_.enable_live_conversion
+                << ", gru_score_weight=" << penalty_config_.gru_score_weight
+                << ", enable_auto_alpha=" << penalty_config_.enable_auto_alpha
+                << ", alpha_base=" << alpha_base_
+                << ", show_gru_score=" << penalty_config_.show_gru_score
+                << ", katakana_multiplier=" << penalty_config_.katakana_multiplier
+                << ", hiragana_multiplier=" << penalty_config_.hiragana_multiplier
+                << ", alphabet_multiplier=" << penalty_config_.alphabet_multiplier
+                << ", emoji_penalty=" << penalty_config_.emoji_penalty
+                << ", enable_instant_mode=" << penalty_config_.enable_instant_mode
+                << ", instant_learning_rate=" << penalty_config_.instant_learning_rate;
+    } else {
+      CheckAlphaStateFileExternalChangeLocked();
+      // Throttled check (1s) for external deletion of the user weights file.
+      if (model_ && model_->is_loaded() && loaded_has_user_model_ &&
+          unsaved_updates_count_ == 0 && !user_model_path_.empty() &&
+          !SafeFileExists(user_model_path_)) {
+        model_->ResetToBaseWeights();
+        ++weights_epoch_;
+        loaded_has_user_model_ = false;
+        last_weight_revert_id_ = 0;
+        last_commit_trained_weights_ = false;
+        LOG(INFO) << "GruRewriter: Reset weights to base model after user model removal.";
+      }
+    }
+  }
+
+  if (context != nullptr) {
+    CheckAndApplyAppProfileLocked(context);
+  }
+}
+
 GruPenaltyConfig GruRewriter::GetPenaltyConfig() const {
   absl::MutexLock l(mutex_);
-  const absl::Time now = absl::Now();
-  if (now - last_config_check_time_ < absl::Seconds(1)) {
-    return penalty_config_;
-  }
-  last_config_check_time_ = now;
-
-  if (config_file_path_.empty()) {
-    config_file_path_ = config::GruConfigManager::ResolveConfigFilePath(
-        absl::GetFlag(FLAGS_gru_config_path), /*allow_in_test=*/false);
-    config::GruConfigManager::EnsureConfigFileExists(config_file_path_);
-  }
-
-  const int64_t current_mtime =
-      config::GruConfigManager::GetFileMtime(config_file_path_);
-
-  if (current_mtime != last_config_mtime_ || last_config_mtime_ == 0) {
-    last_config_mtime_ = current_mtime;
-    GruPenaltyConfig base;
-    base.enable_gru_rewriter = absl::GetFlag(FLAGS_enable_gru_rewriter);
-    base.gru_model_path = absl::GetFlag(FLAGS_gru_model_path);
-    base.gru_chardata_path = absl::GetFlag(FLAGS_gru_chardata_path);
-    base.gru_user_model_path = absl::GetFlag(FLAGS_gru_user_model_path);
-    base.gru_score_weight = absl::GetFlag(FLAGS_gru_score_weight);
-    base.enable_auto_alpha = absl::GetFlag(FLAGS_enable_gru_auto_alpha);
-    base.show_gru_score = absl::GetFlag(FLAGS_show_gru_score);
-    base.katakana_multiplier = absl::GetFlag(FLAGS_gru_katakana_multiplier);
-    base.hiragana_multiplier = absl::GetFlag(FLAGS_gru_hiragana_multiplier);
-    base.hiragana_length_power = absl::GetFlag(FLAGS_gru_hiragana_length_power);
-    base.enable_resegmentation = absl::GetFlag(FLAGS_enable_gru_resegmentation);
-    base.resegment_threshold =
-        static_cast<double>(absl::GetFlag(FLAGS_gru_resegment_cost_threshold));
-    base.enable_online_learning = absl::GetFlag(FLAGS_enable_gru_online_learning);
-
-    GruPenaltyConfig root_config;
-    if (!config_file_path_.empty() && std::filesystem::exists(config_file_path_)) {
-      root_config = config::GruConfigManager::ParseConfigFile(
-          config_file_path_, base);
-    } else {
-      root_config = base;
-    }
-    config::GruConfigManager::ApplyEnvOverrides(&root_config);
-    root_penalty_config_ = root_config;
-
-    const std::string target_profile =
-        root_config.current_profile.empty() ? "default" : root_config.current_profile;
-    SwitchProfileLocked(target_profile, root_config);
-
-    LOG(INFO) << "GruRewriter: Hot-reloaded configuration from "
-              << config_file_path_ << ": profile=" << active_profile_
-              << ", enable_gru_rewriter=" << penalty_config_.enable_gru_rewriter
-              << ", enable_live_conversion=" << penalty_config_.enable_live_conversion
-              << ", gru_score_weight=" << penalty_config_.gru_score_weight
-              << ", enable_auto_alpha=" << penalty_config_.enable_auto_alpha
-              << ", alpha_base=" << alpha_base_
-              << ", show_gru_score=" << penalty_config_.show_gru_score
-              << ", katakana_multiplier=" << penalty_config_.katakana_multiplier
-              << ", hiragana_multiplier=" << penalty_config_.hiragana_multiplier
-              << ", alphabet_multiplier=" << penalty_config_.alphabet_multiplier
-              << ", emoji_penalty=" << penalty_config_.emoji_penalty
-              << ", enable_instant_mode=" << penalty_config_.enable_instant_mode
-              << ", instant_learning_rate=" << penalty_config_.instant_learning_rate;
-  } else {
-    CheckAlphaStateFileExternalChangeLocked();
-  }
-
+  RefreshConfigLocked(nullptr);
   return penalty_config_;
 }
 
@@ -739,15 +782,14 @@ bool GruRewriter::PrepareRuntimeTuning(const commands::Context* context,
                                        GruPenaltyConfig* out_config,
                                        double* out_alpha_base,
                                        bool* out_enable_auto_alpha) const {
-  GruPenaltyConfig cfg = GetPenaltyConfig();
-  if (!cfg.enable_gru_rewriter) {
-    return false;
-  }
-  if (!EnsureInitialized()) {
-    return false;
-  }
   absl::MutexLock l(mutex_);
-  CheckAndApplyAppProfileLocked(context);
+  RefreshConfigLocked(context);
+  if (!penalty_config_.enable_gru_rewriter) {
+    return false;
+  }
+  if (!EnsureInitializedLocked()) {
+    return false;
+  }
   if (out_config != nullptr) {
     *out_config = penalty_config_;
   }
@@ -790,6 +832,9 @@ bool GruRewriter::SwitchProfileLocked(
 
   penalty_config_ = config::GruConfigManager::GetEffectiveProfileConfig(
       root_config, effective_profile);
+  // Keep profiles map only in root_penalty_config_ to avoid deep recursive
+  // copies on every penalty_config_ snapshot.
+  penalty_config_.profiles.clear();
 
   const std::string target_user_model_path =
       !penalty_config_.gru_user_model_path.empty()
@@ -811,7 +856,9 @@ bool GruRewriter::SwitchProfileLocked(
     if (model_ && model_->is_loaded()) {
       loaded_has_user_model_ = model_->SwapUserWeights(user_model_path_);
       ++weights_epoch_;
-      last_revert_id_ = 0;
+      last_weight_revert_id_ = 0;
+      last_alpha_revert_id_ = 0;
+      last_commit_trained_weights_ = false;
       LOG(INFO) << "GruRewriter: Swapped active profile to '" << active_profile_
                 << "' with user model " << user_model_path_;
     }
@@ -822,7 +869,10 @@ bool GruRewriter::SwitchProfileLocked(
 
 bool GruRewriter::EnsureInitialized() const {
   absl::MutexLock l(mutex_);
+  return EnsureInitializedLocked();
+}
 
+bool GruRewriter::EnsureInitializedLocked() const {
   const std::string configured_chardata =
       !penalty_config_.gru_chardata_path.empty()
           ? penalty_config_.gru_chardata_path
@@ -835,6 +885,26 @@ bool GruRewriter::EnsureInitialized() const {
       !penalty_config_.gru_user_model_path.empty()
           ? penalty_config_.gru_user_model_path
           : absl::GetFlag(FLAGS_gru_user_model_path);
+
+  const bool inputs_unchanged =
+      is_initialized_ &&
+      last_cfg_chardata_ == configured_chardata &&
+      last_cfg_model_ == configured_model &&
+      last_cfg_user_model_ == configured_user_model &&
+      last_cfg_profile_ == active_profile_;
+  if (inputs_unchanged) {
+    if (model_ && model_->is_loaded() && indexer_) {
+      return true;
+    }
+    if (init_failed_) {
+      return false;
+    }
+  }
+
+  last_cfg_chardata_ = configured_chardata;
+  last_cfg_model_ = configured_model;
+  last_cfg_user_model_ = configured_user_model;
+  last_cfg_profile_ = active_profile_;
 
   const std::string chardata_path =
       config::GruConfigManager::ResolveDataFilePath(
@@ -851,6 +921,7 @@ bool GruRewriter::EnsureInitialized() const {
   if (is_initialized_ && model_ && model_->is_loaded() && indexer_ &&
       loaded_chardata_path_ == chardata_path &&
       loaded_model_path_ == model_path) {
+    init_failed_ = false;
     if (user_model_path_ != user_model_path) {
       if (unsaved_updates_count_ > 0 && !user_model_path_.empty()) {
         model_->SaveModel(user_model_path_);
@@ -859,26 +930,22 @@ bool GruRewriter::EnsureInitialized() const {
       user_model_path_ = user_model_path;
       loaded_has_user_model_ = model_->SwapUserWeights(user_model_path_);
       ++weights_epoch_;
-      last_revert_id_ = 0;
+      last_weight_revert_id_ = 0;
+      last_commit_trained_weights_ = false;
       LOG(INFO) << "GruRewriter: Swapped user model to " << user_model_path;
-    } else if (loaded_has_user_model_ && unsaved_updates_count_ == 0 &&
-               !user_model_path_.empty() &&
-               !std::filesystem::exists(user_model_path_)) {
-      model_->ResetToBaseWeights();
-      ++weights_epoch_;
-      loaded_has_user_model_ = false;
-      last_revert_id_ = 0;
-      LOG(INFO) << "GruRewriter: Reset weights to base model after user model removal.";
     }
     return true;
   }
 
   is_initialized_ = true;
+  init_failed_ = true;
   loaded_chardata_path_ = chardata_path;
   loaded_model_path_ = model_path;
   user_model_path_ = user_model_path;
   unsaved_updates_count_ = 0;
-  last_revert_id_ = 0;
+  last_weight_revert_id_ = 0;
+  last_alpha_revert_id_ = 0;
+  last_commit_trained_weights_ = false;
   loaded_has_user_model_ = false;
   model_.reset();
   indexer_.reset();
@@ -888,14 +955,14 @@ bool GruRewriter::EnsureInitialized() const {
     return false;
   }
 
-  auto indexer = std::make_unique<charindex::CharIndex>();
-  if (!indexer->LoadFile(chardata_path)) {
-    LOG(WARNING) << "GruRewriter: Failed to load chardata: " << chardata_path;
+  if (model_path.empty()) {
+    MOZC_VLOG(1) << "GruRewriter: grumodel.bin not found. GruRewriter disabled.";
     return false;
   }
 
-  if (model_path.empty()) {
-    MOZC_VLOG(1) << "GruRewriter: grumodel.bin not found. GruRewriter disabled.";
+  auto indexer = std::make_unique<charindex::CharIndex>();
+  if (!indexer->LoadFile(chardata_path)) {
+    LOG(WARNING) << "GruRewriter: Failed to load chardata: " << chardata_path;
     return false;
   }
 
@@ -905,7 +972,7 @@ bool GruRewriter::EnsureInitialized() const {
     return false;
   }
 
-  if (!user_model_path_.empty() && std::filesystem::exists(user_model_path_)) {
+  if (SafeFileExists(user_model_path_)) {
     if (model->LoadUserWeights(user_model_path_)) {
       loaded_has_user_model_ = true;
       LOG(INFO) << "GruRewriter: Loaded user-adapted GRU weights from " << user_model_path_;
@@ -917,35 +984,59 @@ bool GruRewriter::EnsureInitialized() const {
 
   model_ = std::move(model);
   indexer_ = std::move(indexer);
+  init_failed_ = false;
   ++weights_epoch_;
   LOG(INFO) << "GruRewriter: Successfully loaded GRU model from " << model_path;
   return true;
 }
 
 bool GruRewriter::Reload() {
-  Sync();
-  {
-    absl::MutexLock l(mutex_);
-    is_initialized_ = false;
-    loaded_chardata_path_.clear();
-    loaded_model_path_.clear();
-    user_model_path_.clear();
-    config_file_path_.clear();
-    alpha_state_path_.clear();
-    last_config_mtime_ = 0;
-    last_alpha_mtime_ = 0;
-    last_config_check_time_ = absl::InfinitePast();
-    last_revert_id_ = 0;
-    unsaved_updates_count_ = 0;
-    loaded_has_user_model_ = false;
-    loaded_has_alpha_state_ = false;
-    has_alpha_revert_snapshot_ = false;
-    model_.reset();
-    indexer_.reset();
-    ++weights_epoch_;
+  if (typo_corrector_) {
+    typo_corrector_->InvalidateCache();
   }
-  (void)GetPenaltyConfig();
-  return EnsureInitialized();
+  {
+    absl::MutexLock bl(beam_mutex_);
+    last_beam_keys_.clear();
+    last_beam_paths_.clear();
+    last_beam_start_seg_idx_ = 0;
+  }
+  SetLastConfidenceMargin(0.0f);
+
+  absl::MutexLock l(mutex_);
+  if (unsaved_updates_count_ > 0 && model_ && model_->is_loaded() &&
+      !user_model_path_.empty()) {
+    if (model_->SaveModel(user_model_path_)) {
+      unsaved_updates_count_ = 0;
+      loaded_has_user_model_ = true;
+    }
+  }
+  is_initialized_ = false;
+  init_failed_ = false;
+  config_loaded_ = false;
+  loaded_chardata_path_.clear();
+  loaded_model_path_.clear();
+  user_model_path_.clear();
+  last_cfg_chardata_.clear();
+  last_cfg_model_.clear();
+  last_cfg_user_model_.clear();
+  last_cfg_profile_.clear();
+  config_file_path_.clear();
+  alpha_state_path_.clear();
+  last_config_mtime_ = 0;
+  last_alpha_mtime_ = 0;
+  last_config_check_time_ = absl::InfinitePast();
+  last_weight_revert_id_ = 0;
+  last_alpha_revert_id_ = 0;
+  last_commit_trained_weights_ = false;
+  unsaved_updates_count_ = 0;
+  loaded_has_user_model_ = false;
+  loaded_has_alpha_state_ = false;
+  has_alpha_revert_snapshot_ = false;
+  model_.reset();
+  indexer_.reset();
+  ++weights_epoch_;
+  RefreshConfigLocked(nullptr);
+  return EnsureInitializedLocked();
 }
 
 bool GruRewriter::UpdateAlphaOnFinishLocked(
@@ -1114,8 +1205,13 @@ void GruRewriter::Finish(const ConversionRequest& request,
     return;
   }
 
-  const GruPenaltyConfig penalty_config = GetPenaltyConfig();
-  if (!penalty_config.enable_gru_rewriter) {
+  bool gru_enabled = false;
+  {
+    absl::MutexLock l(mutex_);
+    RefreshConfigLocked(&request.context());
+    gru_enabled = penalty_config_.enable_gru_rewriter;
+  }
+  if (!gru_enabled) {
     return;
   }
 
@@ -1166,23 +1262,6 @@ void GruRewriter::Finish(const ConversionRequest& request,
     return;
   }
 
-  const bool run_weight_learning =
-      absl::GetFlag(FLAGS_enable_gru_online_learning) &&
-      penalty_config.enable_online_learning &&
-      penalty_config.online_learning_rate > 0.0;
-  const bool run_auto_alpha =
-      absl::GetFlag(FLAGS_enable_gru_auto_alpha) &&
-      penalty_config.enable_auto_alpha &&
-      !penalty_config.enable_instant_mode &&
-      penalty_config.gru_score_weight > 0.0;
-
-  if (!run_weight_learning && !run_auto_alpha) {
-    return;
-  }
-  if (!EnsureInitialized()) {
-    return;
-  }
-
   std::string committed_text;
   const size_t start_seg_idx = segments.history_segments_size();
   for (size_t i = start_seg_idx; i < segments.segments_size();) {
@@ -1222,21 +1301,34 @@ void GruRewriter::Finish(const ConversionRequest& request,
   const std::string hist_prefix = GetHistoryPrefix(&request, segments);
 
   absl::MutexLock l(mutex_);
-  CheckAndApplyAppProfileLocked(&request.context());
+  RefreshConfigLocked(&request.context());
   const GruPenaltyConfig effective_config = penalty_config_;
-  if (!model_ || !model_->is_loaded() || !indexer_) {
-    return;
-  }
 
   const bool eff_run_auto_alpha =
       absl::GetFlag(FLAGS_enable_gru_auto_alpha) &&
       effective_config.enable_auto_alpha &&
       !effective_config.enable_instant_mode &&
       effective_config.gru_score_weight > 0.0;
+  const double effective_lr = effective_config.enable_instant_mode
+                                  ? effective_config.instant_learning_rate
+                                  : effective_config.online_learning_rate;
   const bool eff_run_weight_learning =
       absl::GetFlag(FLAGS_enable_gru_online_learning) &&
       effective_config.enable_online_learning &&
-      effective_config.online_learning_rate > 0.0;
+      effective_lr > 0.0;
+
+  if (!eff_run_weight_learning && !eff_run_auto_alpha) {
+    return;
+  }
+  if (!EnsureInitializedLocked() || !model_ || !model_->is_loaded() ||
+      !indexer_) {
+    return;
+  }
+
+  // Clear previous commit's revert flags so Revert() cannot roll back state
+  // from an unrelated earlier commit.
+  has_alpha_revert_snapshot_ = false;
+  last_commit_trained_weights_ = false;
 
   // Evaluate candidate scores with pre-update model weights before online training.
   bool alpha_updated = false;
@@ -1275,6 +1367,8 @@ void GruRewriter::Finish(const ConversionRequest& request,
     model_->TrainOnStringWithContext(*indexer_, committed_text, init_ctx, train_cfg);
     ++weights_epoch_;
     ++unsaved_updates_count_;
+    last_commit_trained_weights_ = true;
+    last_weight_revert_id_ = segments.revert_id();
 
     const bool should_save_immediately = effective_config.enable_instant_mode;
     if ((should_save_immediately ||
@@ -1288,8 +1382,11 @@ void GruRewriter::Finish(const ConversionRequest& request,
     }
   }
 
+  if (alpha_updated) {
+    last_alpha_revert_id_ = segments.revert_id();
+  }
+
   if (alpha_updated || eff_run_weight_learning) {
-    last_revert_id_ = segments.revert_id();
     if (typo_corrector_) {
       typo_corrector_->InvalidateCache();
     }
@@ -1302,29 +1399,33 @@ void GruRewriter::Revert(const Segments& segments) {
     typo_corrector_->InvalidateCache();
   }
   absl::MutexLock l(mutex_);
-  if (segments.revert_id() != 0 && segments.revert_id() != last_revert_id_) {
-    return;
-  }
+  const uint64_t rid = segments.revert_id();
 
-  bool any_reverted = false;
-  if (model_ && model_->is_loaded() && model_->has_revert_snapshot()) {
+  const bool weight_id_matches =
+      last_commit_trained_weights_ &&
+      (rid == 0 || rid == last_weight_revert_id_);
+  if (weight_id_matches && model_ && model_->is_loaded() &&
+      model_->has_revert_snapshot()) {
     if (model_->RevertLastTrainStep()) {
       ++weights_epoch_;
-      any_reverted = true;
+      last_commit_trained_weights_ = false;
+      last_weight_revert_id_ = 0;
       if (unsaved_updates_count_ > 0) {
         --unsaved_updates_count_;
-      } else if (!user_model_path_.empty() &&
-                 std::filesystem::exists(user_model_path_)) {
+      } else if (SafeFileExists(user_model_path_)) {
         model_->SaveModel(user_model_path_);
       }
     }
   }
 
-  if (has_alpha_revert_snapshot_) {
+  const bool alpha_id_matches =
+      has_alpha_revert_snapshot_ &&
+      (rid == 0 || rid == last_alpha_revert_id_);
+  if (alpha_id_matches) {
     alpha_base_ = prev_alpha_base_;
     alpha_update_count_ = prev_alpha_update_count_;
     has_alpha_revert_snapshot_ = false;
-    any_reverted = true;
+    last_alpha_revert_id_ = 0;
     if (!alpha_state_path_.empty()) {
       if (alpha_update_count_ == 0) {
         config::GruConfigManager::ResetAlphaState(active_profile_,
@@ -1343,10 +1444,6 @@ void GruRewriter::Revert(const Segments& segments) {
         }
       }
     }
-  }
-
-  if (any_reverted) {
-    last_revert_id_ = 0;
   }
 }
 
@@ -1368,13 +1465,23 @@ void GruRewriter::Clear() {
   if (typo_corrector_) {
     typo_corrector_->ClearSessionState();
   }
+  {
+    absl::MutexLock bl(beam_mutex_);
+    last_beam_keys_.clear();
+    last_beam_paths_.clear();
+    last_beam_start_seg_idx_ = 0;
+  }
+  SetLastConfidenceMargin(0.0f);
+
   absl::MutexLock l(mutex_);
   if (model_ && model_->is_loaded()) {
     model_->ResetToBaseWeights();
     ++weights_epoch_;
   }
   unsaved_updates_count_ = 0;
-  last_revert_id_ = 0;
+  last_weight_revert_id_ = 0;
+  last_alpha_revert_id_ = 0;
+  last_commit_trained_weights_ = false;
   loaded_has_user_model_ = false;
 
   alpha_base_ = penalty_config_.gru_score_weight;
@@ -1389,12 +1496,18 @@ void GruRewriter::Clear() {
           ? config::GruConfigManager::ResolveUserModelFilePath(
                 absl::GetFlag(FLAGS_gru_user_model_path))
           : user_model_path_;
-  if (!target_path.empty() && std::filesystem::exists(target_path)) {
+  if (SafeFileExists(target_path)) {
     std::error_code ec;
     std::filesystem::remove(target_path, ec);
   }
-  if (!alpha_state_path_.empty()) {
-    config::GruConfigManager::ResetAlphaState(active_profile_, alpha_state_path_);
+  const std::string target_alpha_path =
+      alpha_state_path_.empty()
+          ? config::GruConfigManager::ResolveProfileAlphaStateFilePath(
+                active_profile_)
+          : alpha_state_path_;
+  if (!target_alpha_path.empty()) {
+    config::GruConfigManager::ResetAlphaState(active_profile_,
+                                              target_alpha_path);
   }
 }
 
@@ -1434,18 +1547,35 @@ bool GruRewriter::Rewrite(const ConversionRequest& request,
         is_live_conversion || request.options().force_live_typo_mode;
     if (request.request_type() == ConversionRequest::CONVERSION &&
         typo_corrector_) {
+      absl::ReaderMutexLock rl(mutex_);
+      const gruscorer::GruModel* model_ptr =
+          (model_ && model_->is_loaded()) ? model_.get() : nullptr;
+      const charindex::CharIndex* indexer_ptr = indexer_.get();
+      const std::string prof = active_profile_;
       if (!is_live_typo_mode) {
         modified |= typo_corrector_->ApplyNormalConversionCorrections(
-            request, penalty_config, alpha_base, active_profile(), model_.get(),
-            indexer_.get(), segments);
+            request, penalty_config, alpha_base, prof, model_ptr, indexer_ptr,
+            segments);
       } else if (penalty_config.enable_live_typo_correction) {
         modified |= typo_corrector_->ApplyLiveConversionCorrections(
-            request, penalty_config, alpha_base, active_profile(), model_.get(),
-            indexer_.get(), segments);
+            request, penalty_config, alpha_base, prof, model_ptr, indexer_ptr,
+            segments);
       }
     }
   } else {
-    penalty_config = GetPenaltyConfig();
+    {
+      absl::MutexLock bl(beam_mutex_);
+      last_beam_keys_.clear();
+      last_beam_paths_.clear();
+    }
+    SetLastConfidenceMargin(0.0f);
+    std::string prof;
+    {
+      absl::MutexLock l(mutex_);
+      RefreshConfigLocked(&request.context());
+      penalty_config = penalty_config_;
+      prof = active_profile_;
+    }
     if (!penalty_config.enable_gru_rewriter) {
       return false;
     }
@@ -1453,9 +1583,6 @@ bool GruRewriter::Rewrite(const ConversionRequest& request,
         is_live_conversion || request.options().force_live_typo_mode;
     if (request.request_type() == ConversionRequest::CONVERSION &&
         penalty_config.enable_typo_correction && typo_corrector_) {
-      const std::string prof =
-          config::GruConfigManager::ResolveActiveProfileForContext(
-              penalty_config, &request.context());
       if (!is_live_typo_mode) {
         modified |= typo_corrector_->ApplyNormalConversionCorrections(
             request, penalty_config, penalty_config.gru_score_weight, prof,
@@ -1590,20 +1717,23 @@ TypoCorrectSpanResult GruRewriter::EvaluateTypoCorrectionForSpan(
   GruPenaltyConfig cfg;
   double alpha = 800.0;
   bool enable_auto_alpha = true;
-  const gruscorer::GruModel* model_ptr = nullptr;
-  const charindex::CharIndex* indexer_ptr = nullptr;
-  if (PrepareRuntimeTuning(&request.context(), &cfg, &alpha,
-                           &enable_auto_alpha)) {
-    model_ptr = model_.get();
-    indexer_ptr = indexer_.get();
-  } else {
-    cfg = GetPenaltyConfig();
+  const bool tuned =
+      PrepareRuntimeTuning(&request.context(), &cfg, &alpha, &enable_auto_alpha);
+  if (!tuned) {
+    absl::MutexLock l(mutex_);
+    RefreshConfigLocked(&request.context());
+    cfg = penalty_config_;
     alpha = cfg.gru_score_weight;
   }
   const TypoCorrectionOptions opts = TypoCorrectionOptions::FromGruConfig(
       cfg, /*is_live_conversion=*/false, alpha);
+  absl::ReaderMutexLock rl(mutex_);
+  const gruscorer::GruModel* model_ptr =
+      (tuned && model_ && model_->is_loaded()) ? model_.get() : nullptr;
+  const charindex::CharIndex* indexer_ptr =
+      (tuned && model_ptr != nullptr) ? indexer_.get() : nullptr;
   return typo_corrector_->CorrectSegmentSpan(
-      request, segments, seg_start, seg_end, opts, active_profile(),
+      request, segments, seg_start, seg_end, opts, active_profile_,
       model_ptr, indexer_ptr, force_stage2_trigger);
 }
 
@@ -1621,6 +1751,17 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
   const size_t num_total = segments->segments_size();
   const size_t num_target = num_total - start_seg_idx;
   if (num_target == 0) {
+    return false;
+  }
+
+  absl::ReaderMutexLock rl(mutex_);
+  if (!model_ || !model_->is_loaded() || !indexer_) {
+    {
+      absl::MutexLock bl(beam_mutex_);
+      last_beam_keys_.clear();
+      last_beam_paths_.clear();
+    }
+    SetLastConfidenceMargin(0.0f);
     return false;
   }
 
@@ -1700,17 +1841,24 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
     return SortSegmentCandidates(seg, std::move(scored), alpha_eff, show_score);
   }
 
-  // Multi-segment beam search optimization
+  // Multi-segment beam search optimization with incremental GruContext
+  // advancement and per-segment cached top-5 evaluations for Step 3.
+  struct SegmentEvalCache {
+    bool valid = false;
+    gruscorer::GruContext pre_ctx;
+    size_t prefix_len = 0;
+    double alpha_eff = 0.0;
+    std::vector<CandidateScore> top_scored;
+  };
   struct BeamPath {
     std::vector<size_t> indices;
-    std::vector<std::string> values;
     std::vector<double> penalties;
-    std::string text;
+    gruscorer::GruContext ctx;
+    size_t text_char_len = 0;
     int32_t total_viterbi_cost = 0;
-    float gru_score = 0.0f;
     double eval_score = 0.0;
-    bool has_emoji = false;
     size_t user_history_count = 0;
+    std::vector<SegmentEvalCache> seg_evals;
   };
   auto compare_beam_paths = [](const BeamPath& a, const BeamPath& b) {
     if (a.user_history_count != b.user_history_count) {
@@ -1719,12 +1867,21 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
     return a.eval_score < b.eval_score;
   };
 
+  const size_t base_prefix_chars = Util::CharsLen(prefix_context);
+  const gruscorer::GruContext init_context =
+      ComputePrefixContext(*model_, *indexer_, prefix_context, "");
   std::vector<BeamPath> beam;
 
   // 1. Initialize beam with first target segment candidates
   {
     const Segment& seg0 = segments->segment(start_seg_idx);
     if (seg0.candidates_size() == 0) {
+      {
+        absl::MutexLock bl(beam_mutex_);
+        last_beam_keys_.clear();
+        last_beam_paths_.clear();
+      }
+      SetLastConfidenceMargin(0.0f);
       return false;
     }
     const bool bypass_seg0 = ShouldBypassSegment(seg0);
@@ -1735,9 +1892,7 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
     const int32_t min_cost =
         bypass_seg0 ? ComputeSegmentMinCost(seg0, num_eval)
                     : ComputeSegmentMinCost(seg0);
-    const gruscorer::GruContext init_context =
-        ComputePrefixContext(*model_, *indexer_, prefix_context, "");
-    const size_t prefix_len = ComputeEffectivePrefixChars(prefix_context, "");
+    const size_t prefix_len = std::min(kMaxPrefixChars, base_prefix_chars);
 
     if (bypass_seg0) {
       for (size_t j = 0; j < num_eval; ++j) {
@@ -1752,39 +1907,67 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
              converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0
                 ? 1
                 : 0;
-        beam.push_back({{j}, {cand.value}, {penalty_res.penalty}, cand.value,
-                        cand.cost, 0.0f, eval, false, hist_inc});
+        BeamPath bp;
+        bp.indices = {j};
+        bp.penalties = {penalty_res.penalty};
+        bp.ctx = model_->AdvanceContext(*indexer_, cand.value, init_context);
+        bp.text_char_len = Util::CharsLen(cand.value);
+        bp.total_viterbi_cost = cand.cost;
+        bp.eval_score = eval;
+        bp.user_history_count = hist_inc;
+        bp.seg_evals.push_back(SegmentEvalCache{});
+        beam.push_back(std::move(bp));
       }
     } else {
       double alpha_eff = alpha_base;
+      std::vector<gruscorer::GruContext> next_ctxs;
       std::vector<CandidateScore> scored = EvaluateSegmentCandidates(
           *model_, *indexer_, seg0, init_context, prefix_len, num_eval,
           kMaxCandidatesPerSegmentForBeam, min_cost, penalty_config, alpha_base,
-          enable_auto_alpha, &alpha_eff);
+          enable_auto_alpha, &alpha_eff, &next_ctxs);
+      SegmentEvalCache eval0;
+      eval0.valid = true;
+      eval0.pre_ctx = init_context;
+      eval0.prefix_len = prefix_len;
+      eval0.alpha_eff = alpha_eff;
+      eval0.top_scored = scored;
+
       for (size_t j = 0; j < scored.size(); ++j) {
         if (!scored[j].within_cost_diff) continue;
         const auto& cand = seg0.candidate(j);
-        const bool is_emoji = (scored[j].penalty_type == PenaltyType::EMOJI);
         const size_t hist_inc =
             (cand.attributes &
              converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0
                 ? 1
                 : 0;
-        beam.push_back({{j}, {cand.value}, {scored[j].penalty_val}, cand.value,
-                        cand.cost, scored[j].gru_score, scored[j].combined_cost,
-                        is_emoji, hist_inc});
+        BeamPath bp;
+        bp.indices = {j};
+        bp.penalties = {scored[j].penalty_val};
+        bp.ctx = next_ctxs[j];
+        bp.text_char_len = Util::CharsLen(cand.value);
+        bp.total_viterbi_cost = cand.cost;
+        bp.eval_score = scored[j].combined_cost;
+        bp.user_history_count = hist_inc;
+        bp.seg_evals.push_back(eval0);
+        beam.push_back(std::move(bp));
       }
       if (beam.empty() && !scored.empty()) {
         const auto& cand = seg0.candidate(0);
-        const bool is_emoji = (scored[0].penalty_type == PenaltyType::EMOJI);
         const size_t hist_inc =
             (cand.attributes &
              converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0
                 ? 1
                 : 0;
-        beam.push_back({{0}, {cand.value}, {scored[0].penalty_val}, cand.value,
-                        cand.cost, scored[0].gru_score, scored[0].combined_cost,
-                        is_emoji, hist_inc});
+        BeamPath bp;
+        bp.indices = {0};
+        bp.penalties = {scored[0].penalty_val};
+        bp.ctx = next_ctxs[0];
+        bp.text_char_len = Util::CharsLen(cand.value);
+        bp.total_viterbi_cost = cand.cost;
+        bp.eval_score = scored[0].combined_cost;
+        bp.user_history_count = hist_inc;
+        bp.seg_evals.push_back(eval0);
+        beam.push_back(std::move(bp));
       }
     }
 
@@ -1792,7 +1975,15 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
     if (beam.size() > kBeamSize) beam.resize(kBeamSize);
   }
 
-  if (beam.empty()) return false;
+  if (beam.empty()) {
+    {
+      absl::MutexLock bl(beam_mutex_);
+      last_beam_keys_.clear();
+      last_beam_paths_.clear();
+    }
+    SetLastConfidenceMargin(0.0f);
+    return false;
+  }
 
   // 2. Expand beam through subsequent segments
   for (size_t rel_idx = 1; rel_idx < num_target; ++rel_idx) {
@@ -1819,66 +2010,68 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
           const auto& cand = seg.candidate(j);
           if (!IsCandidateWithinCostDiff(cand, min_cost)) continue;
           const PenaltyResult penalty_res =
-              CalculatePenalty(cand, path.has_emoji, penalty_config);
+              CalculatePenalty(cand, /*is_emoji=*/false, penalty_config);
           const double cand_eval =
               static_cast<double>(cand.cost) + penalty_res.penalty;
-          std::vector<size_t> new_indices = path.indices;
-          new_indices.push_back(j);
-          std::vector<std::string> new_values = path.values;
-          new_values.push_back(cand.value);
-          std::vector<double> new_penalties = path.penalties;
-          new_penalties.push_back(penalty_res.penalty);
           const size_t hist_inc =
               (cand.attributes &
                converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0
                   ? 1
                   : 0;
-          next_beam.push_back({std::move(new_indices), std::move(new_values),
-                               std::move(new_penalties), path.text + cand.value,
-                               path.total_viterbi_cost + cand.cost, 0.0f,
-                               path.eval_score + cand_eval, path.has_emoji,
-                               path.user_history_count + hist_inc});
+          BeamPath nb;
+          nb.indices = path.indices;
+          nb.indices.push_back(j);
+          nb.penalties = path.penalties;
+          nb.penalties.push_back(penalty_res.penalty);
+          nb.ctx = model_->AdvanceContext(*indexer_, cand.value, path.ctx);
+          nb.text_char_len = path.text_char_len + Util::CharsLen(cand.value);
+          nb.total_viterbi_cost = path.total_viterbi_cost + cand.cost;
+          nb.eval_score = path.eval_score + cand_eval;
+          nb.user_history_count = path.user_history_count + hist_inc;
+          nb.seg_evals = path.seg_evals;
+          nb.seg_evals.push_back(SegmentEvalCache{});
+          next_beam.push_back(std::move(nb));
         }
         continue;
       }
 
-      const gruscorer::GruContext path_ctx =
-          ComputePrefixContext(*model_, *indexer_, prefix_context, path.text);
       const size_t prefix_len =
-          ComputeEffectivePrefixChars(prefix_context, path.text);
+          std::min(kMaxPrefixChars, base_prefix_chars + path.text_char_len);
       double alpha_eff = alpha_base;
+      std::vector<gruscorer::GruContext> next_ctxs;
       std::vector<CandidateScore> scored = EvaluateSegmentCandidates(
-          *model_, *indexer_, seg, path_ctx, prefix_len, num_eval,
+          *model_, *indexer_, seg, path.ctx, prefix_len, num_eval,
           kMaxCandidatesPerSegmentForBeam, min_cost, penalty_config, alpha_base,
-          enable_auto_alpha, &alpha_eff);
+          enable_auto_alpha, &alpha_eff, &next_ctxs);
+
+      SegmentEvalCache seg_eval;
+      seg_eval.valid = true;
+      seg_eval.pre_ctx = path.ctx;
+      seg_eval.prefix_len = prefix_len;
+      seg_eval.alpha_eff = alpha_eff;
+      seg_eval.top_scored = scored;
 
       for (size_t j = 0; j < scored.size(); ++j) {
         if (!scored[j].within_cost_diff) continue;
         const auto& cand = seg.candidate(j);
-        const bool is_emoji =
-            path.has_emoji || (scored[j].penalty_type == PenaltyType::EMOJI);
-        double cand_eval = scored[j].combined_cost;
-        double cand_penalty = scored[j].penalty_val;
-        if (path.has_emoji && scored[j].penalty_type != PenaltyType::EMOJI) {
-          cand_eval += penalty_config.emoji_penalty;
-          cand_penalty += penalty_config.emoji_penalty;
-        }
-        std::vector<size_t> new_indices = path.indices;
-        new_indices.push_back(j);
-        std::vector<std::string> new_values = path.values;
-        new_values.push_back(cand.value);
-        std::vector<double> new_penalties = path.penalties;
-        new_penalties.push_back(cand_penalty);
         const size_t hist_inc =
             (cand.attributes &
              converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0
                 ? 1
                 : 0;
-        next_beam.push_back({std::move(new_indices), std::move(new_values),
-                             std::move(new_penalties), path.text + cand.value,
-                             path.total_viterbi_cost + cand.cost,
-                             scored[j].gru_score, path.eval_score + cand_eval,
-                             is_emoji, path.user_history_count + hist_inc});
+        BeamPath nb;
+        nb.indices = path.indices;
+        nb.indices.push_back(j);
+        nb.penalties = path.penalties;
+        nb.penalties.push_back(scored[j].penalty_val);
+        nb.ctx = next_ctxs[j];
+        nb.text_char_len = path.text_char_len + Util::CharsLen(cand.value);
+        nb.total_viterbi_cost = path.total_viterbi_cost + cand.cost;
+        nb.eval_score = path.eval_score + scored[j].combined_cost;
+        nb.user_history_count = path.user_history_count + hist_inc;
+        nb.seg_evals = path.seg_evals;
+        nb.seg_evals.push_back(seg_eval);
+        next_beam.push_back(std::move(nb));
       }
     }
 
@@ -1891,17 +2084,19 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
               ? 1
               : 0;
       for (const auto& path : beam) {
-        std::vector<size_t> new_indices = path.indices;
-        new_indices.push_back(0);
-        std::vector<std::string> new_values = path.values;
-        new_values.push_back(cand.value);
-        std::vector<double> new_penalties = path.penalties;
-        new_penalties.push_back(0.0);
-        next_beam.push_back({std::move(new_indices), std::move(new_values),
-                             std::move(new_penalties), path.text + cand.value,
-                             path.total_viterbi_cost + cand.cost, 0.0f,
-                             path.eval_score + static_cast<double>(cand.cost),
-                             path.has_emoji, path.user_history_count + hist_inc});
+        BeamPath nb;
+        nb.indices = path.indices;
+        nb.indices.push_back(0);
+        nb.penalties = path.penalties;
+        nb.penalties.push_back(0.0);
+        nb.ctx = model_->AdvanceContext(*indexer_, cand.value, path.ctx);
+        nb.text_char_len = path.text_char_len + Util::CharsLen(cand.value);
+        nb.total_viterbi_cost = path.total_viterbi_cost + cand.cost;
+        nb.eval_score = path.eval_score + static_cast<double>(cand.cost);
+        nb.user_history_count = path.user_history_count + hist_inc;
+        nb.seg_evals = path.seg_evals;
+        nb.seg_evals.push_back(SegmentEvalCache{});
+        next_beam.push_back(std::move(nb));
       }
     }
 
@@ -1911,6 +2106,11 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
   }
 
   if (beam.empty()) {
+    {
+      absl::MutexLock bl(beam_mutex_);
+      last_beam_keys_.clear();
+      last_beam_paths_.clear();
+    }
     SetLastConfidenceMargin(0.0f);
     return false;
   }
@@ -1927,7 +2127,12 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
     last_beam_paths_.reserve(beam.size());
     for (const auto& path : beam) {
       StoredBeamPath stored;
-      stored.segment_values = path.values;
+      stored.segment_values.reserve(path.indices.size());
+      for (size_t k = 0; k < path.indices.size(); ++k) {
+        const Segment& s = segments->segment(start_seg_idx + k);
+        stored.segment_values.push_back(
+            std::string(s.candidate(path.indices[k]).value));
+      }
       stored.segment_penalties = path.penalties;
       last_beam_paths_.push_back(std::move(stored));
     }
@@ -1942,41 +2147,83 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
 
   const BeamPath& best_path = beam[0];
 
-  // 3. Reorder candidates in each segment based on best_path selection
+  // 3. Reorder candidates in each segment based on best_path selection,
+  // reusing already-computed top-5 scores and incremental GruContext.
   bool any_modified = false;
-  std::string accum_text;
+  gruscorer::GruContext cur_ctx = init_context;
+  size_t accum_chars = 0;
 
   for (size_t rel_idx = 0; rel_idx < num_target; ++rel_idx) {
     const size_t seg_idx = start_seg_idx + rel_idx;
     Segment* seg = segments->mutable_segment(seg_idx);
     if (ShouldBypassSegment(*seg) || seg->candidates_size() <= 1) {
       if (seg->candidates_size() > 0) {
-        accum_text += seg->candidate(0).value;
+        const auto& val = seg->candidate(0).value;
+        cur_ctx = model_->AdvanceContext(*indexer_, val, cur_ctx);
+        accum_chars += Util::CharsLen(val);
       }
       continue;
     }
 
-    const size_t best_cand_idx = (rel_idx < best_path.indices.size()) ? best_path.indices[rel_idx] : 0;
-    const gruscorer::GruContext seg_ctx =
-        ComputePrefixContext(*model_, *indexer_, prefix_context, accum_text);
-    const size_t prefix_len =
-        ComputeEffectivePrefixChars(prefix_context, accum_text);
-
     const int32_t min_cost = ComputeSegmentMinCost(*seg);
+    const size_t num_eval =
+        std::min(seg->candidates_size(), kMaxCandidateEvaluation);
     double alpha_eff = alpha_base;
-    std::vector<CandidateScore> scored = EvaluateSegmentCandidates(
-        *model_, *indexer_, *seg, seg_ctx, prefix_len, kMaxCandidateEvaluation,
-        kMaxCandidatesPerSegmentForBeam, min_cost, penalty_config, alpha_base,
-        enable_auto_alpha, &alpha_eff);
-    if (best_cand_idx < scored.size() && scored[best_cand_idx].within_cost_diff) {
-      scored[best_cand_idx].is_best = true;
+    std::vector<CandidateScore> scored;
+
+    if (rel_idx < best_path.seg_evals.size() &&
+        best_path.seg_evals[rel_idx].valid) {
+      const auto& cached = best_path.seg_evals[rel_idx];
+      alpha_eff = cached.alpha_eff;
+      scored = cached.top_scored;
+      if (num_eval > scored.size()) {
+        scored.reserve(num_eval);
+        for (size_t ci = scored.size(); ci < num_eval; ++ci) {
+          const auto& cand = seg->candidate(ci);
+          const bool is_emoji = IsCandidateEmoji(cand);
+          const float gru_score = ScoreCandidateWithContext(
+              *model_, *indexer_, cand, cached.pre_ctx, penalty_config);
+          const PenaltyResult penalty_res =
+              CalculatePenalty(cand, is_emoji, penalty_config);
+          const bool within = IsCandidateWithinCostDiff(cand, min_cost);
+          CandidateScore cs;
+          cs.cand_ptr = &cand;
+          cs.viterbi_cost = cand.cost;
+          cs.gru_score = gru_score;
+          cs.penalty_type = penalty_res.type;
+          cs.penalty_val = penalty_res.penalty;
+          cs.within_cost_diff = within;
+          cs.combined_cost = static_cast<double>(cs.viterbi_cost) -
+                             (alpha_eff * cs.gru_score) + cs.penalty_val;
+          scored.push_back(cs);
+        }
+      }
+    } else {
+      const size_t prefix_len =
+          std::min(kMaxPrefixChars, base_prefix_chars + accum_chars);
+      scored = EvaluateSegmentCandidates(
+          *model_, *indexer_, *seg, cur_ctx, prefix_len, num_eval,
+          kMaxCandidatesPerSegmentForBeam, min_cost, penalty_config, alpha_base,
+          enable_auto_alpha, &alpha_eff);
+    }
+
+    if (rel_idx < best_path.indices.size()) {
+      const size_t best_cand_idx = best_path.indices[rel_idx];
+      if (best_cand_idx < scored.size() &&
+          scored[best_cand_idx].within_cost_diff) {
+        scored[best_cand_idx].is_best = true;
+      }
     }
 
     if (SortSegmentCandidates(seg, std::move(scored), alpha_eff, show_score)) {
       any_modified = true;
     }
 
-    accum_text += seg->candidate(0).value;
+    if (seg->candidates_size() > 0) {
+      const auto& chosen_val = seg->candidate(0).value;
+      cur_ctx = model_->AdvanceContext(*indexer_, chosen_val, cur_ctx);
+      accum_chars += Util::CharsLen(chosen_val);
+    }
   }
 
   return any_modified;
@@ -2045,14 +2292,31 @@ bool GruRewriter::Focus(Segments* segments, size_t segment_index,
       Segment saved_focused_seg = *focused_seg;
 
       if (segments->Resize(next_segment_index, reseg_result->new_sizes)) {
-        for (size_t i = 0; i <= segment_index; ++i) {
-          segments->mutable_segment(i)->set_segment_type(Segment::FIXED_VALUE);
+        const size_t hist_size = segments->history_segments_size();
+        std::vector<Segment::SegmentType> saved_preceding_types;
+        if (segment_index > hist_size) {
+          saved_preceding_types.reserve(segment_index - hist_size);
+          for (size_t i = hist_size; i < segment_index; ++i) {
+            saved_preceding_types.push_back(segments->segment(i).segment_type());
+            segments->mutable_segment(i)->set_segment_type(Segment::FIXED_VALUE);
+          }
         }
+        Segment* cur_focused = segments->mutable_segment(segment_index);
+        cur_focused->set_segment_type(Segment::FIXED_VALUE);
+        if (candidate_index > 0 &&
+            candidate_index < static_cast<int>(cur_focused->candidates_size())) {
+          cur_focused->move_candidate(candidate_index, 0);
+        }
+
         ConversionOptions conv_options;
         conv_options.request_type = RequestType::CONVERSION;
         immutable_converter_->Convert(conv_options, segments);
 
-        // Restore original focused segment state
+        // Restore preceding segment types and original focused segment state.
+        for (size_t idx = 0; idx < saved_preceding_types.size(); ++idx) {
+          segments->mutable_segment(hist_size + idx)
+              ->set_segment_type(saved_preceding_types[idx]);
+        }
         *segments->mutable_segment(segment_index) = std::move(saved_focused_seg);
         modified = true;
       }
@@ -2156,7 +2420,7 @@ void GruRewriter::SetLastConfidenceMargin(float margin) const {
 }
 
 bool GruRewriter::HasUserWeightsDelta() const {
-  absl::MutexLock l(mutex_);
+  absl::ReaderMutexLock l(mutex_);
   return model_ && model_->is_loaded() && model_->has_user_delta();
 }
 
@@ -2167,7 +2431,7 @@ std::vector<float> GruRewriter::ScoreCandidateDeltas(
   if (candidates.empty()) {
     return deltas;
   }
-  absl::MutexLock l(mutex_);
+  absl::ReaderMutexLock l(mutex_);
   if (!model_ || !model_->is_loaded() || !model_->has_user_delta() ||
       !indexer_) {
     return deltas;
@@ -2190,15 +2454,20 @@ std::vector<float> GruRewriter::ScoreCandidateDeltas(
 }
 
 double GruRewriter::ComputeCandidatePenalty(
+    const Segment::Candidate& cand, const GruPenaltyConfig& config) {
+  const bool is_emoji = IsCandidateEmoji(cand);
+  return CalculatePenalty(cand, is_emoji, config).penalty;
+}
+
+double GruRewriter::ComputeCandidatePenalty(
     const Segment::Candidate& cand) const {
-  const GruPenaltyConfig cfg = GetPenaltyConfig();
-  absl::MutexLock l(mutex_);
-  const bool is_emoji =
-      (indexer_ != nullptr)
-          ? IsCandidateEmoji(*indexer_, cand)
-          : (cand.category == converter::Candidate::SYMBOL ||
-             absl::StrContains(cand.description, "絵文字"));
-  return CalculatePenalty(cand, is_emoji, cfg).penalty;
+  double emoji_penalty = 15000.0;
+  {
+    absl::MutexLock l(mutex_);
+    RefreshConfigLocked(nullptr);
+    emoji_penalty = penalty_config_.emoji_penalty;
+  }
+  return IsCandidateEmoji(cand) ? emoji_penalty : 0.0;
 }
 
 double GruRewriter::ComputeCandidateScriptMultiplier(
@@ -2206,9 +2475,22 @@ double GruRewriter::ComputeCandidateScriptMultiplier(
   return ComputeTextScriptMultiplier(cand.value);
 }
 
+double GruRewriter::ComputeTextScriptMultiplier(
+    absl::string_view text, const GruPenaltyConfig& config) {
+  return ComputeScriptMultiplierImpl(text, config);
+}
+
 double GruRewriter::ComputeTextScriptMultiplier(absl::string_view text) const {
-  const GruPenaltyConfig cfg = GetPenaltyConfig();
-  return ComputeScriptMultiplierImpl(text, cfg);
+  GruPenaltyConfig slim_cfg;
+  {
+    absl::MutexLock l(mutex_);
+    RefreshConfigLocked(nullptr);
+    slim_cfg.alphabet_multiplier = penalty_config_.alphabet_multiplier;
+    slim_cfg.katakana_multiplier = penalty_config_.katakana_multiplier;
+    slim_cfg.hiragana_multiplier = penalty_config_.hiragana_multiplier;
+    slim_cfg.hiragana_length_power = penalty_config_.hiragana_length_power;
+  }
+  return ComputeScriptMultiplierImpl(text, slim_cfg);
 }
 
 std::vector<GruRewriter::BeamPathSnapshot> GruRewriter::GetLastBeamPathsForSpan(
@@ -2495,6 +2777,11 @@ std::optional<GruRewriter::ResegmentResult> GruRewriter::EvaluateResegmentation(
     return std::nullopt;
   }
 
+  absl::ReaderMutexLock rl(mutex_);
+  if (!model_ || !model_->is_loaded() || !indexer_) {
+    return std::nullopt;
+  }
+
   const gruscorer::GruContext init_context =
       ComputePrefixContext(*model_, *indexer_, prefix_context, "");
 
@@ -2514,7 +2801,7 @@ std::optional<GruRewriter::ResegmentResult> GruRewriter::EvaluateResegmentation(
     Segment::Candidate default_cand;
     default_cand.value = default_top_text;
     default_cand.cost = default_total_cost;
-    const bool is_emoji = IsCandidateEmoji(*indexer_, default_cand);
+    const bool is_emoji = IsCandidateEmoji(default_cand);
     const float score = ScoreCandidateWithContext(
         *model_, *indexer_, default_cand, init_context,
         penalty_config);
@@ -2561,7 +2848,7 @@ std::optional<GruRewriter::ResegmentResult> GruRewriter::EvaluateResegmentation(
       continue;
     }
 
-    const bool is_emoji = IsCandidateEmoji(*indexer_, cand);
+    const bool is_emoji = IsCandidateEmoji(cand);
     const float score = ScoreCandidateWithContext(
         *model_, *indexer_, cand, init_context,
         penalty_config);

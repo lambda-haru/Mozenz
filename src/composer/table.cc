@@ -254,38 +254,20 @@ bool Table::InitializeWithRequestAndConfig(const commands::Request& request,
           : kTouten;
 
   // Normalize punctuation rules in the table according to punctuation_method.
-  // This ensures that custom romaji tables with direct definitions of
-  // fullwidth ('，', '．') or halfwidth (',', '.') are normalized as well.
-  struct RuleToUpdate {
-    std::string input;
-    std::string output;
-    std::string pending;
-    TableAttributes attributes;
-  };
-  std::vector<RuleToUpdate> rules_to_update;
-
+  // Update result_ in place so already-registered special keys in input_/pending_
+  // are never double-registered and NEW_CHUNK aliases are preserved cleanly.
   for (const auto& entry_ptr : entry_set_) {
     const absl::string_view res = entry_ptr->result();
     if (res == kKuten || res == kComma || res == "," || res == "､") {
       if (res != target_comma) {
-        rules_to_update.push_back({std::string(entry_ptr->input()),
-                                   std::string(target_comma),
-                                   std::string(entry_ptr->pending()),
-                                   entry_ptr->attributes()});
+        entry_ptr->set_result(target_comma);
       }
     } else if (res == kTouten || res == kPeriod || res == "." ||
                res == "｡") {
       if (res != target_period) {
-        rules_to_update.push_back({std::string(entry_ptr->input()),
-                                   std::string(target_period),
-                                   std::string(entry_ptr->pending()),
-                                   entry_ptr->attributes()});
+        entry_ptr->set_result(target_period);
       }
     }
-  }
-
-  for (const auto& r : rules_to_update) {
-    AddRuleWithAttributes(r.input, r.output, r.pending, r.attributes);
   }
 
   if (LookUp(",") == nullptr) {

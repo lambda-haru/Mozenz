@@ -4,7 +4,17 @@
 # ==============================================================================
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_PATH="${BASH_SOURCE[0]:-}"
+if [ -z "$SCRIPT_PATH" ] || [ ! -e "$SCRIPT_PATH" ]; then
+  echo "[!] Error: Please run install.sh from a local checkout or extracted release directory (piped execution is not supported)." >&2
+  exit 1
+fi
+if command -v readlink >/dev/null 2>&1; then
+  RESOLVED_PATH="$(readlink -f "$SCRIPT_PATH" 2>/dev/null || echo "$SCRIPT_PATH")"
+else
+  RESOLVED_PATH="$SCRIPT_PATH"
+fi
+SCRIPT_DIR="$(cd "$(dirname "$RESOLVED_PATH")" && pwd)"
 
 OS_NAME="$(uname -s 2>/dev/null || echo "Unknown")"
 
@@ -15,22 +25,22 @@ case "$OS_NAME" in
   Linux*)
     echo "Routing to Linux (Fcitx5) installer..."
     if [ -f "$SCRIPT_DIR/scripts/install_linux.sh" ]; then
-      bash "$SCRIPT_DIR/scripts/install_linux.sh" "$@"
+      exec bash "$SCRIPT_DIR/scripts/install_linux.sh" "$@"
     elif [ -f "$SCRIPT_DIR/install_linux.sh" ]; then
-      bash "$SCRIPT_DIR/install_linux.sh" "$@"
+      exec bash "$SCRIPT_DIR/install_linux.sh" "$@"
     else
-      echo "[!] Linux installer script not found."
+      echo "[!] Linux installer script not found." >&2
       exit 1
     fi
     ;;
   Darwin*)
     echo "Routing to macOS installer..."
     if [ -f "$SCRIPT_DIR/scripts/install_macos.sh" ]; then
-      bash "$SCRIPT_DIR/scripts/install_macos.sh" "$@"
+      exec bash "$SCRIPT_DIR/scripts/install_macos.sh" "$@"
     elif [ -f "$SCRIPT_DIR/install_macos.sh" ]; then
-      bash "$SCRIPT_DIR/install_macos.sh" "$@"
+      exec bash "$SCRIPT_DIR/install_macos.sh" "$@"
     else
-      echo "[!] macOS installer script not found."
+      echo "[!] macOS installer script not found." >&2
       exit 1
     fi
     ;;
@@ -43,9 +53,16 @@ case "$OS_NAME" in
       PS_SCRIPT="$SCRIPT_DIR/install.ps1"
     fi
 
-    if [ -n "$PS_SCRIPT" ] && command -v powershell.exe &>/dev/null; then
+    PS_BIN=""
+    if command -v powershell.exe >/dev/null 2>&1; then
+      PS_BIN="powershell.exe"
+    elif command -v pwsh.exe >/dev/null 2>&1; then
+      PS_BIN="pwsh.exe"
+    fi
+
+    if [ -n "$PS_SCRIPT" ] && [ -n "$PS_BIN" ]; then
       echo "Routing to Windows (PowerShell) installer: $PS_SCRIPT"
-      if command -v cygpath &>/dev/null; then
+      if command -v cygpath >/dev/null 2>&1; then
         PS_SCRIPT="$(cygpath -w "$PS_SCRIPT")"
         ARGS=()
         for arg in "$@"; do
@@ -55,9 +72,9 @@ case "$OS_NAME" in
             ARGS+=("$arg")
           fi
         done
-        powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PS_SCRIPT" "${ARGS[@]}"
+        exec "$PS_BIN" -NoProfile -ExecutionPolicy Bypass -File "$PS_SCRIPT" ${ARGS[@]+"${ARGS[@]}"}
       else
-        powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PS_SCRIPT" "$@"
+        exec "$PS_BIN" -NoProfile -ExecutionPolicy Bypass -File "$PS_SCRIPT" "$@"
       fi
     else
       echo "Please run the PowerShell installer in an Administrator PowerShell console:"
@@ -70,11 +87,11 @@ case "$OS_NAME" in
     fi
     ;;
   *)
-    echo "[!] Unsupported or unrecognized OS: $OS_NAME"
-    echo "    Available scripts in scripts/:"
-    echo "    - scripts/install_linux.sh"
-    echo "    - scripts/install_macos.sh"
-    echo "    - scripts/install_windows.ps1"
+    echo "[!] Unsupported or unrecognized OS: $OS_NAME" >&2
+    echo "    Available scripts in scripts/:" >&2
+    echo "    - scripts/install_linux.sh" >&2
+    echo "    - scripts/install_macos.sh" >&2
+    echo "    - scripts/install_windows.ps1" >&2
     exit 1
     ;;
 esac

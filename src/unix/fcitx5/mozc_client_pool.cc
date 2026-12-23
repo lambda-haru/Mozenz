@@ -69,7 +69,10 @@ std::string uuidKey(InputContext* ic) {
 }
 
 std::shared_ptr<MozcClientInterface> MozcClientPool::requestClient(
-    InputContext* ic) {
+    InputContext* ic, bool* created) {
+  if (created != nullptr) {
+    *created = false;
+  }
   std::string key;
   switch (policy_) {
     case PropertyPropagatePolicy::No:
@@ -88,7 +91,13 @@ std::shared_ptr<MozcClientInterface> MozcClientPool::requestClient(
   }
   auto iter = clients_.find(key);
   if (iter != clients_.end()) {
-    return iter->second.lock();
+    if (auto existing = iter->second.lock()) {
+      return existing;
+    }
+    clients_.erase(iter);
+  }
+  if (created != nullptr) {
+    *created = true;
   }
   std::unique_ptr<MozcClientInterface> newclient = createClient();
   // Currently client capability is fixed.

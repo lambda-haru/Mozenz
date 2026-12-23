@@ -6890,18 +6890,22 @@ TEST_F(EngineConverterTest,
     s2->add_candidate()->value = "天気がです";
   }
 
-  // Full conversion on frozen prefix reflects user history ("箸を") using
-  // CONVERSION_KEY + skip_zenzai_rewriter = true before ReviewLiveAutoCommit.
-  Segments full_frozen_segs;
+  // Full conversion on the entire active span reflects user history ("箸を")
+  // using CONVERSION_KEY + skip_zenzai_rewriter = true before freezing, while
+  // keeping the displayed back half ("天気がです") unchanged on the live side.
+  Segments full_active_segs;
   {
-    Segment* s0 = full_frozen_segs.add_segment();
+    Segment* s0 = full_active_segs.add_segment();
     s0->set_key("きょうは");
     s0->add_candidate()->value = "今日は";
-    Segment* s1 = full_frozen_segs.add_segment();
+    Segment* s1 = full_active_segs.add_segment();
     s1->set_key("はしを");
     auto* c = s1->add_candidate();
     c->value = "箸を";
     c->attributes |= converter::Attribute::USER_SEGMENT_HISTORY_REWRITER;
+    Segment* s2 = full_active_segs.add_segment();
+    s2->set_key("てんきがです");
+    s2->add_candidate()->value = "転機がです";
   }
 
   EXPECT_CALL(*mock_converter, StartConversion(_, _))
@@ -6913,12 +6917,12 @@ TEST_F(EngineConverterTest,
         return true;
       })
       .WillOnce([&](const ConversionRequest& req, Segments* segs) {
-        EXPECT_EQ(req.key(), "きょうははしを");
+        EXPECT_EQ(req.key(), "きょうははしをてんきがです");
         EXPECT_EQ(req.options().composer_key_selection,
                   ConversionRequest::CONVERSION_KEY);
         EXPECT_TRUE(req.options().skip_zenzai_rewriter);
         EXPECT_TRUE(req.options().enable_user_history_for_conversion);
-        *segs = full_frozen_segs;
+        *segs = full_active_segs;
         return true;
       });
 
@@ -6941,6 +6945,9 @@ TEST_F(EngineConverterTest,
   converter.FillOutput(*composer_, &pre_out);
   ASSERT_EQ(pre_out.preedit().segment_size(), 3);
   EXPECT_EQ(pre_out.preedit().segment(1).value(), "箸を");
+  // Displayed back half remains the live segment ("天気がです"), not the full
+  // conversion's back half ("転機がです").
+  EXPECT_EQ(pre_out.preedit().segment(2).value(), "天気がです");
   EXPECT_FALSE(pre_out.preedit().is_live_alert());
 
   // PopPendingAutoCommit commits the full-converted frozen segments while
@@ -7561,6 +7568,310 @@ TEST_F(EngineConverterTest,
   absl::SetFlag(&FLAGS_enable_live_conversion, false);
   unsetenv("MOZC_GRU_SHOW_SEGMENT_SEPARATOR_IN_LIVE_CONVERSION");
   unsetenv("MOZC_TYPO_LIVE_ALERT");
+}
+
+TEST_F(EngineConverterTest,
+       ResizeSegmentWidthShrinksMultiSegmentCandidateToFirstSegmentLength) {
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+
+  InsertASCIISequence("aiue", composer_.get());
+  Segments conv_segs;
+  {
+    Segment* s0 = conv_segs.add_segment();
+    s0->set_key("あいう");
+    auto* c0 = s0->add_candidate();
+    c0->key = "あいうえ";
+    c0->value = "相上";
+    c0->converted_segment_count = 2;
+
+    Segment* s1 = conv_segs.add_segment();
+    s1->set_key("え");
+    s1->add_candidate()->value = "絵";
+  }
+
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(conv_segs), Return(true)));
+  ASSERT_TRUE(converter.Convert(*composer_));
+
+  // Shrinking span length 4 by -1 gives target_len = 3 == seg[0].key_len()
+  // (offset_length = 0). EngineConverter must invoke ResizeSegments({3}).
+  EXPECT_CALL(*mock_converter,
+              ResizeSegments(_, _, 0, ::testing::ElementsAre(3)))
+      .WillOnce(Return(true));
+  converter.SegmentWidthShrink(*composer_);
+}
+
+TEST_F(EngineConverterTest, PopPendingAutoCommitRejectsStaleEditedPrefix) {
+  absl::SetFlag(&FLAGS_enable_live_conversion, true);
+  setenv("MOZC_GRU_SHOW_SEGMENT_SEPARATOR_IN_LIVE_CONVERSION", "false", 1);
+  setenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_PREFIX_FREEZING", "true", 1);
+  setenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_AUTO_COMMIT", "true", 1);
+  setenv("MOZC_GRU_LIVE_CONVERSION_LENGTH_THRESHOLD", "6", 1);
+
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+
+  InsertASCIISequence("kyouhahashiwo", composer_.get());
+  Segments segments1;
+  {
+    Segment* s0 = segments1.add_segment();
+    s0->set_key("きょうは");
+    auto* c0 = s0->add_candidate();
+    c0->value = "今日は";
+    c0->key = "きょうは";
+    Segment* s1 = segments1.add_segment();
+    s1->set_key("はしを");
+    auto* c1 = s1->add_candidate();
+    c1->value = "橋を";
+    c1->key = "はしを";
+  }
+  Segments frozen_batch;
+  *frozen_batch.add_segment() = segments1.conversion_segment(0);
+  EXPECT_CALL(*mock_converter, ReviewLiveAutoCommit(_, 0, _, _, _))
+      .WillOnce(Return(false));
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments1), Return(true)))
+      .WillOnce(DoAll(SetArgPointee<1>(frozen_batch), Return(true)));
+  ASSERT_TRUE(converter.Suggest(*composer_));
+
+  // Edit composer so it no longer starts with the frozen prefix "きょうは".
+  composer_->Reset();
+  InsertASCIISequence("betunobun", composer_.get());
+
+  EXPECT_CALL(*mock_converter, CommitSegments(_, _)).Times(0);
+  size_t consumed = 99;
+  EXPECT_FALSE(converter.PopPendingAutoCommit(
+      *composer_, Context::default_instance(), &consumed));
+  EXPECT_EQ(consumed, 0);
+
+  absl::SetFlag(&FLAGS_enable_live_conversion, false);
+  unsetenv("MOZC_GRU_SHOW_SEGMENT_SEPARATOR_IN_LIVE_CONVERSION");
+  unsetenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_PREFIX_FREEZING");
+  unsetenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_AUTO_COMMIT");
+  unsetenv("MOZC_GRU_LIVE_CONVERSION_LENGTH_THRESHOLD");
+}
+
+TEST_F(EngineConverterTest,
+       LiveConversionFreezePrefersPunctuationAndKeepsBackHalfUntouched) {
+  absl::SetFlag(&FLAGS_enable_live_conversion, true);
+  setenv("MOZC_GRU_SHOW_SEGMENT_SEPARATOR_IN_LIVE_CONVERSION", "false", 1);
+  setenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_PREFIX_FREEZING", "true", 1);
+  setenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_AUTO_COMMIT", "true", 1);
+  setenv("MOZC_GRU_LIVE_CONVERSION_LENGTH_THRESHOLD", "12", 1);
+
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+
+  // 17 chars: "きょうは、"(5) + "あしたの"(4) + "てんきが"(4) + "はれです"(4).
+  // Half is 8.5 chars; preferred window is [4.25, 12.75].
+  // Even though cum=9 ("あしたの") is closer to 8.5, punctuation boundary
+  // at cum=5 ("きょうは、") must be preferred.
+  InsertASCIISequence("kyouha,ashitanotenkigaharedesu", composer_.get());
+
+  Segments live_segs;
+  auto add_seg = [](Segments* segs, absl::string_view key,
+                    absl::string_view val) {
+    Segment* s = segs->add_segment();
+    s->set_key(key);
+    auto* c = s->add_candidate();
+    c->key = std::string(key);
+    c->value = std::string(val);
+    c->content_key = std::string(key);
+    c->content_value = std::string(val);
+  };
+  add_seg(&live_segs, "きょうは、", "今日は、");
+  add_seg(&live_segs, "あしたの", "明日の");
+  add_seg(&live_segs, "てんきが", "天気が");
+  add_seg(&live_segs, "はれです", "晴れです");
+
+  Segments full_segs;
+  add_seg(&full_segs, "きょうは、", "今日は、");
+  add_seg(&full_segs, "あしたの", "明日の(full)");
+  add_seg(&full_segs, "てんきが", "天気が(full)");
+  add_seg(&full_segs, "はれです", "晴れです(full)");
+
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(live_segs), Return(true)))
+      .WillOnce(DoAll(SetArgPointee<1>(full_segs), Return(true)));
+  EXPECT_CALL(*mock_converter,
+              ReviewLiveAutoCommit(_, 0, "明日の天気が晴れです", _, _))
+      .WillOnce([](const ConversionRequest&, size_t, absl::string_view,
+                   Segments* segs, std::vector<bool>* flagged) {
+        EXPECT_EQ(segs->conversion_segments_size(), 1);
+        EXPECT_EQ(segs->conversion_segment(0).key(), "きょうは、");
+        flagged->assign(1, false);
+        return false;
+      });
+
+  ASSERT_TRUE(converter.Suggest(*composer_));
+  commands::Output out;
+  converter.FillOutput(*composer_, &out);
+  ASSERT_EQ(out.preedit().segment_size(), 4);
+  EXPECT_EQ(out.preedit().segment(0).value(), "今日は、");
+  // Back half must keep the live display untouched.
+  EXPECT_EQ(out.preedit().segment(1).value(), "明日の");
+  EXPECT_EQ(out.preedit().segment(2).value(), "天気が");
+  EXPECT_EQ(out.preedit().segment(3).value(), "晴れです");
+
+  absl::SetFlag(&FLAGS_enable_live_conversion, false);
+  unsetenv("MOZC_GRU_SHOW_SEGMENT_SEPARATOR_IN_LIVE_CONVERSION");
+  unsetenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_PREFIX_FREEZING");
+  unsetenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_AUTO_COMMIT");
+  unsetenv("MOZC_GRU_LIVE_CONVERSION_LENGTH_THRESHOLD");
+}
+
+TEST_F(EngineConverterTest,
+       LiveConversionFreezeRepairsCrossBoundarySplitAndRebuildsBackHalfLive) {
+  absl::SetFlag(&FLAGS_enable_live_conversion, true);
+  setenv("MOZC_GRU_SHOW_SEGMENT_SEPARATOR_IN_LIVE_CONVERSION", "false", 1);
+  setenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_PREFIX_FREEZING", "true", 1);
+  setenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_AUTO_COMMIT", "true", 1);
+  setenv("MOZC_GRU_LIVE_CONVERSION_LENGTH_THRESHOLD", "8", 1);
+
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+
+  // 10 chars: live mis-splits across "きょういく" at char 4 ("きょうき"|"ょういくです"),
+  // while full conversion repairs the boundary to char 3 ("きょう"|"きょういくです").
+  InsertASCIISequence("kyoukyouikudesu", composer_.get());
+
+  auto add_seg = [](Segments* segs, absl::string_view key,
+                    absl::string_view val) {
+    Segment* s = segs->add_segment();
+    s->set_key(key);
+    auto* c = s->add_candidate();
+    c->key = std::string(key);
+    c->value = std::string(val);
+    c->content_key = std::string(key);
+    c->content_value = std::string(val);
+  };
+  Segments live_segs;
+  add_seg(&live_segs, "きょうき", "狂気");
+  add_seg(&live_segs, "ょういくです", "養育です");
+
+  Segments full_segs;
+  add_seg(&full_segs, "きょう", "今日");
+  add_seg(&full_segs, "きょういくです", "教育です(full)");
+
+  Segments rem_live_segs;
+  add_seg(&rem_live_segs, "きょういくです", "教育です");
+
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(live_segs), Return(true)))
+      .WillOnce([&](const ConversionRequest& req, Segments* segs) {
+        EXPECT_EQ(req.key(), "きょうきょういくです");
+        EXPECT_EQ(req.options().composer_key_selection,
+                  ConversionRequest::CONVERSION_KEY);
+        *segs = full_segs;
+        return true;
+      })
+      .WillOnce([&](const ConversionRequest& req, Segments* segs) {
+        // Because char 3 did not match live's boundary at char 4, the back half
+        // is re-run in lightweight live mode for "きょういくです".
+        EXPECT_EQ(req.key(), "きょういくです");
+        EXPECT_EQ(req.options().composer_key_selection,
+                  ConversionRequest::PREDICTION_KEY);
+        *segs = rem_live_segs;
+        return true;
+      });
+  EXPECT_CALL(*mock_converter,
+              ReviewLiveAutoCommit(_, 0, "教育です", _, _))
+      .WillOnce([](const ConversionRequest&, size_t, absl::string_view,
+                   Segments* segs, std::vector<bool>* flagged) {
+        EXPECT_EQ(segs->conversion_segments_size(), 1);
+        EXPECT_EQ(segs->conversion_segment(0).key(), "きょう");
+        EXPECT_EQ(segs->conversion_segment(0).candidate(0).value, "今日");
+        flagged->assign(1, false);
+        return false;
+      });
+
+  ASSERT_TRUE(converter.Suggest(*composer_));
+  commands::Output out;
+  converter.FillOutput(*composer_, &out);
+  ASSERT_EQ(out.preedit().segment_size(), 2);
+  EXPECT_EQ(out.preedit().segment(0).value(), "今日");
+  EXPECT_EQ(out.preedit().segment(1).value(), "教育です");
+
+  absl::SetFlag(&FLAGS_enable_live_conversion, false);
+  unsetenv("MOZC_GRU_SHOW_SEGMENT_SEPARATOR_IN_LIVE_CONVERSION");
+  unsetenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_PREFIX_FREEZING");
+  unsetenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_AUTO_COMMIT");
+  unsetenv("MOZC_GRU_LIVE_CONVERSION_LENGTH_THRESHOLD");
+}
+
+TEST_F(EngineConverterTest,
+       LiveConversionGruPriorityMultiSegAlertHandsOffZenzaiAltToSpace) {
+  absl::SetFlag(&FLAGS_enable_live_conversion, true);
+  setenv("MOZC_GRU_SHOW_SEGMENT_SEPARATOR_IN_LIVE_CONVERSION", "false", 1);
+  setenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_PREFIX_FREEZING", "true", 1);
+  setenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_AUTO_COMMIT", "true", 1);
+  setenv("MOZC_GRU_LIVE_CONVERSION_LENGTH_THRESHOLD", "8", 1);
+
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+
+  InsertASCIISequence("kyoukyouikutenkidesu", composer_.get());
+
+  auto add_seg = [](Segments* segs, absl::string_view key,
+                    absl::string_view val) {
+    Segment* s = segs->add_segment();
+    s->set_key(key);
+    auto* c = s->add_candidate();
+    c->key = std::string(key);
+    c->value = std::string(val);
+    c->content_key = std::string(key);
+    c->content_value = std::string(val);
+  };
+  Segments live_segs;
+  add_seg(&live_segs, "きょうき", "狂気");
+  add_seg(&live_segs, "ょういく", "養育");
+  add_seg(&live_segs, "てんきです", "天気です");
+
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(live_segs), Return(true)))
+      .WillOnce(DoAll(SetArgPointee<1>(live_segs), Return(true)));
+  // Simulate GRU-priority unaligned multi-segment alert: segments stay as
+  // {"狂気", "養育"} with only 1 candidate each, while live_alert_diffs carries
+  // Zenzai's full-span alternative "今日教育".
+  EXPECT_CALL(*mock_converter, ReviewLiveAutoCommit(_, 0, "天気です", _, _))
+      .WillOnce([](const ConversionRequest&, size_t, absl::string_view,
+                   Segments* segs, std::vector<bool>* flagged) {
+        EXPECT_EQ(segs->conversion_segments_size(), 2);
+        flagged->assign(2, true);
+        segs->mutable_live_alert_diffs()->push_back(
+            {"きょうきょういく", "今日教育", "狂気養育"});
+        return true;
+      });
+  ASSERT_TRUE(converter.Suggest(*composer_));
+
+  // User presses Space: StartConversion merges "きょうきょういく" into 1 seg
+  // with "狂気養育". Convert() must inject "今日教育" from live_alert_diffs at
+  // candidate(1) and focus segment 0.
+  Segments space_segs;
+  add_seg(&space_segs, "きょうきょういく", "狂気養育");
+  add_seg(&space_segs, "てんきです", "天気です");
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(space_segs), Return(true)));
+  ASSERT_TRUE(converter.Convert(*composer_));
+
+  commands::Output out;
+  converter.FillOutput(*composer_, &out);
+  ASSERT_TRUE(out.has_candidate_window());
+  bool found_zenzai_alt = false;
+  for (int i = 0; i < out.candidate_window().candidate_size(); ++i) {
+    if (out.candidate_window().candidate(i).value() == "今日教育") {
+      found_zenzai_alt = true;
+      break;
+    }
+  }
+  EXPECT_TRUE(found_zenzai_alt);
+
+  absl::SetFlag(&FLAGS_enable_live_conversion, false);
+  unsetenv("MOZC_GRU_SHOW_SEGMENT_SEPARATOR_IN_LIVE_CONVERSION");
+  unsetenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_PREFIX_FREEZING");
+  unsetenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_AUTO_COMMIT");
+  unsetenv("MOZC_GRU_LIVE_CONVERSION_LENGTH_THRESHOLD");
 }
 
 }  // namespace engine

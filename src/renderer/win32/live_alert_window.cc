@@ -16,6 +16,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "base/win32/wide_char.h"
@@ -81,6 +82,7 @@ struct DiffBlockLayout {
   float zenz_val_w = 0.0f;
   float zenz_val_h = 0.0f;
   float sep_w = 0.0f;
+  float sep_h = 0.0f;
   float gru_badge_w = 0.0f;
   float gru_badge_h = 0.0f;
   float gru_val_w = 0.0f;
@@ -168,12 +170,70 @@ struct LiveAlertWindow::RenderState {
   wil::com_ptr<ID2D1Factory> d2d_factory;
   wil::com_ptr<ID2D1DCRenderTarget> dc_target;
   wil::com_ptr<IDWriteFactory> dwrite_factory;
+
+  uint32_t cached_format_dpi = 0;
+  wil::com_ptr<IDWriteTextFormat> header_fmt;
+  wil::com_ptr<IDWriteTextFormat> badge_fmt;
+  wil::com_ptr<IDWriteTextFormat> diff_val_fmt;
+  wil::com_ptr<IDWriteTextFormat> preedit_fmt;
+  wil::com_ptr<IDWriteTextLayout> header_layout;
+  float header_w = 0.0f;
+  float header_h = 0.0f;
+
+  bool brushes_ready = false;
+  bool brushes_dark_theme = false;
+  wil::com_ptr<ID2D1SolidColorBrush> bg_brush;
+  wil::com_ptr<ID2D1SolidColorBrush> border_brush;
+  wil::com_ptr<ID2D1SolidColorBrush> header_brush;
+  wil::com_ptr<ID2D1SolidColorBrush> zenz_bg_brush;
+  wil::com_ptr<ID2D1SolidColorBrush> zenz_fg_brush;
+  wil::com_ptr<ID2D1SolidColorBrush> zenz_val_brush;
+  wil::com_ptr<ID2D1SolidColorBrush> sep_brush;
+  wil::com_ptr<ID2D1SolidColorBrush> gru_bg_brush;
+  wil::com_ptr<ID2D1SolidColorBrush> gru_fg_brush;
+  wil::com_ptr<ID2D1SolidColorBrush> gru_val_brush;
+  wil::com_ptr<ID2D1SolidColorBrush> preedit_brush;
+  wil::com_ptr<ID2D1SolidColorBrush> highlight_bg_brush;
+  wil::com_ptr<ID2D1SolidColorBrush> highlight_fg_brush;
+
+  bool has_rendered = false;
+  std::string last_serialized_preedit;
+  uint32_t last_render_dpi = 0;
+  bool last_render_dark = false;
+  int last_max_card_h = 0;
+  SIZE last_card_size = {0, 0};
+  POINT last_origin = {0, 0};
+
+  void ResetBrushes() {
+    brushes_ready = false;
+    bg_brush.reset();
+    border_brush.reset();
+    header_brush.reset();
+    zenz_bg_brush.reset();
+    zenz_fg_brush.reset();
+    zenz_val_brush.reset();
+    sep_brush.reset();
+    gru_bg_brush.reset();
+    gru_fg_brush.reset();
+    gru_val_brush.reset();
+    preedit_brush.reset();
+    highlight_bg_brush.reset();
+    highlight_fg_brush.reset();
+  }
 };
 
 LiveAlertWindow::LiveAlertWindow()
     : dpi_(96), render_state_(std::make_unique<RenderState>()) {}
 
 LiveAlertWindow::~LiveAlertWindow() = default;
+
+bool LiveAlertWindow::IsDarkThemeCached() {
+  if (theme_dirty_) {
+    is_dark_theme_ = IsWindowsDarkTheme();
+    theme_dirty_ = false;
+  }
+  return is_dark_theme_;
+}
 
 bool LiveAlertWindow::EnsureResources() {
   if (!render_state_->d2d_factory) {
@@ -195,6 +255,7 @@ bool LiveAlertWindow::EnsureResources() {
     }
   }
   if (!render_state_->dc_target) {
+    render_state_->ResetBrushes();
     const D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
         D2D1_RENDER_TARGET_TYPE_DEFAULT,
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -208,32 +269,14 @@ bool LiveAlertWindow::EnsureResources() {
   return true;
 }
 
-void LiveAlertWindow::UpdateLayout(const commands::Preedit& preedit,
-                                   const POINT& anchor_point,
-                                   const RECT& exclude_region,
-                                   const RECT& working_area,
-                                   bool is_vertical) {
-  if (!IsWindow()) {
-    return;
-  }
-  if (!preedit.is_live_alert() || preedit.segment_size() == 0) {
-    ShowWindow(SW_HIDE);
-    return;
-  }
-  if (!EnsureResources()) {
-    ShowWindow(SW_HIDE);
-    return;
+bool LiveAlertWindow::EnsureTextFormats(uint32_t dpi, float scale) {
+  if (render_state_->cached_format_dpi == dpi && render_state_->header_fmt &&
+      render_state_->badge_fmt && render_state_->diff_val_fmt &&
+      render_state_->preedit_fmt && render_state_->header_layout) {
+    return true;
   }
 
-  const POINT dpi_ref =
-      (exclude_region.right > exclude_region.left)
-          ? POINT{exclude_region.left, exclude_region.top}
-          : anchor_point;
-  dpi_ = GetDpiForPoint(dpi_ref.x, dpi_ref.y);
-  const float scale =
-      std::max(1.0f, static_cast<float>(GetDPIScalingFactor(dpi_)));
-
-  const LOGFONTW sys_lf = GetMessageBoxLogFont(dpi_);
+  const LOGFONTW sys_lf = GetMessageBoxLogFont(dpi);
   const wchar_t* font_family =
       sys_lf.lfFaceName[0] != L'\0' ? sys_lf.lfFaceName : L"Yu Gothic UI";
 
@@ -259,14 +302,164 @@ void LiveAlertWindow::UpdateLayout(const commands::Preedit& preedit,
   wil::com_ptr<IDWriteTextFormat> preedit_fmt =
       create_format(DWRITE_FONT_WEIGHT_NORMAL, kBasePreeditFontSize);
   if (!header_fmt || !badge_fmt || !diff_val_fmt || !preedit_fmt) {
-    ShowWindow(SW_HIDE);
-    return;
+    return false;
   }
 
   preedit_fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
   diff_val_fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
   badge_fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
   header_fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+
+  wil::com_ptr<IDWriteTextLayout> header_layout;
+  if (FAILED(render_state_->dwrite_factory->CreateTextLayout(
+          kAlertHeaderText.data(),
+          static_cast<UINT32>(kAlertHeaderText.size()), header_fmt.get(),
+          kBaseMaxContentWidth * scale, 1000.0f * scale,
+          header_layout.put()))) {
+    return false;
+  }
+
+  float header_w = 0.0f;
+  float header_h = 0.0f;
+  MeasureLayout(header_layout.get(), &header_w, &header_h);
+
+  render_state_->header_fmt = std::move(header_fmt);
+  render_state_->badge_fmt = std::move(badge_fmt);
+  render_state_->diff_val_fmt = std::move(diff_val_fmt);
+  render_state_->preedit_fmt = std::move(preedit_fmt);
+  render_state_->header_layout = std::move(header_layout);
+  render_state_->header_w = header_w;
+  render_state_->header_h = header_h;
+  render_state_->cached_format_dpi = dpi;
+  return true;
+}
+
+bool LiveAlertWindow::EnsureBrushes(bool is_dark) {
+  if (render_state_->brushes_ready &&
+      render_state_->brushes_dark_theme == is_dark) {
+    return true;
+  }
+  render_state_->ResetBrushes();
+  ID2D1DCRenderTarget* rt = render_state_->dc_target.get();
+  if (!rt) {
+    return false;
+  }
+
+  const D2D1::ColorF bg_color = is_dark ? D2D1::ColorF(0x18181B, 0.95f)
+                                        : D2D1::ColorF(0xFFFFFF, 0.97f);
+  const D2D1::ColorF border_color = is_dark ? D2D1::ColorF(0xF59E0B, 0.95f)
+                                            : D2D1::ColorF(0xD97706, 0.92f);
+  const D2D1::ColorF header_color =
+      is_dark ? D2D1::ColorF(0xFCD34D, 1.0f) : D2D1::ColorF(0xB45309, 1.0f);
+  const D2D1::ColorF left_bg_color =
+      is_dark ? D2D1::ColorF(0x1E3A5F, 1.0f) : D2D1::ColorF(0xDBEAFE, 1.0f);
+  const D2D1::ColorF left_fg_color =
+      is_dark ? D2D1::ColorF(0x7DD3FC, 1.0f) : D2D1::ColorF(0x1D4ED8, 1.0f);
+  const D2D1::ColorF left_val_color =
+      is_dark ? D2D1::ColorF(0xE0F2FE, 1.0f) : D2D1::ColorF(0x111827, 1.0f);
+  const D2D1::ColorF sep_color =
+      is_dark ? D2D1::ColorF(0x6B7280, 1.0f) : D2D1::ColorF(0x9CA3AF, 1.0f);
+  const D2D1::ColorF right_bg_color =
+      is_dark ? D2D1::ColorF(0x451A03, 1.0f) : D2D1::ColorF(0xFEF3C7, 1.0f);
+  const D2D1::ColorF right_fg_color =
+      is_dark ? D2D1::ColorF(0xFCD34D, 1.0f) : D2D1::ColorF(0x92400E, 1.0f);
+  const D2D1::ColorF right_val_color =
+      is_dark ? D2D1::ColorF(0xFDE68A, 1.0f) : D2D1::ColorF(0x111827, 1.0f);
+  const D2D1::ColorF preedit_color =
+      is_dark ? D2D1::ColorF(0xF4F4F5, 1.0f) : D2D1::ColorF(0x111827, 1.0f);
+  const D2D1::ColorF highlight_bg_color =
+      is_dark ? D2D1::ColorF(0xF59E0B, 1.0f) : D2D1::ColorF(0xFCD34D, 1.0f);
+  const D2D1::ColorF highlight_fg_color = D2D1::ColorF(0x111827, 1.0f);
+
+  if (FAILED(rt->CreateSolidColorBrush(bg_color,
+                                       render_state_->bg_brush.put())) ||
+      FAILED(rt->CreateSolidColorBrush(border_color,
+                                       render_state_->border_brush.put())) ||
+      FAILED(rt->CreateSolidColorBrush(header_color,
+                                       render_state_->header_brush.put())) ||
+      FAILED(rt->CreateSolidColorBrush(left_bg_color,
+                                       render_state_->zenz_bg_brush.put())) ||
+      FAILED(rt->CreateSolidColorBrush(left_fg_color,
+                                       render_state_->zenz_fg_brush.put())) ||
+      FAILED(rt->CreateSolidColorBrush(left_val_color,
+                                       render_state_->zenz_val_brush.put())) ||
+      FAILED(rt->CreateSolidColorBrush(sep_color,
+                                       render_state_->sep_brush.put())) ||
+      FAILED(rt->CreateSolidColorBrush(right_bg_color,
+                                       render_state_->gru_bg_brush.put())) ||
+      FAILED(rt->CreateSolidColorBrush(right_fg_color,
+                                       render_state_->gru_fg_brush.put())) ||
+      FAILED(rt->CreateSolidColorBrush(right_val_color,
+                                       render_state_->gru_val_brush.put())) ||
+      FAILED(rt->CreateSolidColorBrush(preedit_color,
+                                       render_state_->preedit_brush.put())) ||
+      FAILED(rt->CreateSolidColorBrush(
+          highlight_bg_color, render_state_->highlight_bg_brush.put())) ||
+      FAILED(rt->CreateSolidColorBrush(
+          highlight_fg_color, render_state_->highlight_fg_brush.put()))) {
+    render_state_->ResetBrushes();
+    return false;
+  }
+
+  render_state_->brushes_ready = true;
+  render_state_->brushes_dark_theme = is_dark;
+  return true;
+}
+
+void LiveAlertWindow::UpdateLayout(const commands::Preedit& preedit,
+                                   const POINT& anchor_point,
+                                   const RECT& exclude_region,
+                                   const RECT& working_area,
+                                   bool is_vertical) {
+  if (!IsWindow()) {
+    return;
+  }
+  if (!preedit.is_live_alert() || preedit.segment_size() == 0) {
+    ShowWindow(SW_HIDE);
+    return;
+  }
+  if (!EnsureResources()) {
+    ShowWindow(SW_HIDE);
+    return;
+  }
+
+  const POINT dpi_ref =
+      (exclude_region.right > exclude_region.left &&
+       exclude_region.bottom > exclude_region.top)
+          ? POINT{exclude_region.left, exclude_region.top}
+          : anchor_point;
+  dpi_ = GetDpiForPoint(dpi_ref.x, dpi_ref.y);
+  const float scale =
+      std::max(1.0f, static_cast<float>(GetDPIScalingFactor(dpi_)));
+  const bool is_dark = IsDarkThemeCached();
+  const int max_card_h =
+      (working_area.bottom > working_area.top)
+          ? std::max(1, static_cast<int>(working_area.bottom - working_area.top))
+          : 0;
+  const int gap = static_cast<int>(std::lround(kBaseAnchorGap * scale));
+
+  const std::string serialized_preedit = preedit.SerializeAsString();
+  if (render_state_->has_rendered &&
+      render_state_->last_render_dpi == dpi_ &&
+      render_state_->last_render_dark == is_dark &&
+      render_state_->last_max_card_h == max_card_h &&
+      render_state_->last_serialized_preedit == serialized_preedit) {
+    const POINT origin =
+        ComputeCardOrigin(render_state_->last_card_size, anchor_point,
+                          exclude_region, working_area, is_vertical, gap);
+    if (!IsWindowVisible() || origin.x != render_state_->last_origin.x ||
+        origin.y != render_state_->last_origin.y) {
+      SetWindowPos(HWND_TOPMOST, origin.x, origin.y, 0, 0,
+                   SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+      render_state_->last_origin = origin;
+    }
+    return;
+  }
+
+  if (!EnsureTextFormats(dpi_, scale)) {
+    ShowWindow(SW_HIDE);
+    return;
+  }
 
   const float max_content_w = kBaseMaxContentWidth * scale;
   const float min_content_w = kBaseMinContentWidth * scale;
@@ -279,18 +472,8 @@ void LiveAlertWindow::UpdateLayout(const commands::Preedit& preedit,
   const float diff_item_gap = kBaseDiffItemGap * scale;
   const float diff_row_gap = kBaseDiffRowGap * scale;
 
-  wil::com_ptr<IDWriteTextLayout> header_layout;
-  if (FAILED(render_state_->dwrite_factory->CreateTextLayout(
-          kAlertHeaderText.data(),
-          static_cast<UINT32>(kAlertHeaderText.size()),
-          header_fmt.get(), max_content_w, 1000.0f * scale,
-          header_layout.put()))) {
-    ShowWindow(SW_HIDE);
-    return;
-  }
-  float header_w = 0.0f;
-  float header_h = 0.0f;
-  MeasureLayout(header_layout.get(), &header_w, &header_h);
+  const float header_w = render_state_->header_w;
+  const float header_h = render_state_->header_h;
 
   // Lay out side-by-side Zenz vs GRU comparison diffs.
   std::vector<DiffBlockLayout> diff_blocks;
@@ -314,30 +497,29 @@ void LiveAlertWindow::UpdateLayout(const commands::Preedit& preedit,
     DiffBlockLayout block;
     if (FAILED(render_state_->dwrite_factory->CreateTextLayout(
             left_badge.c_str(), static_cast<UINT32>(left_badge.size()),
-            badge_fmt.get(), max_content_w, 1000.0f * scale,
+            render_state_->badge_fmt.get(), max_content_w, 1000.0f * scale,
             block.zenz_badge.put())) ||
         FAILED(render_state_->dwrite_factory->CreateTextLayout(
             zenz_text.c_str(), static_cast<UINT32>(zenz_text.size()),
-            diff_val_fmt.get(), max_content_w, 1000.0f * scale,
+            render_state_->diff_val_fmt.get(), max_content_w, 1000.0f * scale,
             block.zenz_val.put())) ||
         FAILED(render_state_->dwrite_factory->CreateTextLayout(
-            L"|", 1, diff_val_fmt.get(), max_content_w, 1000.0f * scale,
-            block.sep.put())) ||
+            L"|", 1, render_state_->diff_val_fmt.get(), max_content_w,
+            1000.0f * scale, block.sep.put())) ||
         FAILED(render_state_->dwrite_factory->CreateTextLayout(
             right_badge.c_str(), static_cast<UINT32>(right_badge.size()),
-            badge_fmt.get(), max_content_w, 1000.0f * scale,
+            render_state_->badge_fmt.get(), max_content_w, 1000.0f * scale,
             block.gru_badge.put())) ||
         FAILED(render_state_->dwrite_factory->CreateTextLayout(
             gru_text.c_str(), static_cast<UINT32>(gru_text.size()),
-            diff_val_fmt.get(), max_content_w, 1000.0f * scale,
+            render_state_->diff_val_fmt.get(), max_content_w, 1000.0f * scale,
             block.gru_val.put()))) {
       continue;
     }
-    float sep_h = 0.0f;
     MeasureLayout(block.zenz_badge.get(), &block.zenz_badge_w,
                   &block.zenz_badge_h);
     MeasureLayout(block.zenz_val.get(), &block.zenz_val_w, &block.zenz_val_h);
-    MeasureLayout(block.sep.get(), &block.sep_w, &sep_h);
+    MeasureLayout(block.sep.get(), &block.sep_w, &block.sep_h);
     MeasureLayout(block.gru_badge.get(), &block.gru_badge_w,
                   &block.gru_badge_h);
     MeasureLayout(block.gru_val.get(), &block.gru_val_w, &block.gru_val_h);
@@ -349,7 +531,7 @@ void LiveAlertWindow::UpdateLayout(const commands::Preedit& preedit,
                     block.gru_val_w;
     block.total_h = std::max(
         {block.zenz_badge_h + 2.0f * badge_pad_y, block.zenz_val_h,
-         block.gru_badge_h + 2.0f * badge_pad_y, block.gru_val_h, sep_h});
+         block.gru_badge_h + 2.0f * badge_pad_y, block.gru_val_h, block.sep_h});
     diff_blocks.push_back(std::move(block));
   }
 
@@ -401,7 +583,7 @@ void LiveAlertWindow::UpdateLayout(const commands::Preedit& preedit,
   wil::com_ptr<IDWriteTextLayout> preedit_layout;
   if (FAILED(render_state_->dwrite_factory->CreateTextLayout(
           preedit_text.c_str(), static_cast<UINT32>(preedit_text.size()),
-          preedit_fmt.get(), max_content_w, 1000.0f * scale,
+          render_state_->preedit_fmt.get(), max_content_w, 1000.0f * scale,
           preedit_layout.put()))) {
     ShowWindow(SW_HIDE);
     return;
@@ -426,8 +608,11 @@ void LiveAlertWindow::UpdateLayout(const commands::Preedit& preedit,
 
   const int card_w =
       std::max(1, static_cast<int>(std::ceil(content_w + 2.0f * pad_x)));
-  const int card_h =
+  int card_h =
       std::max(1, static_cast<int>(std::ceil(preedit_y + preedit_h + pad_y)));
+  if (max_card_h > 0 && card_h > max_card_h) {
+    card_h = max_card_h;
+  }
 
   // Prepare 32bpp premultiplied DIB for UpdateLayeredWindow.
   BITMAPINFO bmi = {};
@@ -448,79 +633,22 @@ void LiveAlertWindow::UpdateLayout(const commands::Preedit& preedit,
     return;
   }
 
-  HGDIOBJ prev_bmp = ::SelectObject(mem_dc.get(), dib.get());
+  wil::unique_select_object prev_bmp =
+      wil::SelectObject(mem_dc.get(), dib.get());
   RECT bind_rect = {0, 0, card_w, card_h};
   if (FAILED(render_state_->dc_target->BindDC(mem_dc.get(), &bind_rect))) {
-    ::SelectObject(mem_dc.get(), prev_bmp);
+    ShowWindow(SW_HIDE);
+    return;
+  }
+
+  if (!EnsureBrushes(is_dark)) {
     ShowWindow(SW_HIDE);
     return;
   }
 
   ID2D1DCRenderTarget* rt = render_state_->dc_target.get();
-  wil::com_ptr<ID2D1SolidColorBrush> bg_brush;
-  wil::com_ptr<ID2D1SolidColorBrush> border_brush;
-  wil::com_ptr<ID2D1SolidColorBrush> header_brush;
-  wil::com_ptr<ID2D1SolidColorBrush> zenz_bg_brush;
-  wil::com_ptr<ID2D1SolidColorBrush> zenz_fg_brush;
-  wil::com_ptr<ID2D1SolidColorBrush> zenz_val_brush;
-  wil::com_ptr<ID2D1SolidColorBrush> sep_brush;
-  wil::com_ptr<ID2D1SolidColorBrush> gru_bg_brush;
-  wil::com_ptr<ID2D1SolidColorBrush> gru_fg_brush;
-  wil::com_ptr<ID2D1SolidColorBrush> gru_val_brush;
-  wil::com_ptr<ID2D1SolidColorBrush> preedit_brush;
-  wil::com_ptr<ID2D1SolidColorBrush> highlight_bg_brush;
-  wil::com_ptr<ID2D1SolidColorBrush> highlight_fg_brush;
-
-  const bool is_dark = IsWindowsDarkTheme();
-  const D2D1::ColorF bg_color = is_dark ? D2D1::ColorF(0x18181B, 0.95f)
-                                        : D2D1::ColorF(0xFFFFFF, 0.97f);
-  const D2D1::ColorF border_color = is_dark ? D2D1::ColorF(0xF59E0B, 0.95f)
-                                            : D2D1::ColorF(0xD97706, 0.92f);
-  const D2D1::ColorF header_color =
-      is_dark ? D2D1::ColorF(0xFCD34D, 1.0f) : D2D1::ColorF(0xB45309, 1.0f);
-  const D2D1::ColorF left_bg_color =
-      is_dark ? D2D1::ColorF(0x1E3A5F, 1.0f) : D2D1::ColorF(0xDBEAFE, 1.0f);
-  const D2D1::ColorF left_fg_color =
-      is_dark ? D2D1::ColorF(0x7DD3FC, 1.0f) : D2D1::ColorF(0x1D4ED8, 1.0f);
-  const D2D1::ColorF left_val_color =
-      is_dark ? D2D1::ColorF(0xE0F2FE, 1.0f) : D2D1::ColorF(0x111827, 1.0f);
-  const D2D1::ColorF sep_color =
-      is_dark ? D2D1::ColorF(0x6B7280, 1.0f) : D2D1::ColorF(0x9CA3AF, 1.0f);
-  const D2D1::ColorF right_bg_color =
-      is_dark ? D2D1::ColorF(0x451A03, 1.0f) : D2D1::ColorF(0xFEF3C7, 1.0f);
-  const D2D1::ColorF right_fg_color =
-      is_dark ? D2D1::ColorF(0xFCD34D, 1.0f) : D2D1::ColorF(0x92400E, 1.0f);
-  const D2D1::ColorF right_val_color =
-      is_dark ? D2D1::ColorF(0xFDE68A, 1.0f) : D2D1::ColorF(0x111827, 1.0f);
-  const D2D1::ColorF preedit_color =
-      is_dark ? D2D1::ColorF(0xF4F4F5, 1.0f) : D2D1::ColorF(0x111827, 1.0f);
-  const D2D1::ColorF highlight_bg_color =
-      is_dark ? D2D1::ColorF(0xF59E0B, 1.0f) : D2D1::ColorF(0xFCD34D, 1.0f);
-  const D2D1::ColorF highlight_fg_color = D2D1::ColorF(0x111827, 1.0f);
-
-  if (FAILED(rt->CreateSolidColorBrush(bg_color, bg_brush.put())) ||
-      FAILED(rt->CreateSolidColorBrush(border_color, border_brush.put())) ||
-      FAILED(rt->CreateSolidColorBrush(header_color, header_brush.put())) ||
-      FAILED(rt->CreateSolidColorBrush(left_bg_color, zenz_bg_brush.put())) ||
-      FAILED(rt->CreateSolidColorBrush(left_fg_color, zenz_fg_brush.put())) ||
-      FAILED(
-          rt->CreateSolidColorBrush(left_val_color, zenz_val_brush.put())) ||
-      FAILED(rt->CreateSolidColorBrush(sep_color, sep_brush.put())) ||
-      FAILED(rt->CreateSolidColorBrush(right_bg_color, gru_bg_brush.put())) ||
-      FAILED(rt->CreateSolidColorBrush(right_fg_color, gru_fg_brush.put())) ||
-      FAILED(rt->CreateSolidColorBrush(right_val_color, gru_val_brush.put())) ||
-      FAILED(rt->CreateSolidColorBrush(preedit_color, preedit_brush.put())) ||
-      FAILED(rt->CreateSolidColorBrush(highlight_bg_color,
-                                       highlight_bg_brush.put())) ||
-      FAILED(rt->CreateSolidColorBrush(highlight_fg_color,
-                                       highlight_fg_brush.put()))) {
-    ::SelectObject(mem_dc.get(), prev_bmp);
-    ShowWindow(SW_HIDE);
-    return;
-  }
-
   for (const PreeditHighlightSpan& span : highlight_spans) {
-    preedit_layout->SetDrawingEffect(highlight_fg_brush.get(),
+    preedit_layout->SetDrawingEffect(render_state_->highlight_fg_brush.get(),
                                      {span.start, span.length});
   }
 
@@ -533,10 +661,19 @@ void LiveAlertWindow::UpdateLayout(const commands::Preedit& preedit,
       D2D1::RectF(half_border, half_border, card_w - half_border,
                   card_h - half_border),
       kBaseRadius * scale, kBaseRadius * scale);
-  rt->FillRoundedRectangle(card_rect, bg_brush.get());
-  rt->DrawRoundedRectangle(card_rect, border_brush.get(), border_w);
+  rt->FillRoundedRectangle(card_rect, render_state_->bg_brush.get());
+  rt->DrawRoundedRectangle(card_rect, render_state_->border_brush.get(),
+                           border_w);
 
-  DrawTextAt(rt, header_layout.get(), pad_x, header_y, header_brush.get());
+  const float clip_inset = std::min(pad_x, border_w + 2.0f * scale);
+  const float clip_right = std::max(clip_inset, card_w - clip_inset);
+  const float clip_bottom = std::max(clip_inset, card_h - clip_inset);
+  rt->PushAxisAlignedClip(
+      D2D1::RectF(clip_inset, clip_inset, clip_right, clip_bottom),
+      D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
+  DrawTextAt(rt, render_state_->header_layout.get(), pad_x, header_y,
+             render_state_->header_brush.get());
 
   // Draw Zenz vs GRU side-by-side comparison pills.
   const float pill_radius = 4.0f * scale;
@@ -551,17 +688,18 @@ void LiveAlertWindow::UpdateLayout(const commands::Preedit& preedit,
         D2D1::RectF(cx, row_cy - z_pill_h * 0.5f, cx + z_pill_w,
                     row_cy + z_pill_h * 0.5f),
         pill_radius, pill_radius);
-    rt->FillRoundedRectangle(z_pill, zenz_bg_brush.get());
+    rt->FillRoundedRectangle(z_pill, render_state_->zenz_bg_brush.get());
     DrawTextAt(rt, block.zenz_badge.get(), cx + badge_pad_x,
-               row_cy - block.zenz_badge_h * 0.5f, zenz_fg_brush.get());
+               row_cy - block.zenz_badge_h * 0.5f,
+               render_state_->zenz_fg_brush.get());
     cx += z_pill_w + pill_gap;
 
     DrawTextAt(rt, block.zenz_val.get(), cx, row_cy - block.zenz_val_h * 0.5f,
-               zenz_val_brush.get());
+               render_state_->zenz_val_brush.get());
     cx += block.zenz_val_w + pill_gap;
 
-    DrawTextAt(rt, block.sep.get(), cx, row_cy - block.zenz_val_h * 0.5f,
-               sep_brush.get());
+    DrawTextAt(rt, block.sep.get(), cx, row_cy - block.sep_h * 0.5f,
+               render_state_->sep_brush.get());
     cx += block.sep_w + pill_gap;
 
     // GRU badge + value
@@ -571,13 +709,14 @@ void LiveAlertWindow::UpdateLayout(const commands::Preedit& preedit,
         D2D1::RectF(cx, row_cy - g_pill_h * 0.5f, cx + g_pill_w,
                     row_cy + g_pill_h * 0.5f),
         pill_radius, pill_radius);
-    rt->FillRoundedRectangle(g_pill, gru_bg_brush.get());
+    rt->FillRoundedRectangle(g_pill, render_state_->gru_bg_brush.get());
     DrawTextAt(rt, block.gru_badge.get(), cx + badge_pad_x,
-               row_cy - block.gru_badge_h * 0.5f, gru_fg_brush.get());
+               row_cy - block.gru_badge_h * 0.5f,
+               render_state_->gru_fg_brush.get());
     cx += g_pill_w + pill_gap;
 
     DrawTextAt(rt, block.gru_val.get(), cx, row_cy - block.gru_val_h * 0.5f,
-               gru_val_brush.get());
+               render_state_->gru_val_brush.get());
   }
 
   // Highlight background boxes for flagged preedit segments.
@@ -599,23 +738,29 @@ void LiveAlertWindow::UpdateLayout(const commands::Preedit& preedit,
                         hit.left + hit.width + 1.0f * scale,
                         hit.top + hit.height),
             3.0f * scale, 3.0f * scale);
-        rt->FillRoundedRectangle(bg_box, highlight_bg_brush.get());
+        rt->FillRoundedRectangle(bg_box,
+                                 render_state_->highlight_bg_brush.get());
       }
     }
   }
 
-  DrawTextAt(rt, preedit_layout.get(), pad_x, preedit_y, preedit_brush.get());
+  DrawTextAt(rt, preedit_layout.get(), pad_x, preedit_y,
+             render_state_->preedit_brush.get());
+
+  rt->PopAxisAlignedClip();
 
   const HRESULT end_hr = rt->EndDraw();
-  if (end_hr == D2DERR_RECREATE_TARGET) {
-    render_state_->dc_target.reset();
-    ::SelectObject(mem_dc.get(), prev_bmp);
+  if (FAILED(end_hr)) {
+    if (end_hr == D2DERR_RECREATE_TARGET) {
+      render_state_->dc_target.reset();
+      render_state_->ResetBrushes();
+      render_state_->has_rendered = false;
+    }
     ShowWindow(SW_HIDE);
     return;
   }
 
   const SIZE card_size = {card_w, card_h};
-  const int gap = static_cast<int>(std::lround(kBaseAnchorGap * scale));
   const POINT origin = ComputeCardOrigin(card_size, anchor_point,
                                          exclude_region, working_area,
                                          is_vertical, gap);
@@ -627,17 +772,38 @@ void LiveAlertWindow::UpdateLayout(const commands::Preedit& preedit,
   blend.BlendOp = AC_SRC_OVER;
   blend.SourceConstantAlpha = 255;
   blend.AlphaFormat = AC_SRC_ALPHA;
-  ::UpdateLayeredWindow(m_hWnd, screen_dc.dc, &dst_pt, &wnd_size,
-                        mem_dc.get(), &src_pt, 0, &blend, ULW_ALPHA);
-  ::SelectObject(mem_dc.get(), prev_bmp);
+  if (::UpdateLayeredWindow(m_hWnd, screen_dc.dc, &dst_pt, &wnd_size,
+                            mem_dc.get(), &src_pt, 0, &blend,
+                            ULW_ALPHA) == FALSE) {
+    render_state_->has_rendered = false;
+    ShowWindow(SW_HIDE);
+    return;
+  }
 
-  SetWindowPos(HWND_TOPMOST, origin.x, origin.y, card_w, card_h,
-               SWP_NOACTIVATE | SWP_SHOWWINDOW);
+  SetWindowPos(HWND_TOPMOST, 0, 0, 0, 0,
+               SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+
+  render_state_->has_rendered = true;
+  render_state_->last_serialized_preedit = serialized_preedit;
+  render_state_->last_render_dpi = dpi_;
+  render_state_->last_render_dark = is_dark;
+  render_state_->last_max_card_h = max_card_h;
+  render_state_->last_card_size = card_size;
+  render_state_->last_origin = origin;
 }
 
 LRESULT LiveAlertWindow::OnDestroy(UINT msg, WPARAM wparam, LPARAM lparam,
                                    BOOL& handled) {
   render_state_->dc_target.reset();
+  render_state_->ResetBrushes();
+  render_state_->has_rendered = false;
+  handled = FALSE;
+  return 0;
+}
+
+LRESULT LiveAlertWindow::OnThemeChange(UINT msg, WPARAM wparam, LPARAM lparam,
+                                       BOOL& handled) {
+  theme_dirty_ = true;
   handled = FALSE;
   return 0;
 }

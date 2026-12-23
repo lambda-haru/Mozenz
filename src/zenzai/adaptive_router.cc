@@ -32,7 +32,7 @@
 #include <algorithm>
 #include <string>
 
-#include "absl/strings/ascii.h"
+#include "absl/strings/match.h"
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
 #include "absl/time/time.h"
@@ -41,11 +41,11 @@ namespace mozc {
 namespace zenzai {
 
 EngineMode ParseEngineMode(absl::string_view mode_str) {
-  const std::string lower = absl::AsciiStrToLower(mode_str);
-  if (lower == "zenzai" || lower == "zenz") {
+  if (absl::EqualsIgnoreCase(mode_str, "zenzai") ||
+      absl::EqualsIgnoreCase(mode_str, "zenz")) {
     return EngineMode::kZenzai;
   }
-  if (lower == "gru") {
+  if (absl::EqualsIgnoreCase(mode_str, "gru")) {
     return EngineMode::kGru;
   }
   return EngineMode::kAuto;
@@ -122,16 +122,19 @@ SelectedEngine AdaptiveRouter::SelectEngine(const RouteInput& input,
 
 void AdaptiveRouter::RecordZenzaiOutcome(double elapsed_ms, bool timed_out,
                                          const RouterConfig& cfg,
-                                         absl::Time now) {
+                                         absl::Time now,
+                                         bool update_latency_ema) {
   absl::MutexLock l(mutex_);
-  constexpr double kEmaAlpha = 0.25;
-  const double clamped_ms = std::max(0.0, elapsed_ms);
-  if (!has_latency_sample_) {
-    latency_ema_ms_ = clamped_ms;
-    has_latency_sample_ = true;
-  } else {
-    latency_ema_ms_ =
-        kEmaAlpha * clamped_ms + (1.0 - kEmaAlpha) * latency_ema_ms_;
+  if (update_latency_ema) {
+    constexpr double kEmaAlpha = 0.25;
+    const double clamped_ms = std::max(0.0, elapsed_ms);
+    if (!has_latency_sample_) {
+      latency_ema_ms_ = clamped_ms;
+      has_latency_sample_ = true;
+    } else {
+      latency_ema_ms_ =
+          kEmaAlpha * clamped_ms + (1.0 - kEmaAlpha) * latency_ema_ms_;
+    }
   }
 
   if (timed_out) {
@@ -139,6 +142,7 @@ void AdaptiveRouter::RecordZenzaiOutcome(double elapsed_ms, bool timed_out,
     if (cfg.max_consecutive_timeouts > 0 &&
         consecutive_timeouts_ >= cfg.max_consecutive_timeouts) {
       cooldown_until_ = now + absl::Seconds(std::max(1, cfg.cooldown_seconds));
+      consecutive_timeouts_ = 0;
       live_session_escalated_ = false;
     }
   } else {

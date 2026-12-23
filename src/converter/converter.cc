@@ -388,6 +388,8 @@ void Converter::FinishConversion(const ConversionRequest& request,
   rewriter_->Finish(finish_req, *segments);
   predictor_->Finish(finish_req, committed_results, segments->revert_id());
   segments->clear_preceding_text();
+  segments->clear_atomic_romaji_spans();
+  segments->clear_live_alert_diffs();
 
   // Remove the front segments except for some segments which will be
   // used as history segments.
@@ -490,6 +492,12 @@ bool Converter::CommitPartialSuggestionSegmentValue(
   new_segment->set_key(new_segment_key);
   DCHECK_GT(segments->conversion_segments_size(), 0);
 
+  if (!segments->atomic_romaji_spans().empty()) {
+    segments->set_atomic_romaji_spans(converter::SliceAtomicRomajiSpans(
+        segments->atomic_romaji_spans(), Util::CharsLen(current_segment_key),
+        Util::CharsLen(new_segment_key)));
+  }
+
   return true;
 }
 
@@ -505,6 +513,7 @@ bool Converter::FocusSegmentValue(Segments* segments, size_t segment_index,
 
 bool Converter::CommitSegments(Segments* segments,
                                absl::Span<const size_t> candidate_index) const {
+  size_t committed_chars = 0;
   for (size_t i = 0; i < candidate_index.size(); ++i) {
     // 2nd argument must always be 0 because on each iteration
     // 1st segment is submitted.
@@ -512,9 +521,26 @@ bool Converter::CommitSegments(Segments* segments,
     const size_t raw_segment_index = GetSegmentIndex(segments, 0);
     if (!CommitSegmentValueInternal(segments, 0, candidate_index[i],
                                     Segment::SUBMITTED)) {
+      if (committed_chars > 0 && !segments->atomic_romaji_spans().empty()) {
+        size_t remaining_chars = 0;
+        for (const Segment& seg : segments->conversion_segments()) {
+          remaining_chars += seg.key_len();
+        }
+        segments->set_atomic_romaji_spans(converter::SliceAtomicRomajiSpans(
+            segments->atomic_romaji_spans(), committed_chars, remaining_chars));
+      }
       return false;
     }
     MergeMultiSegmentCandidate(segments, raw_segment_index);
+    committed_chars += segments->segment(raw_segment_index).key_len();
+  }
+  if (committed_chars > 0 && !segments->atomic_romaji_spans().empty()) {
+    size_t remaining_chars = 0;
+    for (const Segment& seg : segments->conversion_segments()) {
+      remaining_chars += seg.key_len();
+    }
+    segments->set_atomic_romaji_spans(converter::SliceAtomicRomajiSpans(
+        segments->atomic_romaji_spans(), committed_chars, remaining_chars));
   }
   return true;
 }

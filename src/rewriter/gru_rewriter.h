@@ -184,10 +184,14 @@ class GruRewriter : public RewriterInterface {
       const std::vector<std::string>& candidates) const;
 
   double ComputeCandidatePenalty(const Segment::Candidate& cand) const;
+  static double ComputeCandidatePenalty(const Segment::Candidate& cand,
+                                        const GruPenaltyConfig& config);
 
   double ComputeCandidateScriptMultiplier(const Segment::Candidate& cand) const;
 
   double ComputeTextScriptMultiplier(absl::string_view text) const;
+  static double ComputeTextScriptMultiplier(absl::string_view text,
+                                            const GruPenaltyConfig& config);
 
   std::vector<BeamPathSnapshot> GetLastBeamPathsForSpan(
       const Segments& segments, size_t span_start, size_t span_end) const;
@@ -199,6 +203,9 @@ class GruRewriter : public RewriterInterface {
   };
 
   bool EnsureInitialized() const;
+  bool EnsureInitializedLocked() const ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  void RefreshConfigLocked(const commands::Context* context) const
+      ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   GruPenaltyConfig GetPenaltyConfig() const;
   bool PrepareRuntimeTuning(const commands::Context* context,
                             GruPenaltyConfig* out_config,
@@ -261,13 +268,23 @@ class GruRewriter : public RewriterInterface {
   mutable std::string loaded_model_path_ ABSL_GUARDED_BY(mutex_);
   mutable std::string loaded_chardata_path_ ABSL_GUARDED_BY(mutex_);
   mutable std::string user_model_path_ ABSL_GUARDED_BY(mutex_);
+  mutable std::string last_cfg_chardata_ ABSL_GUARDED_BY(mutex_);
+  mutable std::string last_cfg_model_ ABSL_GUARDED_BY(mutex_);
+  mutable std::string last_cfg_user_model_ ABSL_GUARDED_BY(mutex_);
+  mutable std::string last_cfg_profile_ ABSL_GUARDED_BY(mutex_);
+  mutable bool init_failed_ ABSL_GUARDED_BY(mutex_) = false;
   mutable std::string active_profile_ ABSL_GUARDED_BY(mutex_) = "default";
+  mutable std::string last_root_default_profile_ ABSL_GUARDED_BY(mutex_) =
+      "default";
   mutable std::string config_file_path_ ABSL_GUARDED_BY(mutex_);
   mutable GruPenaltyConfig root_penalty_config_ ABSL_GUARDED_BY(mutex_);
   mutable GruPenaltyConfig penalty_config_ ABSL_GUARDED_BY(mutex_);
+  mutable bool config_loaded_ ABSL_GUARDED_BY(mutex_) = false;
   mutable int64_t last_config_mtime_ ABSL_GUARDED_BY(mutex_) = 0;
   mutable absl::Time last_config_check_time_ ABSL_GUARDED_BY(mutex_) = absl::InfinitePast();
-  mutable uint64_t last_revert_id_ ABSL_GUARDED_BY(mutex_) = 0;
+  mutable uint64_t last_weight_revert_id_ ABSL_GUARDED_BY(mutex_) = 0;
+  mutable uint64_t last_alpha_revert_id_ ABSL_GUARDED_BY(mutex_) = 0;
+  mutable bool last_commit_trained_weights_ ABSL_GUARDED_BY(mutex_) = false;
   mutable int32_t unsaved_updates_count_ ABSL_GUARDED_BY(mutex_) = 0;
   mutable bool loaded_has_user_model_ ABSL_GUARDED_BY(mutex_) = false;
   mutable bool is_initialized_ ABSL_GUARDED_BY(mutex_) = false;

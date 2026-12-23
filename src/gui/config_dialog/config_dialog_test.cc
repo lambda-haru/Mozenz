@@ -290,6 +290,89 @@ TEST_F(ConfigDialogUiTest,
   EXPECT_EQ(finalized.typo_custom_yoon_keys, "y");
 }
 
+TEST_F(ConfigDialogUiTest,
+       ComputeTierSyncsAllProfilesAndAdvancedApplyTracksDirtyCleanly) {
+  int argc = 1;
+  char arg0[] = "config_dialog_test";
+  char* argv[] = {arg0, nullptr};
+  auto app = GuiUtil::InitQt(argc, argv);
+
+  ConfigDialog dialog(nullptr);
+  dialog.show();
+  QApplication::processEvents();
+
+  auto* slider = dialog.findChild<QSlider*>();
+  auto* button_box = dialog.findChild<QDialogButtonBox*>();
+  ASSERT_NE(slider, nullptr);
+  ASSERT_NE(button_box, nullptr);
+  QPushButton* apply_btn = button_box->button(QDialogButtonBox::Apply);
+  ASSERT_NE(apply_btn, nullptr);
+
+  // Move to Tier 1 (Ultra Light / GRU-only) and apply.
+  slider->setValue(1);
+  QApplication::processEvents();
+  apply_btn->click();
+  QApplication::processEvents();
+
+  const std::string ini_path =
+      config::GruConfigManager::ResolveConfigFilePath("", /*allow_in_test=*/true);
+  const GruPenaltyConfig persisted =
+      config::GruConfigManager::LoadConfig(ini_path);
+  EXPECT_EQ(persisted.neural_engine_mode, "gru");
+  // Builtin profiles (coding/business/etc.) must also honor Tier 1 rather than
+  // keeping stale neural_engine_mode = "auto".
+  EXPECT_EQ(
+      config::GruConfigManager::GetEffectiveProfileConfig(persisted, "coding")
+          .neural_engine_mode,
+      "gru");
+  EXPECT_EQ(
+      config::GruConfigManager::GetEffectiveProfileConfig(persisted, "business")
+          .neural_engine_mode,
+      "gru");
+
+  // AdvancedConfigDialog OK with zero edits must NOT report unapplied edits,
+  // and Apply must keep Apply disabled afterward.
+  ConfigDialogState state;
+  LoadGruConfigIntoState(persisted, &state);
+  {
+    AdvancedConfigDialog adv(&state, nullptr, &dialog);
+    adv.show();
+    QApplication::processEvents();
+    auto* adv_box = adv.findChild<QDialogButtonBox*>("configDialogButtonBox");
+    ASSERT_NE(adv_box, nullptr);
+    QPushButton* adv_ok = adv_box->button(QDialogButtonBox::Ok);
+    QPushButton* adv_apply = adv_box->button(QDialogButtonBox::Apply);
+    ASSERT_NE(adv_ok, nullptr);
+    ASSERT_NE(adv_apply, nullptr);
+    EXPECT_FALSE(adv_apply->isEnabled());
+    EXPECT_FALSE(adv.has_unapplied_edits());
+    adv_ok->click();
+    QApplication::processEvents();
+    EXPECT_FALSE(adv.has_unapplied_edits());
+  }
+  {
+    AdvancedConfigDialog adv(&state, nullptr, &dialog);
+    adv.show();
+    QApplication::processEvents();
+    auto* threshold_spin =
+        adv.findChild<QSpinBox*>("liveConversionLengthThresholdSpinBox");
+    auto* adv_box = adv.findChild<QDialogButtonBox*>("configDialogButtonBox");
+    ASSERT_NE(threshold_spin, nullptr);
+    ASSERT_NE(adv_box, nullptr);
+    QPushButton* adv_apply = adv_box->button(QDialogButtonBox::Apply);
+    ASSERT_NE(adv_apply, nullptr);
+    threshold_spin->setValue(30);
+    QApplication::processEvents();
+    EXPECT_TRUE(adv_apply->isEnabled());
+    EXPECT_TRUE(adv.has_unapplied_edits());
+    adv_apply->click();
+    QApplication::processEvents();
+    EXPECT_FALSE(adv_apply->isEnabled());
+    EXPECT_FALSE(adv.has_unapplied_edits());
+    EXPECT_TRUE(adv.applied_to_disk());
+  }
+}
+
 }  // namespace
 }  // namespace gui
 }  // namespace mozc

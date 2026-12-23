@@ -87,6 +87,7 @@
   std::string applicationName_;
   std::string windowId_;
   pid_t clientPid_;
+  BOOL windowIdAttempted_;
 
   NSRange replacementRange_;
 
@@ -100,6 +101,7 @@
   /** |rendererCommand_| stores the command sent to |mozcRenderer_| */
   mozc::commands::RendererCommand rendererCommand_;
   BOOL lastRendererWasLiveAlert_;
+  int32_t lastLiveAlertPosition_;
 
   /** |mozcClient_| manages connection to the mozc server. */
   std::unique_ptr<mozc::client::ClientInterface> mozcClient_;

@@ -254,7 +254,7 @@ class MozcCandidateList final : public CandidateList,
 
  private:
   void checkIndex(int idx) const {
-    if (idx < 0 && idx >= size()) {
+    if (idx < 0 || idx >= size()) {
       throw std::invalid_argument("invalid index");
     }
   }
@@ -277,12 +277,13 @@ MozcResponseParser::~MozcResponseParser() {}
 
 void MozcResponseParser::UpdateDeletionRange(
     const mozc::commands::Output& response, InputContext* ic) const {
-  if (response.has_deletion_range() &&
-      response.deletion_range().offset() <= 0 &&
-      response.deletion_range().offset() + response.deletion_range().length() >=
-          0) {
-    ic->deleteSurroundingText(response.deletion_range().offset(),
-                              response.deletion_range().length());
+  if (response.has_deletion_range()) {
+    const int32_t offset = response.deletion_range().offset();
+    const int32_t length = response.deletion_range().length();
+    if (offset <= 0 && length >= 0 &&
+        static_cast<int64_t>(offset) + static_cast<int64_t>(length) >= 0) {
+      ic->deleteSurroundingText(offset, static_cast<unsigned int>(length));
+    }
   }
 }
 
@@ -369,11 +370,12 @@ void MozcResponseParser::ExecuteCallback(const mozc::commands::Output& response,
 
   MOZC_VLOG(1) << "New output" << new_output.DebugString();
 
-  ParseResponse(new_output, ic);
+  ParseResponse(new_output, ic, /*allow_callback=*/false);
 }
 
 bool MozcResponseParser::ParseResponse(const mozc::commands::Output& response,
-                                       InputContext* ic) const {
+                                       InputContext* ic,
+                                       bool allow_callback) const {
   auto* mozc_state = engine_->mozcState(ic);
   mozc_state->SetUsage("", "");
 
@@ -416,7 +418,9 @@ bool MozcResponseParser::ParseResponse(const mozc::commands::Output& response,
     mozc_state->SetUrl(url);
   }
   LaunchTool(response, ic);
-  ExecuteCallback(response, ic);
+  if (allow_callback) {
+    ExecuteCallback(response, ic);
+  }
 
   return true;  // mozc consumed the key.
 }
@@ -505,15 +509,18 @@ void MozcResponseParser::ParsePreedit(const mozc::commands::Preedit& preedit,
   }
   preedit_text.setCursor(cursor);
 
+  auto sanitize_utf8 = [](const std::string& str) -> std::string {
+    return utf8::validate(str) ? str : "";
+  };
   std::vector<GnomeAppTracker::LiveAlertDiff> alert_diffs;
   alert_diffs.reserve(preedit.live_alert_diffs_size());
   for (const auto& diff : preedit.live_alert_diffs()) {
     alert_diffs.push_back(GnomeAppTracker::LiveAlertDiff{
-        diff.has_reading() ? diff.reading() : "",
-        diff.has_zenzai_value() ? diff.zenzai_value() : "",
-        diff.has_gru_value() ? diff.gru_value() : "",
-        diff.has_left_label() ? diff.left_label() : "",
-        diff.has_right_label() ? diff.right_label() : "",
+        diff.has_reading() ? sanitize_utf8(diff.reading()) : "",
+        diff.has_zenzai_value() ? sanitize_utf8(diff.zenzai_value()) : "",
+        diff.has_gru_value() ? sanitize_utf8(diff.gru_value()) : "",
+        diff.has_left_label() ? sanitize_utf8(diff.left_label()) : "",
+        diff.has_right_label() ? sanitize_utf8(diff.right_label()) : "",
     });
   }
 

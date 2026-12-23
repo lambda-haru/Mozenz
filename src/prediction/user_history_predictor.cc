@@ -350,7 +350,6 @@ bool UserHistoryPredictor::Wait() {
 }
 
 bool UserHistoryPredictor::Sync() {
-  EnsureActiveProfileLoaded(nullptr);
   storage_.AsyncSave();
   return true;
 }
@@ -371,6 +370,8 @@ bool UserHistoryPredictor::Reload() {
 bool UserHistoryPredictor::ClearAllHistory() {
   EnsureActiveProfileLoaded(nullptr);
   storage_.Clear();  // Clear is blocking.
+  revert_cache_.Clear();
+  last_committed_entries_.store(nullptr);
   return true;
 }
 
@@ -530,7 +531,6 @@ bool UserHistoryPredictor::RemoveEntryWithInnerSegment(absl::string_view key,
 
 bool UserHistoryPredictor::ClearHistoryEntry(absl::string_view key,
                                              absl::string_view value) {
-  EnsureActiveProfileLoaded(nullptr);
   bool deleted = false;
 
   // The stored data uses the kPrefixZeroSpace for the prefix space, so
@@ -584,7 +584,6 @@ bool UserHistoryPredictor::ClearHistoryEntry(absl::string_view key,
 
 bool UserHistoryPredictor::AddHistoryEntry(absl::string_view key,
                                            absl::string_view value) {
-  EnsureActiveProfileLoaded(nullptr);
   key = absl::StripAsciiWhitespace(key);
   value = absl::StripAsciiWhitespace(value);
 
@@ -2444,7 +2443,6 @@ void UserHistoryPredictor::InsertHistoryForConversionSegments(
 }
 
 void UserHistoryPredictor::Revert(uint32_t revert_id) {
-  EnsureActiveProfileLoaded(nullptr);
   if (storage_.IsSyncerInCriticalSection()) {
     MOZC_VLOG(2) << "Syncer is running";
     return;

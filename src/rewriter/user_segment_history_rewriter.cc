@@ -879,9 +879,14 @@ void UserSegmentHistoryRewriter::Clear() {
 }
 
 void UserSegmentHistoryRewriter::Revert(const Segments& segments) {
-  EnsureActiveProfileLoaded(nullptr);
+  // Keep the currently opened profile storage when available so Revert()
+  // does not switch back to "default" and wipe revert_cache_ on app/window
+  // profile commits.
   if (storage_ == nullptr) {
-    return;
+    EnsureActiveProfileLoaded(nullptr);
+    if (storage_ == nullptr) {
+      return;
+    }
   }
   const std::vector<std::string>* revert_entries =
       revert_cache_.LookupWithoutInsert(segments.revert_id());
@@ -897,9 +902,13 @@ void UserSegmentHistoryRewriter::Revert(const Segments& segments) {
 bool UserSegmentHistoryRewriter::ClearHistoryEntry(const Segments& segments,
                                                    size_t segment_index,
                                                    int candidate_index) {
-  EnsureActiveProfileLoaded(nullptr);
+  // Operate on the currently active profile storage rather than resetting to
+  // "default" when no request context is supplied.
   if (storage_ == nullptr) {
-    return false;
+    EnsureActiveProfileLoaded(nullptr);
+    if (storage_ == nullptr) {
+      return false;
+    }
   }
   DCHECK_LT(segment_index, segments.segments_size());
   const Segment& segment = segments.segment(segment_index);
@@ -923,15 +932,10 @@ bool UserSegmentHistoryRewriter::ClearHistoryEntry(const Segments& segments,
 }
 
 bool UserSegmentHistoryRewriter::IsPunctuation(
-    const Segment& seg, const converter::Candidate& candidate) const {
-  if (IsPunctuationInternal(seg.key()) ||
-      (!seg.key().empty() &&
-       Util::IsScriptType(seg.key(), Util::UNKNOWN_SCRIPT))) {
-    return true;
-  }
-  return (pos_matcher_->IsJapanesePunctuations(candidate.lid) &&
-          candidate.lid == candidate.rid && IsPunctuationInternal(seg.key()) &&
-          IsPunctuationInternal(candidate.value));
+    const Segment& seg, const converter::Candidate& /*candidate*/) const {
+  return IsPunctuationInternal(seg.key()) ||
+         (!seg.key().empty() &&
+          Util::IsScriptType(seg.key(), Util::UNKNOWN_SCRIPT));
 }
 
 UserSegmentHistoryRewriter::Score UserSegmentHistoryRewriter::Fetch(

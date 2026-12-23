@@ -80,8 +80,11 @@ class Entry final {
   constexpr TableAttributes attributes() const { return attributes_; }
 
  private:
+  friend class Table;
+  void set_result(absl::string_view result) { result_.assign(result); }
+
   const std::string input_;
-  const std::string result_;
+  std::string result_;
   const std::string pending_;
   TableAttributes attributes_;
 };

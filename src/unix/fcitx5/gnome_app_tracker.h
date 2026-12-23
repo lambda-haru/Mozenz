@@ -112,7 +112,6 @@ class GnomeAppTracker {
   std::unique_ptr<dbus::Slot> signal_match_slot_;
   std::unique_ptr<dbus::Slot> window_closed_match_slot_;
   std::unique_ptr<dbus::Slot> pending_get_slot_;
-  std::unique_ptr<dbus::Slot> pending_overlay_slot_;
   std::string current_owner_;
   std::string focused_app_;
   std::string focused_window_id_;

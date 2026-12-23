@@ -37,13 +37,18 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
+#include "absl/container/flat_hash_set.h"
 #include "absl/log/log.h"
 #include "absl/strings/ascii.h"
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
+#include "absl/time/clock.h"
+#include "absl/time/time.h"
+#include "absl/types/span.h"
 #include "base/file_util.h"
 #include "base/japanese_util.h"
 #include "base/util.h"
@@ -65,9 +70,103 @@ namespace {
 
 using config::GruConfigManager;
 
+bool SafeFileExists(const std::string& path) {
+  if (path.empty()) {
+    return false;
+  }
+  std::error_code ec;
+  return std::filesystem::exists(path, ec) && !ec;
+}
+
+int64_t SafeGetFileMtime(const std::string& path) {
+  if (path.empty()) {
+    return -1;
+  }
+  std::error_code ec;
+  const auto ftime = std::filesystem::last_write_time(path, ec);
+  if (ec) {
+    return -1;
+  }
+  return static_cast<int64_t>(ftime.time_since_epoch().count());
+}
+
+struct CachedFallbackConfigState {
+  absl::Mutex mutex;
+  bool initialized ABSL_GUARDED_BY(mutex) = false;
+  absl::Time last_path_resolve_time ABSL_GUARDED_BY(mutex) =
+      absl::InfinitePast();
+  std::string config_path ABSL_GUARDED_BY(mutex);
+  int64_t last_mtime ABSL_GUARDED_BY(mutex) = -1;
+  uintmax_t last_file_size ABSL_GUARDED_BY(mutex) = 0;
+  GruPenaltyConfig root_config ABSL_GUARDED_BY(mutex);
+};
+
+CachedFallbackConfigState* GetCachedFallbackConfigState() {
+  static auto* kState = new CachedFallbackConfigState();
+  return kState;
+}
+
+void InvalidateCachedFallbackConfig() {
+  CachedFallbackConfigState* state = GetCachedFallbackConfigState();
+  absl::MutexLock lock(state->mutex);
+  state->initialized = false;
+  state->config_path.clear();
+  state->last_mtime = -1;
+  state->last_file_size = 0;
+  state->last_path_resolve_time = absl::InfinitePast();
+}
+
+GruPenaltyConfig LoadEffectiveFallbackConfig(const commands::Context* context,
+                                             bool force_refresh = false) {
+  CachedFallbackConfigState* state = GetCachedFallbackConfigState();
+  GruPenaltyConfig root_cfg;
+  {
+    absl::MutexLock lock(state->mutex);
+    const absl::Time now = absl::Now();
+    if (force_refresh || state->config_path.empty() ||
+        (now - state->last_path_resolve_time) >= absl::Seconds(1)) {
+      state->last_path_resolve_time = now;
+      state->config_path = GruConfigManager::ResolveConfigFilePath();
+    }
+    const int64_t mtime = SafeGetFileMtime(state->config_path);
+    uintmax_t file_size = 0;
+    if (!state->config_path.empty() && mtime != -1) {
+      std::error_code ec;
+      const auto sz = std::filesystem::file_size(state->config_path, ec);
+      if (!ec) {
+        file_size = sz;
+      }
+    }
+    if (force_refresh || !state->initialized || mtime != state->last_mtime ||
+        file_size != state->last_file_size) {
+      state->last_mtime = mtime;
+      state->last_file_size = file_size;
+      if (!state->config_path.empty() && mtime != -1) {
+        GruPenaltyConfig defaults;
+        state->root_config =
+            GruConfigManager::ParseConfigFile(state->config_path, defaults);
+      } else {
+        state->root_config = GruPenaltyConfig();
+      }
+      state->initialized = true;
+    }
+    root_cfg = state->root_config;
+  }
+  // Apply environment variable overrides in-memory (no disk I/O) so tests and
+  // env overrides take effect immediately without busting the disk cache.
+  GruConfigManager::ApplyEnvOverrides(&root_cfg);
+  const std::string active_profile =
+      GruConfigManager::ResolveActiveProfileForContext(root_cfg, context);
+  return GruConfigManager::GetEffectiveProfileConfig(root_cfg, active_profile);
+}
+
+inline size_t ClampMinWordLength(int32_t raw_min_len) {
+  return static_cast<size_t>(std::max<int32_t>(1, raw_min_len));
+}
+
 std::string ResolveDictionaryPath() {
   if (const char* env_path = std::getenv("MOZC_ENGLISH_DICTIONARY_PATH")) {
-    if (std::filesystem::exists(env_path)) {
+    if (SafeFileExists(env_path)) {
       return env_path;
     }
   }
@@ -79,7 +178,7 @@ std::string ResolveDictionaryPath() {
         FileUtil::JoinPath(test_srcdir, "data/english/google-10000-english.txt"),
     };
     for (const auto& c : test_candidates) {
-      if (std::filesystem::exists(c)) {
+      if (SafeFileExists(c)) {
         return c;
       }
     }
@@ -89,7 +188,7 @@ std::string ResolveDictionaryPath() {
   // application bundles, Linux /usr/share/mozenz, etc.).
   const std::string default_path =
       GruConfigManager::GetDefaultDataFilePath("google-10000-english.txt");
-  if (!default_path.empty() && std::filesystem::exists(default_path)) {
+  if (SafeFileExists(default_path)) {
     return default_path;
   }
 
@@ -101,7 +200,7 @@ std::string ResolveDictionaryPath() {
       "/usr/share/mozenz/models/google-10000-english.txt",
   };
   for (const auto& c : candidates) {
-    if (std::filesystem::exists(c)) {
+    if (SafeFileExists(c)) {
       return c;
     }
   }
@@ -135,12 +234,14 @@ void LoadBaseDictionary(dictionary::EnglishDictionary* base_dict) {
 
 struct DictionaryState {
   absl::Mutex mutex;
-  bool base_initialized = false;
+  bool base_initialized ABSL_GUARDED_BY(mutex) = false;
   dictionary::EnglishDictionary base_dict ABSL_GUARDED_BY(mutex);
   dictionary::EnglishDictionary user_dict ABSL_GUARDED_BY(mutex);
   std::vector<std::string> loaded_user_words ABSL_GUARDED_BY(mutex);
   int64_t last_user_dict_mtime ABSL_GUARDED_BY(mutex) = -1;
   std::string user_dict_file_path ABSL_GUARDED_BY(mutex);
+  absl::Time last_user_dict_check_time ABSL_GUARDED_BY(mutex) =
+      absl::InfinitePast();
 };
 
 DictionaryState* GetSharedDictionaryState() {
@@ -148,52 +249,87 @@ DictionaryState* GetSharedDictionaryState() {
   return kState;
 }
 
-void UpdateUserDictionaryLocked(
+void UpdateUserDictionaryWithLock(
+    absl::Mutex* mu,
     const GruPenaltyConfig& config,
+    bool force_check,
     dictionary::EnglishDictionary* user_dict,
     std::vector<std::string>* loaded_user_words,
     int64_t* last_mtime,
-    std::string* file_path) {
-  if (file_path->empty()) {
-    *file_path = GruConfigManager::GetDefaultDataFilePath("user_english_words.txt");
+    std::string* file_path,
+    absl::Time* last_check_time) {
+  std::string resolved_path;
+  bool words_changed = false;
+  bool should_stat = false;
+  {
+    absl::MutexLock lock(*mu);
+    words_changed = (*loaded_user_words != config.user_english_words);
+    const absl::Time now = absl::Now();
+    should_stat =
+        force_check || words_changed ||
+        (now - *last_check_time) >= absl::Seconds(1);
+    if (!should_stat) {
+      return;
+    }
+    *last_check_time = now;
+    if (force_check || file_path->empty() || *last_mtime == -1) {
+      resolved_path =
+          GruConfigManager::GetDefaultDataFilePath("user_english_words.txt");
+    } else {
+      resolved_path = *file_path;
+    }
   }
 
-  int64_t file_mtime = -1;
-  if (!file_path->empty() && std::filesystem::exists(*file_path)) {
-    file_mtime = GruConfigManager::GetFileMtime(*file_path);
-  }
-
-  if (*loaded_user_words == config.user_english_words &&
-      *last_mtime == file_mtime) {
-    return;
+  // Perform filesystem stat and optional file read outside mutex.
+  const int64_t file_mtime = SafeGetFileMtime(resolved_path);
+  {
+    absl::MutexLock lock(*mu);
+    *file_path = resolved_path;
+    if (*loaded_user_words == config.user_english_words &&
+        *last_mtime == file_mtime) {
+      return;
+    }
   }
 
   dictionary::EnglishDictionary new_user_dict;
   for (const auto& word : config.user_english_words) {
     new_user_dict.AddWord(word);
   }
-
-  if (file_mtime != -1 && !file_path->empty()) {
-    new_user_dict.LoadFromFile(*file_path);
+  if (file_mtime != -1 && !resolved_path.empty()) {
+    new_user_dict.LoadFromFile(resolved_path);
   }
 
-  *user_dict = std::move(new_user_dict);
-  *loaded_user_words = config.user_english_words;
-  *last_mtime = file_mtime;
-  VLOG(1) << "Loaded " << user_dict->size() << " user English words.";
+  {
+    absl::MutexLock lock(*mu);
+    *user_dict = std::move(new_user_dict);
+    *loaded_user_words = config.user_english_words;
+    *last_mtime = file_mtime;
+    VLOG(1) << "Loaded " << user_dict->size() << " user English words.";
+  }
 }
 
-void EnsureSharedDictionaryUpToDate(const GruPenaltyConfig& config) {
+void EnsureSharedDictionaryUpToDate(const GruPenaltyConfig& config,
+                                    bool force_check = false) {
   DictionaryState* state = GetSharedDictionaryState();
-  absl::MutexLock lock(state->mutex);
-  if (!state->base_initialized) {
-    LoadBaseDictionary(&state->base_dict);
-    state->base_initialized = true;
+  bool need_base = false;
+  {
+    absl::MutexLock lock(state->mutex);
+    need_base = !state->base_initialized;
   }
-  UpdateUserDictionaryLocked(config, &state->user_dict,
-                             &state->loaded_user_words,
-                             &state->last_user_dict_mtime,
-                             &state->user_dict_file_path);
+  if (need_base) {
+    dictionary::EnglishDictionary loaded_base;
+    LoadBaseDictionary(&loaded_base);
+    absl::MutexLock lock(state->mutex);
+    if (!state->base_initialized) {
+      state->base_dict = std::move(loaded_base);
+      state->base_initialized = true;
+    }
+  }
+  UpdateUserDictionaryWithLock(&state->mutex, config, force_check,
+                               &state->user_dict, &state->loaded_user_words,
+                               &state->last_user_dict_mtime,
+                               &state->user_dict_file_path,
+                               &state->last_user_dict_check_time);
 }
 
 size_t MatchLongestWordInDictionaries(
@@ -259,7 +395,7 @@ bool IsDoubleWBoundaryChunk(const composer::ChunkSpan& span) {
 //    register with wcost=1 as slang) or a "ww"+vowel boundary chunk ("っを").
 AlphaInputSegmentKind ClassifyAlphaInputSegment(
     const Segment& seg, size_t seg_preedit_start, size_t seg_preedit_end,
-    const std::vector<composer::ChunkSpan>& spans) {
+    absl::Span<const composer::ChunkSpan> spans) {
   AlphaInputSegmentKind kind;
   if (seg_preedit_end <= seg_preedit_start) {
     return kind;
@@ -338,7 +474,7 @@ bool IsHighWCostSegment(const Segment& seg, double cost_threshold) {
 
 bool IsSegmentFallbackEligible(const Segment& seg, size_t seg_preedit_start,
                                size_t seg_preedit_end,
-                               const std::vector<composer::ChunkSpan>& spans,
+                               absl::Span<const composer::ChunkSpan> spans,
                                double cost_threshold) {
   if (IsHighWCostSegment(seg, cost_threshold)) {
     return true;
@@ -369,7 +505,7 @@ struct SegmentEligibilityMetrics {
 
 SegmentEligibilityMetrics BuildSegmentMetrics(
     const Segment& seg, size_t seg_preedit_start,
-    const std::vector<composer::ChunkSpan>& spans, double cost_threshold) {
+    absl::Span<const composer::ChunkSpan> spans, double cost_threshold) {
   const size_t len = Util::CharsLen(seg.key());
   SegmentEligibilityMetrics m;
   m.preedit_start = seg_preedit_start;
@@ -391,7 +527,7 @@ SegmentEligibilityMetrics BuildSegmentMetrics(
 // explicit Shift-entered uppercase prefix like "B" in "B案なら").
 bool IsSingleNonRomajiAlphaChunk(
     const SegmentEligibilityMetrics& seg,
-    const std::vector<composer::ChunkSpan>& spans) {
+    absl::Span<const composer::ChunkSpan> spans) {
   if (seg.preedit_len != 1) {
     return false;
   }
@@ -418,7 +554,7 @@ bool IsSingleNonRomajiAlphaChunk(
 bool CanCoverSegmentSpan(const std::vector<SegmentEligibilityMetrics>& covered,
                          bool has_preceding_segment, size_t leading_chars,
                          size_t extra_chars,
-                         const std::vector<composer::ChunkSpan>& spans) {
+                         absl::Span<const composer::ChunkSpan> spans) {
   if (covered.empty()) {
     return false;
   }
@@ -500,7 +636,7 @@ struct CoveredSegmentsInfo {
 CoveredSegmentsInfo MeasureCoveredSegments(
     const Segments& segments, size_t start_seg_idx,
     size_t start_preedit_offset, size_t leading_chars, size_t needed_chars,
-    const std::vector<composer::ChunkSpan>& spans, double cost_threshold) {
+    absl::Span<const composer::ChunkSpan> spans, double cost_threshold) {
   CoveredSegmentsInfo info;
   std::vector<SegmentEligibilityMetrics> covered;
   size_t seg_pos = start_preedit_offset;
@@ -532,7 +668,7 @@ bool ShouldTriggerFallbackCommon(
     const ConversionRequest& request, const Segments& segments,
     const GruPenaltyConfig& config, bool has_words,
     size_t base_preedit_offset,
-    const std::vector<composer::ChunkSpan>& spans) {
+    absl::Span<const composer::ChunkSpan> spans) {
   if (!config.enable_english_fallback) {
     return false;
   }
@@ -614,8 +750,16 @@ bool TryPopulateCandidatesViaConverter(
     return false;
   }
   const Segment& converted = temp_segments.conversion_segment(0);
+  absl::flat_hash_set<std::string> seen;
+  seen.reserve(seg->candidates_size() + converted.candidates_size());
+  for (size_t i = 0; i < seg->candidates_size(); ++i) {
+    seen.insert(seg->candidate(i).value);
+  }
   for (size_t k = 0; k < converted.candidates_size(); ++k) {
-    AppendUniqueCandidate(seg, converted.candidate(k));
+    const auto& cand = converted.candidate(k);
+    if (seen.insert(cand.value).second) {
+      *seg->add_candidate() = cand;
+    }
   }
   return true;
 }
@@ -662,37 +806,64 @@ void AppendJapaneseFallbackCandidates(
 }  // namespace
 
 void EnglishFallbackRewriter::InitBaseDictionary() {
+  if (!is_injected_dictionary_) {
+    DictionaryState* state = GetSharedDictionaryState();
+    bool need_base = false;
+    {
+      absl::MutexLock lock(state->mutex);
+      need_base = !state->base_initialized;
+    }
+    if (need_base) {
+      dictionary::EnglishDictionary loaded_base;
+      LoadBaseDictionary(&loaded_base);
+      absl::MutexLock lock(state->mutex);
+      if (!state->base_initialized) {
+        state->base_dict = std::move(loaded_base);
+        state->base_initialized = true;
+      }
+    }
+    return;
+  }
   absl::MutexLock lock(mutex_);
   LoadBaseDictionary(&base_dictionary_);
 }
 
 void EnglishFallbackRewriter::MaybeUpdateUserDictionary(
-    const GruPenaltyConfig& config) const {
-  absl::MutexLock lock(mutex_);
-  UpdateUserDictionaryLocked(config, &user_dictionary_, &loaded_user_words_,
-                             &last_user_dict_file_mtime_,
-                             &user_dict_file_path_);
+    const GruPenaltyConfig& config, bool force_check) const {
+  if (!is_injected_dictionary_) {
+    EnsureSharedDictionaryUpToDate(config, force_check);
+    return;
+  }
+  UpdateUserDictionaryWithLock(&mutex_, config, force_check, &user_dictionary_,
+                               &loaded_user_words_,
+                               &last_user_dict_file_mtime_,
+                               &user_dict_file_path_,
+                               &last_user_dict_check_time_);
 }
 
 bool EnglishFallbackRewriter::Reload() {
+  InvalidateCachedFallbackConfig();
+  GruConfigManager::InvalidateConfigCache();
   if (!is_injected_dictionary_) {
-    InitBaseDictionary();
     DictionaryState* state = GetSharedDictionaryState();
-    absl::MutexLock lock(state->mutex);
-    state->base_initialized = false;
-    state->loaded_user_words.clear();
-    state->last_user_dict_mtime = -1;
-  }
-  {
+    {
+      absl::MutexLock lock(state->mutex);
+      state->base_initialized = false;
+      state->loaded_user_words.clear();
+      state->last_user_dict_mtime = -1;
+      state->user_dict_file_path.clear();
+      state->last_user_dict_check_time = absl::InfinitePast();
+    }
+  } else {
     absl::MutexLock lock(mutex_);
     loaded_user_words_.clear();
     last_user_dict_file_mtime_ = -1;
+    user_dict_file_path_.clear();
+    last_user_dict_check_time_ = absl::InfinitePast();
   }
-  const auto config = GruConfigManager::LoadConfig();
-  MaybeUpdateUserDictionary(config);
-  if (!is_injected_dictionary_) {
-    EnsureSharedDictionaryUpToDate(config);
-  }
+  const auto config =
+      LoadEffectiveFallbackConfig(/*context=*/nullptr, /*force_refresh=*/true);
+  MaybeUpdateUserDictionary(config, /*force_check=*/true);
   return true;
 }
 
@@ -702,7 +873,9 @@ EnglishFallbackRewriter::EnglishFallbackRewriter(
     : unknown_id_(pos_matcher.GetUnknownId()),
       immutable_converter_(immutable_converter) {
   InitBaseDictionary();
-  MaybeUpdateUserDictionary(GruConfigManager::LoadConfig());
+  MaybeUpdateUserDictionary(
+      LoadEffectiveFallbackConfig(/*context=*/nullptr, /*force_refresh=*/true),
+      /*force_check=*/true);
 }
 
 EnglishFallbackRewriter::EnglishFallbackRewriter(
@@ -716,7 +889,9 @@ EnglishFallbackRewriter::EnglishFallbackRewriter(
     absl::MutexLock lock(mutex_);
     base_dictionary_ = std::move(dictionary);
   }
-  MaybeUpdateUserDictionary(GruConfigManager::LoadConfig());
+  MaybeUpdateUserDictionary(
+      LoadEffectiveFallbackConfig(/*context=*/nullptr, /*force_refresh=*/true),
+      /*force_check=*/true);
 }
 
 int EnglishFallbackRewriter::capability(const ConversionRequest& request) const {
@@ -771,20 +946,24 @@ void EnglishFallbackRewriter::AddEnglishCandidates(
 
 bool EnglishFallbackRewriter::ShouldTriggerFallback(
     const ConversionRequest& request, const Segments& segments,
-    const GruPenaltyConfig& config) const {
+    const GruPenaltyConfig& config,
+    absl::Span<const composer::ChunkSpan> spans) const {
   bool has_words = false;
-  {
+  if (is_injected_dictionary_) {
     absl::MutexLock lock(mutex_);
     has_words = !base_dictionary_.empty() || !user_dictionary_.empty();
+  } else {
+    DictionaryState* state = GetSharedDictionaryState();
+    absl::MutexLock lock(state->mutex);
+    has_words = !state->base_dict.empty() || !state->user_dict.empty();
   }
   return ShouldTriggerFallbackCommon(
       request, segments, config, has_words,
-      request.options().base_preedit_offset,
-      request.composer().GetChunkSpans());
+      request.options().base_preedit_offset, spans);
 }
 
 bool EnglishFallbackRewriter::MatchWordAtOffset(
-    const composer::ComposerData& composer, size_t offset,
+    absl::Span<const composer::ChunkSpan> spans, size_t offset,
     size_t total_composed_len, size_t min_word_length,
     std::string* matched_word, std::string* matched_original_word,
     size_t* matched_preedit_chars) const {
@@ -792,94 +971,125 @@ bool EnglishFallbackRewriter::MatchWordAtOffset(
     return false;
   }
 
-  const std::vector<composer::ChunkSpan> spans = composer.GetChunkSpans();
   size_t start_idx = spans.size();
+  size_t start_raw_offset_in_chunk = 0;
   for (size_t i = 0; i < spans.size(); ++i) {
     if (spans[i].preedit_start == offset) {
       start_idx = i;
       break;
     }
+    if (spans[i].preedit_start < offset &&
+        offset < spans[i].preedit_start + spans[i].preedit_len) {
+      if (!spans[i].is_romaji && spans[i].preedit_len == spans[i].raw_len) {
+        start_idx = i;
+        start_raw_offset_in_chunk = offset - spans[i].preedit_start;
+        break;
+      }
+      return false;
+    }
     if (spans[i].preedit_start > offset) {
       return false;
     }
   }
-  if (start_idx == spans.size()) {
+  if (start_idx == spans.size() || spans[start_idx].raw_len == 0 ||
+      start_raw_offset_in_chunk >= spans[start_idx].raw_len) {
     return false;
   }
 
   std::string remaining_raw;
+  size_t end_span_idx = start_idx;
   for (size_t i = start_idx; i < spans.size(); ++i) {
     if (spans[i].preedit_start + spans[i].preedit_len > total_composed_len) {
       break;
     }
-    remaining_raw.append(spans[i].raw);
+    // Never bridge across a preedit-only chunk (raw_len == 0 && preedit_len > 0).
+    if (i > start_idx && spans[i].raw_len == 0 && spans[i].preedit_len > 0) {
+      break;
+    }
+    if (i == start_idx && start_raw_offset_in_chunk > 0) {
+      remaining_raw.append(
+          absl::string_view(spans[i].raw).substr(start_raw_offset_in_chunk));
+    } else {
+      remaining_raw.append(spans[i].raw);
+    }
+    end_span_idx = i + 1;
   }
-  if (remaining_raw.empty()) {
+  if (remaining_raw.size() < min_word_length) {
     return false;
   }
+
+  const size_t start_raw_pos =
+      spans[start_idx].raw_start + start_raw_offset_in_chunk;
 
   // Try longest dictionary match first, stepping down past longer words whose raw
   // boundary cuts strictly inside a Romaji chunk (e.g. "follows" inside "su" in
   // "followsuru") so the valid prefix ending on a chunk boundary ("follow") is
   // still found.
-  absl::string_view search_raw = remaining_raw;
-  while (search_raw.size() >= min_word_length) {
-    size_t matched_raw_len = 0;
-    std::string orig_word;
-    {
-      absl::MutexLock lock(mutex_);
-      matched_raw_len = MatchLongestWordInDictionaries(
-          base_dictionary_, user_dictionary_, search_raw, min_word_length,
-          &orig_word);
-    }
-    if (matched_raw_len == 0) {
-      return false;
-    }
+  auto match_with_dicts = [&](const dictionary::EnglishDictionary& base_dict,
+                              const dictionary::EnglishDictionary& user_dict) {
+    absl::string_view search_raw = remaining_raw;
+    while (search_raw.size() >= min_word_length) {
+      std::string orig_word;
+      const size_t matched_raw_len = MatchLongestWordInDictionaries(
+          base_dict, user_dict, search_raw, min_word_length, &orig_word);
+      if (matched_raw_len == 0) {
+        return false;
+      }
 
-    const std::string word(search_raw.substr(0, matched_raw_len));
-    const size_t target_raw_end = spans[start_idx].raw_start + matched_raw_len;
+      const size_t target_raw_end = start_raw_pos + matched_raw_len;
+      bool split_inside_romaji_chunk = false;
+      for (size_t j = start_idx; j < end_span_idx; ++j) {
+        const size_t chunk_raw_end = spans[j].raw_start + spans[j].raw_len;
+        if (chunk_raw_end < target_raw_end) {
+          continue;
+        }
+        size_t end_preedit_pos = 0;
+        if (chunk_raw_end == target_raw_end) {
+          end_preedit_pos = spans[j].preedit_start + spans[j].preedit_len;
+        } else if (!spans[j].is_romaji &&
+                   spans[j].preedit_len == spans[j].raw_len) {
+          // `target_raw_end` falls strictly inside a 1:1 non-Romaji (e.g.
+          // HALF_ASCII) chunk, which can be sliced cleanly on character units.
+          end_preedit_pos =
+              spans[j].preedit_start + (target_raw_end - spans[j].raw_start);
+        } else {
+          // Never split mid-Romaji chunk (handled via Composer chunk separation).
+          split_inside_romaji_chunk = true;
+          break;
+        }
+        if (end_preedit_pos <= offset) {
+          return false;
+        }
+        *matched_word = std::string(search_raw.substr(0, matched_raw_len));
+        if (matched_original_word != nullptr) {
+          *matched_original_word = std::move(orig_word);
+        }
+        *matched_preedit_chars = end_preedit_pos - offset;
+        return true;
+      }
+      if (!split_inside_romaji_chunk) {
+        return false;
+      }
+      search_raw = search_raw.substr(0, matched_raw_len - 1);
+    }
+    return false;
+  };
 
-    bool split_inside_romaji_chunk = false;
-    for (size_t j = start_idx; j < spans.size(); ++j) {
-      const size_t chunk_raw_end = spans[j].raw_start + spans[j].raw_len;
-      if (chunk_raw_end < target_raw_end) {
-        continue;
-      }
-      size_t end_preedit_pos = 0;
-      if (chunk_raw_end == target_raw_end) {
-        end_preedit_pos = spans[j].preedit_start + spans[j].preedit_len;
-      } else if (!spans[j].is_romaji &&
-                 spans[j].preedit_len == spans[j].raw_len) {
-        // `target_raw_end` falls strictly inside a 1:1 non-Romaji (e.g.
-        // HALF_ASCII) chunk, which can be sliced cleanly on character units.
-        end_preedit_pos =
-            spans[j].preedit_start + (target_raw_end - spans[j].raw_start);
-      } else {
-        // Never split mid-Romaji chunk (handled via Composer chunk separation).
-        split_inside_romaji_chunk = true;
-        break;
-      }
-      *matched_word = word;
-      if (matched_original_word != nullptr) {
-        *matched_original_word = orig_word;
-      }
-      *matched_preedit_chars = end_preedit_pos - offset;
-      return true;
-    }
-    if (!split_inside_romaji_chunk) {
-      return false;
-    }
-    search_raw = search_raw.substr(0, matched_raw_len - 1);
+  if (is_injected_dictionary_) {
+    absl::MutexLock lock(mutex_);
+    return match_with_dicts(base_dictionary_, user_dictionary_);
   }
-  return false;
+  DictionaryState* state = GetSharedDictionaryState();
+  absl::MutexLock lock(state->mutex);
+  return match_with_dicts(state->base_dict, state->user_dict);
 }
 
 bool EnglishFallbackRewriter::MatchBestWordAtOffset(
-    const composer::ComposerData& composer, size_t offset,
+    absl::Span<const composer::ChunkSpan> spans, size_t offset,
     size_t total_composed_len, size_t min_word_length,
     std::string* matched_word, std::string* matched_original_word,
     size_t* matched_preedit_chars) const {
-  if (!MatchWordAtOffset(composer, offset, total_composed_len, min_word_length,
+  if (!MatchWordAtOffset(spans, offset, total_composed_len, min_word_length,
                          matched_word, matched_original_word,
                          matched_preedit_chars)) {
     return false;
@@ -892,7 +1102,7 @@ bool EnglishFallbackRewriter::MatchBestWordAtOffset(
     std::string next_word;
     std::string next_orig;
     size_t next_preedit_chars = 0;
-    if (MatchWordAtOffset(composer, q, total_composed_len, min_word_length,
+    if (MatchWordAtOffset(spans, q, total_composed_len, min_word_length,
                           &next_word, &next_orig, &next_preedit_chars) &&
         next_word.size() > current_raw_len) {
       return false;
@@ -904,7 +1114,15 @@ bool EnglishFallbackRewriter::MatchBestWordAtOffset(
 std::vector<size_t> EnglishFallbackRewriter::FindCrossBoundarySplitOffsets(
     const composer::ComposerData& composer, const Segments& segments,
     const ConversionRequest& request, size_t base_preedit_offset) {
-  const auto config = GruConfigManager::LoadConfig();
+  if (request.request_type() != ConversionRequest::CONVERSION ||
+      request.config().preedit_method() == config::Config::KANA ||
+      segments.conversion_segments_size() == 0) {
+    return {};
+  }
+  const auto config = LoadEffectiveFallbackConfig(&request.context());
+  if (!config.enable_english_fallback) {
+    return {};
+  }
   EnsureSharedDictionaryUpToDate(config);
 
   DictionaryState* dict_state = GetSharedDictionaryState();
@@ -919,6 +1137,8 @@ std::vector<size_t> EnglishFallbackRewriter::FindCrossBoundarySplitOffsets(
                                     base_preedit_offset, spans)) {
     return {};
   }
+  const size_t min_word_length =
+      ClampMinWordLength(config.english_fallback_min_word_length);
 
   std::vector<SegmentEligibilityMetrics> seg_metrics;
   seg_metrics.reserve(segments.conversion_segments_size());
@@ -1007,7 +1227,7 @@ std::vector<size_t> EnglishFallbackRewriter::FindCrossBoundarySplitOffsets(
       absl::MutexLock lock(dict_state->mutex);
       matched_raw_len = MatchLongestWordInDictionaries(
           dict_state->base_dict, dict_state->user_dict, remaining_raw,
-          config.english_fallback_min_word_length, &orig_word);
+          min_word_length, &orig_word);
     }
     if (matched_raw_len == 0) {
       ++idx;
@@ -1026,7 +1246,7 @@ std::vector<size_t> EnglishFallbackRewriter::FindCrossBoundarySplitOffsets(
         return MatchLongestWordInDictionaries(
                    dict_state->base_dict, dict_state->user_dict,
                    absl::string_view(active_raw).substr(next_raw),
-                   config.english_fallback_min_word_length, &next_orig) >
+                   min_word_length, &next_orig) >
                matched_raw_len;
       };
       for (size_t k = idx;
@@ -1061,11 +1281,16 @@ std::vector<size_t> EnglishFallbackRewriter::FindCrossBoundarySplitOffsets(
     }
 
     size_t j = idx;
+    bool crossed_zero_raw_preedit = false;
     while (j < active_span_end &&
            spans[j].raw_start + spans[j].raw_len < target_raw_end) {
+      if (j > idx && spans[j].raw_len == 0 && spans[j].preedit_len > 0) {
+        crossed_zero_raw_preedit = true;
+        break;
+      }
       ++j;
     }
-    if (j >= active_span_end) {
+    if (crossed_zero_raw_preedit || j >= active_span_end) {
       ++idx;
       continue;
     }
@@ -1073,7 +1298,38 @@ std::vector<size_t> EnglishFallbackRewriter::FindCrossBoundarySplitOffsets(
     const size_t chunk_raw_end = spans[j].raw_start + spans[j].raw_len;
     if (spans[j].raw_start < target_raw_end &&
         target_raw_end < chunk_raw_end && spans[j].is_romaji) {
-      if (span_range_can_cover(
+      // Do not split a healthy trailing Romaji chunk (e.g. "す" in "testする")
+      // when a valid English word ("test") already ends cleanly on the chunk
+      // boundary right before `spans[j]`, preventing plural corruption
+      // ("testする" -> "testsうる").
+      bool healthy_boundary_already_valid = false;
+      if (j > idx && spans[j].raw_start > spans[idx].raw_start) {
+        const size_t prefix_len = spans[j].raw_start - spans[idx].raw_start;
+        if (prefix_len >= min_word_length) {
+          bool j_overlaps_eligible = false;
+          const size_t j_p_start = spans[j].preedit_start;
+          const size_t j_p_end = j_p_start + spans[j].preedit_len;
+          for (const auto& sm : seg_metrics) {
+            if (sm.preedit_end() > j_p_start && sm.preedit_start < j_p_end) {
+              if (sm.is_eligible()) {
+                j_overlaps_eligible = true;
+                break;
+              }
+            }
+          }
+          if (!j_overlaps_eligible) {
+            const absl::string_view prefix_word =
+                remaining_raw.substr(0, prefix_len);
+            absl::MutexLock lock(dict_state->mutex);
+            if (dict_state->user_dict.HasWord(prefix_word) ||
+                dict_state->base_dict.HasWord(prefix_word)) {
+              healthy_boundary_already_valid = true;
+            }
+          }
+        }
+      }
+      if (!healthy_boundary_already_valid &&
+          span_range_can_cover(
               spans[idx].preedit_start,
               spans[j].preedit_start + spans[j].preedit_len)) {
         split_offsets.push_back(target_raw_end);
@@ -1109,15 +1365,25 @@ EnglishFallbackRewriter::CheckResizeSegmentsRequestInternal(
   if (!allow_when_resized && segments.resized()) {
     return std::nullopt;
   }
-
-  const auto config = GruConfigManager::LoadConfig();
-  MaybeUpdateUserDictionary(config);
-  if (!ShouldTriggerFallback(request, segments, config)) {
+  if (request.request_type() != ConversionRequest::CONVERSION ||
+      request.config().preedit_method() == config::Config::KANA ||
+      segments.conversion_segments_size() == 0) {
     return std::nullopt;
   }
 
-  const composer::ComposerData& composer = request.composer();
-  const std::vector<composer::ChunkSpan> spans = composer.GetChunkSpans();
+  const auto config = LoadEffectiveFallbackConfig(&request.context());
+  if (!config.enable_english_fallback) {
+    return std::nullopt;
+  }
+  MaybeUpdateUserDictionary(config);
+  const std::vector<composer::ChunkSpan> spans =
+      request.composer().GetChunkSpans();
+  if (!ShouldTriggerFallback(request, segments, config, spans)) {
+    return std::nullopt;
+  }
+
+  const size_t min_word_length =
+      ClampMinWordLength(config.english_fallback_min_word_length);
   const size_t base_preedit_offset = request.options().base_preedit_offset;
 
   size_t total_composed_len = base_preedit_offset;
@@ -1142,9 +1408,8 @@ EnglishFallbackRewriter::CheckResizeSegmentsRequestInternal(
         std::string word;
         std::string orig_word;
         size_t word_preedit_chars = 0;
-        if (MatchWordAtOffset(composer, p, total_composed_len,
-                              config.english_fallback_min_word_length, &word,
-                              &orig_word, &word_preedit_chars)) {
+        if (MatchWordAtOffset(spans, p, total_composed_len, min_word_length,
+                              &word, &orig_word, &word_preedit_chars)) {
           if (p != current_preedit_offset ||
               word_preedit_chars != cur_seg_len) {
             skip_until_preedit_offset =
@@ -1169,11 +1434,13 @@ EnglishFallbackRewriter::CheckResizeSegmentsRequestInternal(
                          : (current_preedit_offset + 1);
     for (size_t p = std::max(current_preedit_offset, skip_until_preedit_offset);
          p < p_end; ++p) {
+      if (p < skip_until_preedit_offset) {
+        continue;
+      }
       std::string matched_word;
       std::string matched_original_word;
       size_t matched_preedit_chars = 0;
-      if (!MatchBestWordAtOffset(composer, p, total_composed_len,
-                                 config.english_fallback_min_word_length,
+      if (!MatchBestWordAtOffset(spans, p, total_composed_len, min_word_length,
                                  &matched_word, &matched_original_word,
                                  &matched_preedit_chars)) {
         continue;
@@ -1198,6 +1465,7 @@ EnglishFallbackRewriter::CheckResizeSegmentsRequestInternal(
         } else if (contains_high_cost) {
           if (leading_chars > 0 &&
               leading_chars <= std::numeric_limits<uint8_t>::max() &&
+              matched_preedit_chars > 0 &&
               matched_preedit_chars <= std::numeric_limits<uint8_t>::max()) {
             ResizeSegmentsRequest resize_request;
             resize_request.segment_index = current_seg_idx;
@@ -1208,6 +1476,7 @@ EnglishFallbackRewriter::CheckResizeSegmentsRequestInternal(
             return resize_request;
           }
           if (leading_chars == 0 && (covered_segments > 1 || extra_chars > 0) &&
+              matched_preedit_chars > 0 &&
               matched_preedit_chars <= std::numeric_limits<uint8_t>::max()) {
             ResizeSegmentsRequest resize_request;
             resize_request.segment_index = current_seg_idx;
@@ -1238,14 +1507,26 @@ EnglishFallbackRewriter::CheckResizeSegmentsRequestInternal(
 
 bool EnglishFallbackRewriter::Rewrite(const ConversionRequest& request,
                                       Segments* segments) const {
-  const auto config = GruConfigManager::LoadConfig();
-  MaybeUpdateUserDictionary(config);
-  if (!ShouldTriggerFallback(request, *segments, config)) {
+  if (segments == nullptr ||
+      request.request_type() != ConversionRequest::CONVERSION ||
+      request.config().preedit_method() == config::Config::KANA ||
+      segments->conversion_segments_size() == 0) {
     return false;
   }
 
-  const composer::ComposerData& composer = request.composer();
-  const std::vector<composer::ChunkSpan> spans = composer.GetChunkSpans();
+  const auto config = LoadEffectiveFallbackConfig(&request.context());
+  if (!config.enable_english_fallback) {
+    return false;
+  }
+  MaybeUpdateUserDictionary(config);
+  const std::vector<composer::ChunkSpan> spans =
+      request.composer().GetChunkSpans();
+  if (!ShouldTriggerFallback(request, *segments, config, spans)) {
+    return false;
+  }
+
+  const size_t min_word_length =
+      ClampMinWordLength(config.english_fallback_min_word_length);
   const size_t base_preedit_offset = request.options().base_preedit_offset;
 
   // Total character length across all conversion segments in composer space.
@@ -1277,9 +1558,8 @@ bool EnglishFallbackRewriter::Rewrite(const ConversionRequest& request,
         std::string word;
         std::string orig_word;
         size_t word_preedit_chars = 0;
-        if (MatchWordAtOffset(composer, p, total_composed_len,
-                              config.english_fallback_min_word_length, &word,
-                              &orig_word, &word_preedit_chars)) {
+        if (MatchWordAtOffset(spans, p, total_composed_len, min_word_length,
+                              &word, &orig_word, &word_preedit_chars)) {
           if (p == current_preedit_offset &&
               word_preedit_chars == cur_seg_len &&
               cur_seg.segment_type() == Segment::FIXED_BOUNDARY) {
@@ -1306,10 +1586,10 @@ bool EnglishFallbackRewriter::Rewrite(const ConversionRequest& request,
     std::string matched_word;
     std::string matched_original_word;
     size_t matched_preedit_chars = 0;
-    if (!MatchBestWordAtOffset(
-            composer, current_preedit_offset, total_composed_len,
-            config.english_fallback_min_word_length, &matched_word,
-            &matched_original_word, &matched_preedit_chars)) {
+    if (!MatchBestWordAtOffset(spans, current_preedit_offset,
+                               total_composed_len, min_word_length,
+                               &matched_word, &matched_original_word,
+                               &matched_preedit_chars)) {
       current_preedit_offset += cur_seg_len;
       current_seg_idx++;
       continue;

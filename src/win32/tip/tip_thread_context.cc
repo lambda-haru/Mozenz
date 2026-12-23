@@ -31,6 +31,8 @@
 
 #include <windows.h>
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <iterator>
 #include <limits>
@@ -41,10 +43,12 @@
 #include <vector>
 
 #include "absl/base/no_destructor.h"
+#include "absl/strings/ascii.h"
+#include "absl/strings/match.h"
 #include "absl/strings/str_format.h"
+#include "absl/strings/string_view.h"
 #include "base/win32/wide_char.h"
 #include "base/win32/win_util.h"
-#include "config/gru_config.h"
 #include "protocol/commands.pb.h"
 #include "win32/tip/tip_input_mode_manager.h"
 
@@ -54,10 +58,53 @@ namespace tsf {
 
 namespace {
 
+constexpr size_t kMaxSeenWindows = 64;
+constexpr ULONGLONG kLivenessScanIntervalMs = 1000;
+
+struct SeenWindow {
+  HWND hwnd = nullptr;
+  DWORD pid = 0;
+  std::string id;
+};
+
+struct SeenWindowsRegistry {
+  std::mutex mutex;
+  std::vector<SeenWindow> windows;
+  ULONGLONG last_scan_tick = 0;
+};
+
+SeenWindowsRegistry& GetSeenWindowsRegistry() {
+  static absl::NoDestructor<SeenWindowsRegistry> registry;
+  return *registry;
+}
+
 TipInputModeManager::Config GetConfig() {
   TipInputModeManager::Config config;
   config.use_global_mode = WinUtil::IsPerUserInputSettingsEnabled();
   return config;
+}
+
+std::string ExtractAppNameFromExecutablePath(absl::string_view exe_path) {
+  absl::string_view trimmed = absl::StripAsciiWhitespace(exe_path);
+  if (trimmed.empty()) {
+    return "";
+  }
+  const size_t slash = trimmed.find_last_of("/\\");
+  absl::string_view base = (slash == absl::string_view::npos)
+                               ? trimmed
+                               : trimmed.substr(slash + 1);
+  if (absl::EndsWithIgnoreCase(base, ".exe")) {
+    base.remove_suffix(4);
+  }
+  return std::string(base);
+}
+
+bool IsWindowOwnedByProcess(HWND hwnd, DWORD expected_pid) {
+  if (hwnd == nullptr || !::IsWindow(hwnd)) {
+    return false;
+  }
+  DWORD pid = 0;
+  return ::GetWindowThreadProcessId(hwnd, &pid) != 0 && pid == expected_pid;
 }
 
 }  // namespace
@@ -83,15 +130,14 @@ const std::string& TipThreadContext::GetHostApplicationName() {
     }
     const std::string utf8_path =
         WideToUtf8(std::wstring_view(module_path, len));
-    return config::GruConfigManager::ExtractAppNameFromExecutablePath(
-        utf8_path);
+    return ExtractAppNameFromExecutablePath(utf8_path);
   }());
   return *app_name;
 }
 
-// static
-void TipThreadContext::FillApplicationContext(commands::Context* context,
-                                              uintptr_t window_handle_value) {
+void TipThreadContext::FillApplicationContext(
+    commands::Context* context, uintptr_t window_handle_value,
+    std::vector<std::string>* attached_closed_window_ids) {
   if (context == nullptr) {
     return;
   }
@@ -100,62 +146,113 @@ void TipThreadContext::FillApplicationContext(commands::Context* context,
     context->set_application_name(app_name);
   }
 
+  const DWORD current_pid = ::GetCurrentProcessId();
   HWND hwnd = reinterpret_cast<HWND>(window_handle_value);
-  if (hwnd == nullptr || !::IsWindow(hwnd)) {
+  if (!IsWindowOwnedByProcess(hwnd, current_pid)) {
     hwnd = ::GetFocus();
+    if (!IsWindowOwnedByProcess(hwnd, current_pid)) {
+      hwnd = ::GetForegroundWindow();
+      if (!IsWindowOwnedByProcess(hwnd, current_pid)) {
+        hwnd = nullptr;
+      }
+    }
   }
-  if (hwnd == nullptr || !::IsWindow(hwnd)) {
-    hwnd = ::GetForegroundWindow();
-  }
+
   HWND root_hwnd = nullptr;
   DWORD window_pid = 0;
   std::string current_win_id;
-  if (hwnd != nullptr && ::IsWindow(hwnd)) {
-    root_hwnd = ::GetAncestor(hwnd, GA_ROOTOWNER);
-    if (root_hwnd == nullptr || !::IsWindow(root_hwnd)) {
-      root_hwnd = hwnd;
+  bool already_registered = false;
+  if (hwnd != nullptr) {
+    const uintptr_t raw_hwnd_val = reinterpret_cast<uintptr_t>(hwnd);
+    if (raw_hwnd_val == cached_window_info_.raw_hwnd &&
+        cached_window_info_.root_hwnd != 0 &&
+        cached_window_info_.pid == current_pid &&
+        IsWindowOwnedByProcess(
+            reinterpret_cast<HWND>(cached_window_info_.root_hwnd),
+            current_pid)) {
+      root_hwnd = reinterpret_cast<HWND>(cached_window_info_.root_hwnd);
+      window_pid = cached_window_info_.pid;
+      current_win_id = cached_window_info_.window_id;
+      already_registered = cached_window_info_.registered_in_seen;
+    } else {
+      root_hwnd = ::GetAncestor(hwnd, GA_ROOTOWNER);
+      if (!IsWindowOwnedByProcess(root_hwnd, current_pid)) {
+        root_hwnd = ::GetAncestor(hwnd, GA_ROOT);
+      }
+      if (!IsWindowOwnedByProcess(root_hwnd, current_pid)) {
+        root_hwnd = hwnd;
+      }
+      window_pid = current_pid;
+      current_win_id = absl::StrFormat(
+          "win:0x%llx:%lu",
+          static_cast<unsigned long long>(
+              reinterpret_cast<uintptr_t>(root_hwnd)),
+          static_cast<unsigned long>(window_pid));
+      cached_window_info_.raw_hwnd = raw_hwnd_val;
+      cached_window_info_.root_hwnd = reinterpret_cast<uintptr_t>(root_hwnd);
+      cached_window_info_.pid = window_pid;
+      cached_window_info_.window_id = current_win_id;
+      cached_window_info_.registered_in_seen = false;
     }
-    ::GetWindowThreadProcessId(root_hwnd, &window_pid);
-    if (window_pid == 0) {
-      window_pid = ::GetCurrentProcessId();
-    }
-    current_win_id = absl::StrFormat(
-        "win:0x%llx:%lu",
-        static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(root_hwnd)),
-        static_cast<unsigned long>(window_pid));
     context->set_window_id(current_win_id);
   }
 
-  struct SeenWindow {
-    HWND hwnd;
-    DWORD pid;
-    std::string id;
-  };
-  static std::mutex* const seen_mutex = new std::mutex();
-  static std::vector<SeenWindow>* const seen_windows =
-      new std::vector<SeenWindow>();
-  std::lock_guard<std::mutex> lock(*seen_mutex);
-  bool found_current = false;
-  for (auto it = seen_windows->begin(); it != seen_windows->end();) {
-    DWORD alive_pid = 0;
-    const bool alive =
-        ::IsWindow(it->hwnd) &&
-        ::GetWindowThreadProcessId(it->hwnd, &alive_pid) != 0 &&
-        alive_pid == it->pid;
-    if (!alive) {
-      context->add_experimental_features("close_window:" + it->id);
-      it = seen_windows->erase(it);
-      continue;
-    }
-    if (root_hwnd != nullptr && it->hwnd == root_hwnd &&
-        it->pid == window_pid) {
-      found_current = true;
-    }
-    ++it;
+  if (attached_closed_window_ids == nullptr &&
+      (root_hwnd == nullptr || already_registered)) {
+    return;
   }
-  if (root_hwnd != nullptr && !current_win_id.empty() && !found_current) {
-    seen_windows->push_back(SeenWindow{root_hwnd, window_pid, current_win_id});
+
+  SeenWindowsRegistry& registry = GetSeenWindowsRegistry();
+  std::lock_guard<std::mutex> lock(registry.mutex);
+
+  if (attached_closed_window_ids != nullptr && !registry.windows.empty()) {
+    const ULONGLONG now = ::GetTickCount64();
+    if (registry.last_scan_tick == 0 ||
+        now - registry.last_scan_tick >= kLivenessScanIntervalMs ||
+        registry.windows.size() >= kMaxSeenWindows) {
+      registry.last_scan_tick = now;
+      for (const SeenWindow& entry : registry.windows) {
+        if (!IsWindowOwnedByProcess(entry.hwnd, entry.pid)) {
+          context->add_experimental_features("close_window:" + entry.id);
+          attached_closed_window_ids->push_back(entry.id);
+        }
+      }
+    }
   }
+
+  if (root_hwnd != nullptr && !current_win_id.empty()) {
+    const bool found_current = std::any_of(
+        registry.windows.begin(), registry.windows.end(),
+        [root_hwnd, window_pid](const SeenWindow& entry) {
+          return entry.hwnd == root_hwnd && entry.pid == window_pid;
+        });
+    if (!found_current) {
+      if (registry.windows.size() >= kMaxSeenWindows) {
+        registry.windows.erase(registry.windows.begin());
+      }
+      registry.windows.push_back(
+          SeenWindow{root_hwnd, window_pid, current_win_id});
+    }
+    cached_window_info_.registered_in_seen = true;
+  }
+}
+
+// static
+void TipThreadContext::CommitClosedWindows(
+    const std::vector<std::string>& closed_window_ids) {
+  if (closed_window_ids.empty()) {
+    return;
+  }
+  SeenWindowsRegistry& registry = GetSeenWindowsRegistry();
+  std::lock_guard<std::mutex> lock(registry.mutex);
+  registry.windows.erase(
+      std::remove_if(registry.windows.begin(), registry.windows.end(),
+                     [&closed_window_ids](const SeenWindow& entry) {
+                       return std::find(closed_window_ids.begin(),
+                                        closed_window_ids.end(),
+                                        entry.id) != closed_window_ids.end();
+                     }),
+      registry.windows.end());
 }
 
 }  // namespace tsf

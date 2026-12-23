@@ -349,6 +349,19 @@ TEST(TipInputModeManagerTest, OnFocusChangedAndProfileChange) {
   EXPECT_TRUE(input_mode_manager.UpdateActiveProfile("default"));
   EXPECT_EQ(input_mode_manager.pending_profile_change(), "default");
   EXPECT_EQ(input_mode_manager.last_active_profile(), "default");
+
+  // Show-profile flag is tracked and reset on OnInitialize.
+  EXPECT_FALSE(input_mode_manager.has_show_profile_in_mode_indicator());
+  EXPECT_TRUE(input_mode_manager.show_profile_in_mode_indicator());
+  input_mode_manager.UpdateShowProfileInModeIndicator(false);
+  EXPECT_TRUE(input_mode_manager.has_show_profile_in_mode_indicator());
+  EXPECT_FALSE(input_mode_manager.show_profile_in_mode_indicator());
+
+  // OnDissociateContext clears cached active profile so stale labels are not
+  // flashed after Alt-Tab.
+  input_mode_manager.OnDissociateContext();
+  EXPECT_TRUE(input_mode_manager.last_active_profile().empty());
+  EXPECT_TRUE(input_mode_manager.pending_profile_change().empty());
 }
 
 }  // namespace

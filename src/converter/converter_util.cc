@@ -231,29 +231,68 @@ std::vector<std::pair<size_t, size_t>> ExtractAtomicRomajiSpans(
     return result;
   }
 
+  const auto& chunks = composer.composition().chunks();
+  bool any_atomic = false;
+  for (const composer::CharChunk& chunk : chunks) {
+    if (!chunk.atomic_spans().empty()) {
+      any_atomic = true;
+      break;
+    }
+  }
+  if (!any_atomic) {
+    return result;
+  }
+
   const size_t key_chars = Util::CharsLen(conversion_key);
+  // Verify that `conversion_key` actually aligns with `composer` at
+  // `base_preedit_offset` so shifted suffix decodes or rewritten keys never
+  // inherit stale composer offsets.
+  const std::string conv_query = composer.GetQueryForConversion();
+  bool aligned =
+      (Util::Utf8SubString(conv_query, base_preedit_offset, key_chars) ==
+       conversion_key);
+  if (!aligned) {
+    const std::string pred_query = composer.GetQueryForPrediction();
+    aligned =
+        (Util::Utf8SubString(pred_query, base_preedit_offset, key_chars) ==
+         conversion_key);
+  }
+  if (!aligned) {
+    return result;
+  }
+
   const size_t preedit_end = base_preedit_offset + key_chars;
-  for (const composer::ChunkSpan& span : composer.GetChunkSpans()) {
-    if (!span.is_romaji || span.atomic_subspans.empty()) {
-      continue;
-    }
-    for (const auto& [sub_start, sub_len] : span.atomic_subspans) {
-      if (sub_len < 2) {
-        continue;
+  size_t preedit_offset = 0;
+  for (const composer::CharChunk& chunk : chunks) {
+    const size_t preedit_len =
+        chunk.GetLength(composer::Transliterators::LOCAL);
+    const composer::Transliterators::Transliterator t12r =
+        chunk.GetTransliterator(composer::Transliterators::LOCAL);
+    const bool eligible =
+        (chunk.attributes() & composer::NO_TRANSLITERATION) == 0 &&
+        (t12r == composer::Transliterators::HIRAGANA ||
+         t12r == composer::Transliterators::FULL_KATAKANA);
+    if (eligible && !chunk.atomic_spans().empty()) {
+      for (const auto& [sub_start, sub_len] : chunk.atomic_spans()) {
+        if (sub_len < 2 || sub_start + sub_len > preedit_len) {
+          continue;
+        }
+        const size_t abs_start = preedit_offset + sub_start;
+        const size_t abs_end = abs_start + sub_len;
+        if (abs_start >= base_preedit_offset && abs_end <= preedit_end) {
+          result.emplace_back(abs_start - base_preedit_offset, sub_len);
+        }
       }
-      const size_t abs_start = span.preedit_start + sub_start;
-      const size_t abs_end = abs_start + sub_len;
-      if (abs_start >= base_preedit_offset && abs_end <= preedit_end) {
-        result.emplace_back(abs_start - base_preedit_offset, sub_len);
-      }
     }
+    preedit_offset += preedit_len;
   }
   return result;
 }
 
 std::vector<std::pair<size_t, size_t>> ExtractAtomicRomajiSpans(
     const ConversionRequest& request, absl::string_view conversion_key) {
-  if (request.request_type() == ConversionRequest::REVERSE_CONVERSION) {
+  if (request.request_type() == ConversionRequest::REVERSE_CONVERSION ||
+      request.options().use_already_typing_corrected_key) {
     return {};
   }
   return ExtractAtomicRomajiSpans(request.composer(),

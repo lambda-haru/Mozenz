@@ -2030,5 +2030,44 @@ TEST_F(EnglishFallbackRewriterTest,
   }
 }
 
+TEST_F(EnglishFallbackRewriterTest,
+       CrossBoundaryDoesNotSplitHealthyTrailingChunkWhenWordEndsAtBoundary) {
+  composer::Composer composer = CreateComposer("booksuru");
+  // Preedit chunks: "ぼ"(bo), "お"(o), "k"(k), "す"(su), "る"(ru).
+  // "book" already matches cleanly at the end of "k"; trailing "する" is
+  // healthy Japanese and must NOT be split into "books" + "うる".
+  Segments segs;
+  Segment* s0 = segs.add_segment();
+  s0->set_key("ぼお");
+  auto* c0 = s0->add_candidate();
+  c0->key = "ぼお";
+  c0->value = "ぼお";
+  c0->cost = 5000;
+  c0->wcost = 3500;
+  Segment* s1 = segs.add_segment();
+  s1->set_key("k");
+  auto* c1 = s1->add_candidate();
+  c1->key = "k";
+  c1->value = "k";
+  c1->cost = 35000;
+  c1->wcost = 16383;
+  Segment* s2 = segs.add_segment();
+  s2->set_key("する");
+  auto* c2 = s2->add_candidate();
+  c2->key = "する";
+  c2->value = "する";
+  c2->cost = 4000;
+  c2->wcost = 2500;
+
+  const ConversionRequest request =
+      ConversionRequestBuilder()
+          .SetComposer(composer)
+          .SetRequestType(ConversionRequest::CONVERSION)
+          .Build();
+  const auto splits = EnglishFallbackRewriter::FindCrossBoundarySplitOffsets(
+      composer.CreateComposerData(), segs, request, /*base_preedit_offset=*/0);
+  EXPECT_TRUE(splits.empty());
+}
+
 }  // namespace
 }  // namespace mozc

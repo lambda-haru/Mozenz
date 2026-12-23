@@ -178,6 +178,20 @@ TEST_F(ConversionStatsTest, NeuralRoutingStatsRoundTripAndRecording) {
   EXPECT_EQ(loaded.routing.zenzai_timeout_count, 1);
 }
 
+TEST_F(ConversionStatsTest, HistoryLogDisabledByDefaultAndCorruptJsonRejected) {
+  // By default, conversion history logging is disabled (privacy gate).
+  ConversionStatsManager::RecordLiveConversionCommit(
+      1, 2, "きょう", "今日", stats_file_);
+  ConversionStatsManager::FlushPendingStats();
+  const std::string history_path = stats_file_ + ".history.tsv";
+  EXPECT_FALSE(std::filesystem::exists(history_path));
+
+  // Corrupt JSON must be rejected by FromJson.
+  ConversionStats parsed;
+  EXPECT_FALSE(ConversionStatsManager::FromJson("{ truncated", &parsed));
+  EXPECT_FALSE(ConversionStatsManager::FromJson("not json", &parsed));
+}
+
 }  // namespace
 }  // namespace config
 }  // namespace mozc

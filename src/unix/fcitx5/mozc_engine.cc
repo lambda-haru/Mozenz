@@ -38,18 +38,15 @@
 #include <fcitx/userinterfacemanager.h>
 
 #include <cstddef>
+#include <cstdlib>
 #include <exception>
 #include <memory>
+#include <mutex>
 #include <string>
 
-#include "absl/flags/declare.h"
-#include "absl/flags/flag.h"
 #include "absl/strings/match.h"
-#include "absl/strings/numbers.h"
-#include "absl/strings/str_format.h"
 #include "base/init_mozc.h"
 #include "base/process.h"
-#include "config/config_handler.h"
 #include "config/gru_config.h"
 #include "protocol/commands.pb.h"
 #include "unix/fcitx5/app_name_resolver.h"
@@ -59,21 +56,6 @@
 #include "unix/fcitx5/mozc_client_pool.h"
 #include "unix/fcitx5/mozc_response_parser.h"
 #include "unix/fcitx5/mozc_state.h"
-
-ABSL_DECLARE_FLAG(bool, enable_gru_rewriter);
-ABSL_DECLARE_FLAG(std::string, gru_model_path);
-ABSL_DECLARE_FLAG(std::string, gru_chardata_path);
-ABSL_DECLARE_FLAG(bool, enable_zenzai_rewriter);
-ABSL_DECLARE_FLAG(std::string, zenzai_model_path);
-ABSL_DECLARE_FLAG(std::string, zenzai_engine_mode);
-ABSL_DECLARE_FLAG(std::string, gru_user_model_path);
-ABSL_DECLARE_FLAG(double, gru_score_weight);
-ABSL_DECLARE_FLAG(bool, enable_gru_auto_alpha);
-ABSL_DECLARE_FLAG(bool, show_gru_score);
-ABSL_DECLARE_FLAG(bool, enable_gru_resegmentation);
-ABSL_DECLARE_FLAG(int32_t, gru_resegment_cost_threshold);
-ABSL_DECLARE_FLAG(bool, enable_live_conversion);
-ABSL_DECLARE_FLAG(bool, enable_gru_online_learning);
 
 namespace fcitx {
 
@@ -156,11 +138,14 @@ static_assert(mozc::commands::NUM_OF_COMPOSITIONS == kNumCompositionModes,
               "number of modes must match");
 
 Instance* Init(Instance* instance) {
-  int argc = 1;
-  char argv0[] = "fcitx_mozenz";
-  char* _argv[] = {argv0};
-  char** argv = _argv;
-  mozc::InitMozc(argv[0], &argc, &argv);
+  static std::once_flag init_once;
+  std::call_once(init_once, []() {
+    int argc = 1;
+    char argv0[] = "fcitx_mozenz";
+    char* _argv[] = {argv0};
+    char** argv = _argv;
+    mozc::InitMozc(argv[0], &argc, &argv);
+  });
   return instance;
 }
 
@@ -170,11 +155,18 @@ MozcEngine::MozcEngine(Instance* instance, std::string addonName)
       client_(createClient()),
       factory_([this](InputContext& ic) { return new MozcState(&ic, this); }),
       addonName_(std::move(addonName)) {
+  const char* wayland_display = std::getenv("WAYLAND_DISPLAY");
+  const char* desktop = std::getenv("XDG_CURRENT_DESKTOP");
+  is_gnome_wayland_ =
+      (wayland_display != nullptr && wayland_display[0] != '\0') &&
+      (desktop != nullptr && absl::StrContainsIgnoreCase(desktop, "GNOME"));
+
+  readAsIni(config_, GetConfigPath());
   pool_ = std::make_unique<MozcClientPool>(GetSharedStatePolicy());
   for (auto command :
        {mozc::commands::DIRECT, mozc::commands::HIRAGANA,
-        mozc::commands::FULL_KATAKANA, mozc::commands::FULL_ASCII,
-        mozc::commands::HALF_ASCII, mozc::commands::HALF_KATAKANA}) {
+        mozc::commands::FULL_KATAKANA, mozc::commands::HALF_ASCII,
+        mozc::commands::FULL_ASCII, mozc::commands::HALF_KATAKANA}) {
     modeActions_.push_back(std::make_unique<MozcModeSubAction>(this, command));
   }
 
@@ -185,12 +177,13 @@ MozcEngine::MozcEngine(Instance* instance, std::string addonName)
   toolAction_.setLongText(_("Mozenz Settings"));
   toolAction_.setIcon("fcitx_mozenz_tool");
 
-  int i = 0;
   for (auto& modeAction : modeActions_) {
-    instance_->userInterfaceManager().registerAction(
-        kPropCompositionModes[i].name, modeAction.get());
-    toolMenu_.addAction(modeAction.get());
-    i++;
+    const size_t idx = static_cast<size_t>(modeAction->mode());
+    if (idx < kNumCompositionModes) {
+      instance_->userInterfaceManager().registerAction(
+          kPropCompositionModes[idx].name, modeAction.get());
+      toolMenu_.addAction(modeAction.get());
+    }
   }
 
   separatorAction_.setSeparator(true);
@@ -305,7 +298,7 @@ void MozcEngine::NotifyWindowClosed(const std::string& window_id) {
     return;
   }
   mozc::config::GruConfigManager::ClearWindowProfileOverride(window_id);
-  if (client_ != nullptr) {
+  if (client_ != nullptr && !client_->IsInProcess()) {
     mozc::commands::SessionCommand command;
     command.set_type(mozc::commands::SessionCommand::NONE);
     mozc::commands::Context context;
@@ -321,13 +314,20 @@ bool MozcEngine::IsPreeditOverlayAvailable() const {
 }
 
 void MozcEngine::UpdatePreeditOverlay(
+    const MozcState* owner,
     const GnomeAppTracker::PreeditOverlayPayload& payload) {
   if (gnomeAppTracker_ != nullptr) {
+    overlay_owner_ = owner;
     gnomeAppTracker_->SetPreeditOverlay(payload);
   }
 }
 
-void MozcEngine::ClearPreeditOverlay() {
+void MozcEngine::ClearPreeditOverlay(const MozcState* owner) {
+  if (owner != nullptr && overlay_owner_ != nullptr &&
+      overlay_owner_ != owner) {
+    return;
+  }
+  overlay_owner_ = nullptr;
   if (gnomeAppTracker_ != nullptr) {
     gnomeAppTracker_->ClearPreeditOverlay();
   }
@@ -350,39 +350,22 @@ const Configuration* MozcEngine::getConfig() const {
   return &config_;
 }
 
-void MozcEngine::SyncGruFlags() {
-  const mozc::GruPenaltyConfig cfg =
-      mozc::config::GruConfigManager::LoadConfig();
-  absl::SetFlag(&FLAGS_enable_gru_rewriter, true);
-  absl::SetFlag(&FLAGS_gru_model_path, "");
-  absl::SetFlag(&FLAGS_gru_chardata_path, "");
-  absl::SetFlag(&FLAGS_gru_user_model_path, "");
-  absl::SetFlag(&FLAGS_gru_score_weight, cfg.gru_score_weight);
-  absl::SetFlag(&FLAGS_enable_gru_auto_alpha, true);
-  absl::SetFlag(&FLAGS_show_gru_score, cfg.show_gru_score);
-  absl::SetFlag(&FLAGS_enable_gru_resegmentation, cfg.enable_resegmentation);
-  absl::SetFlag(&FLAGS_gru_resegment_cost_threshold,
-                static_cast<int32_t>(cfg.resegment_threshold));
-  absl::SetFlag(&FLAGS_enable_live_conversion, true);
-  absl::SetFlag(&FLAGS_enable_gru_online_learning, cfg.enable_online_learning);
-  absl::SetFlag(&FLAGS_enable_zenzai_rewriter, true);
-  absl::SetFlag(&FLAGS_zenzai_model_path, "");
-  absl::SetFlag(&FLAGS_zenzai_engine_mode, "");
-}
-
 void MozcEngine::setConfig(const RawConfig& config) {
   config_.load(config, true);
   safeSaveAsIni(config_, GetConfigPath());
-  SyncGruFlags();
+  mozc::config::GruConfigManager::InvalidateConfigCache();
+  if (client_ != nullptr) {
+    client_->ReloadConfig();
+  }
   ResetClientPool();
 }
 
 void MozcEngine::reloadConfig() {
   readAsIni(config_, GetConfigPath());
-  safeSaveAsIni(config_, GetConfigPath());
   mozc::config::GruConfigManager::InvalidateConfigCache();
-  SyncGruFlags();
-  mozc::config::ConfigHandler::Reload();
+  if (client_ != nullptr) {
+    client_->ReloadConfig();
+  }
   ResetClientPool();
 }
 void MozcEngine::activate(const fcitx::InputMethodEntry& /*entry*/,
@@ -397,11 +380,15 @@ void MozcEngine::activate(const fcitx::InputMethodEntry& /*entry*/,
 }
 void MozcEngine::deactivate(const fcitx::InputMethodEntry& /*entry*/,
                             fcitx::InputContextEvent& event) {
+  struct DeactivatingGuard {
+    bool& flag;
+    explicit DeactivatingGuard(bool& f) : flag(f) { flag = true; }
+    ~DeactivatingGuard() { flag = false; }
+  };
   auto* ic = event.inputContext();
-  deactivating_ = true;
+  DeactivatingGuard guard(deactivating_);
   auto* mozc_state = mozcState(ic);
   mozc_state->FocusOut(event);
-  deactivating_ = false;
 }
 void MozcEngine::keyEvent(const InputMethodEntry& entry, KeyEvent& event) {
   auto* mozc_state = mozcState(event.inputContext());
@@ -444,27 +431,25 @@ std::string MozcEngine::ResolveApplicationName(const InputContext* ic) const {
 std::string MozcEngine::ResolveWindowId(const InputContext* ic) const {
   const bool gnome_available =
       (gnomeAppTracker_ != nullptr && gnomeAppTracker_->is_service_available());
-  const std::string gnome_win_id =
-      (gnomeAppTracker_ != nullptr) ? gnomeAppTracker_->focused_window_id() : "";
+  if (gnome_available) {
+    return fcitx::ResolveWindowId(true, gnomeAppTracker_->focused_window_id(),
+                                  false, "");
+  }
   std::string ic_uuid_id;
   bool allow_ic_fallback = false;
   if (ic != nullptr) {
-    const auto uuid = ic->uuid();
-    ic_uuid_id = FormatInputContextWindowId(uuid.data(), uuid.size());
     const std::string& ic_prog = ic->program();
     const bool is_proxy_ic =
         mozc::config::GruConfigManager::IsCompositorOrProxyAppName(ic_prog);
-    const char* wayland_display = std::getenv("WAYLAND_DISPLAY");
-    const char* desktop = std::getenv("XDG_CURRENT_DESKTOP");
-    const bool is_gnome_wayland =
-        (wayland_display != nullptr && wayland_display[0] != '\0') &&
-        (desktop != nullptr && absl::StrContainsIgnoreCase(desktop, "GNOME"));
     const bool is_gnome_shared_wayland =
-        is_gnome_wayland && (ic_prog.empty() || is_proxy_ic);
+        is_gnome_wayland_ && (ic_prog.empty() || is_proxy_ic);
     allow_ic_fallback = !is_proxy_ic && !is_gnome_shared_wayland;
+    if (allow_ic_fallback) {
+      const auto uuid = ic->uuid();
+      ic_uuid_id = FormatInputContextWindowId(uuid.data(), uuid.size());
+    }
   }
-  return fcitx::ResolveWindowId(gnome_available, gnome_win_id,
-                                allow_ic_fallback, ic_uuid_id);
+  return fcitx::ResolveWindowId(false, "", allow_ic_fallback, ic_uuid_id);
 }
 
 mozc::config::ModeIndicatorProfileInfo
@@ -488,9 +473,11 @@ std::string MozcEngine::subMode(const fcitx::InputMethodEntry& /*entry*/,
   auto* mozc_state = mozcState(&ic);
   const auto mode = mozc_state->GetCompositionMode();
   const size_t idx =
-      (mode < kNumCompositionModes) ? mode : mozc::commands::HIRAGANA;
+      (static_cast<size_t>(mode) < kNumCompositionModes)
+          ? static_cast<size_t>(mode)
+          : static_cast<size_t>(mozc::commands::HIRAGANA);
   const bool is_direct = (idx == mozc::commands::DIRECT);
-  const auto info = ResolveModeIndicatorProfileInfo(ic, /*force_mtime_check=*/true);
+  const auto info = ResolveModeIndicatorProfileInfo(ic, /*force_mtime_check=*/false);
   return mozc::config::GruConfigManager::FormatModeIndicatorLabel(
       _(kPropCompositionModes[idx].description), is_direct,
       info.active_profile, info.show_profile_in_mode_indicator);
@@ -499,7 +486,12 @@ std::string MozcEngine::subMode(const fcitx::InputMethodEntry& /*entry*/,
 std::string MozcEngine::subModeIconImpl(
     const fcitx::InputMethodEntry& /*unused*/, fcitx::InputContext& ic) {
   auto* mozc_state = mozcState(&ic);
-  return _(kPropCompositionModes[mozc_state->GetCompositionMode()].icon);
+  const auto mode = mozc_state->GetCompositionMode();
+  const size_t idx =
+      (static_cast<size_t>(mode) < kNumCompositionModes)
+          ? static_cast<size_t>(mode)
+          : static_cast<size_t>(mozc::commands::HIRAGANA);
+  return kPropCompositionModes[idx].icon;
 }
 
 std::string MozcEngine::subModeLabelImpl(
@@ -507,9 +499,11 @@ std::string MozcEngine::subModeLabelImpl(
   auto* mozc_state = mozcState(&ic);
   const auto mode = mozc_state->GetCompositionMode();
   const size_t idx =
-      (mode < kNumCompositionModes) ? mode : mozc::commands::HIRAGANA;
+      (static_cast<size_t>(mode) < kNumCompositionModes)
+          ? static_cast<size_t>(mode)
+          : static_cast<size_t>(mozc::commands::HIRAGANA);
   const bool is_direct = (idx == mozc::commands::DIRECT);
-  const auto info = ResolveModeIndicatorProfileInfo(ic, /*force_mtime_check=*/true);
+  const auto info = ResolveModeIndicatorProfileInfo(ic, /*force_mtime_check=*/false);
   return mozc::config::GruConfigManager::FormatModeIndicatorLabel(
       kPropCompositionModes[idx].label, is_direct, info.active_profile,
       info.show_profile_in_mode_indicator);

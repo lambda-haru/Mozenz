@@ -61,11 +61,34 @@
 namespace mozc {
 namespace renderer {
 namespace mac {
+namespace {
+
+NSString *NSStringFromUtf8(const std::string &s) {
+  if (s.empty()) {
+    return @"";
+  }
+  NSString *str = [[NSString alloc] initWithBytes:s.data()
+                                           length:s.size()
+                                         encoding:NSUTF8StringEncoding];
+  return str ? str : @"";
+}
+
+}  // namespace
 
 CandidateWindow::CandidateWindow()
     : command_sender_(nullptr), preferred_size_(NSMakeSize(0, 0)) {}
 
-CandidateWindow::~CandidateWindow() {}
+CandidateWindow::~CandidateWindow() {
+  if (view_) {
+    MoGRUCandidateView *candidate_view = (MoGRUCandidateView *)view_;
+    MoGRUCandidateClickHandler *handler =
+        (MoGRUCandidateClickHandler *)candidate_view.selectionDelegate;
+    if (handler) {
+      handler.commandSender = nullptr;
+    }
+    candidate_view.selectionDelegate = nil;
+  }
+}
 
 void CandidateWindow::SetSendCommandInterface(
     client::SendCommandInterface* send_command_interface) {
@@ -91,8 +114,13 @@ mozc::Rect CandidateWindow::GetCandidateRowRect(int index) const {
     return mozc::Rect();
   }
   MoGRUCandidateView *candidate_view = (MoGRUCandidateView *)view_;
-  const NSRect frame = [candidate_view frameForCandidateAt:index];
-  const NSSize size = candidate_view.preferredSize;
+  const NSSize size = (preferred_size_.width > 0 && preferred_size_.height > 0)
+                          ? preferred_size_
+                          : candidate_view.preferredSize;
+  const NSRect frame = [candidate_view frameForCandidateAt:index in:size];
+  if (NSIsEmptyRect(frame)) {
+    return mozc::Rect();
+  }
   return mozc::Rect(frame.origin.x, size.height - NSMaxY(frame),
                     frame.size.width, frame.size.height);
 }
@@ -107,6 +135,7 @@ void CandidateWindow::MoveWindow(const NSPoint &point) {
   const NSRect frame = {point, preferred_size_};
   if (!NSEqualRects([window_ frame], frame)) {
     [window_ setFrame:frame display:NO animate:NO];
+    [window_ invalidateShadow];
   }
 }
 
@@ -129,7 +158,41 @@ void CandidateWindow::SetCandidateWindow(const commands::CandidateWindow& candid
   if (!window_) {
     InitWindow();
   }
-  NSMutableArray<MoGRUCandidateItem *> *items = [NSMutableArray array];
+
+  const bool has_sub = candidate_window.has_sub_candidate_window();
+  const int focused_index =
+      candidate_window.has_focused_index() ? candidate_window.focused_index() : -1;
+
+  // Fast path: when only the focused row changed (no submenu chevron changes),
+  // update focusedIndex directly without rebuilding the entire item list.
+  if (!has_sub && !last_had_sub_candidate_window_ &&
+      static_cast<int>(last_candidate_keys_.size()) ==
+          candidate_window.candidate_size()) {
+    bool same_list = true;
+    for (int i = 0; i < candidate_window.candidate_size(); ++i) {
+      const auto &c = candidate_window.candidate(i);
+      const auto &a = c.annotation();
+      std::string key = std::to_string(c.index()) + "\x1f" +
+                        std::to_string(c.id()) + "\x1f" + a.prefix() +
+                        c.value() + a.suffix() + "\x1f" + a.shortcut() +
+                        "\x1f" + a.description();
+      if (key != last_candidate_keys_[i]) {
+        same_list = false;
+        break;
+      }
+    }
+    if (same_list) {
+      MoGRUCandidateView *candidate_view = (MoGRUCandidateView *)view_;
+      [candidate_view updateFocusedIndex:focused_index];
+      return;
+    }
+  }
+
+  last_had_sub_candidate_window_ = has_sub;
+  last_candidate_keys_.clear();
+  last_candidate_keys_.reserve(candidate_window.candidate_size());
+  NSMutableArray<MoGRUCandidateItem *> *items =
+      [NSMutableArray arrayWithCapacity:candidate_window.candidate_size()];
   for (const auto &candidate : candidate_window.candidate()) {
     const auto &annotation = candidate.annotation();
     std::string value = candidate.value();
@@ -139,38 +202,24 @@ void CandidateWindow::SetCandidateWindow(const commands::CandidateWindow& candid
     if (annotation.has_suffix()) {
       value.append(annotation.suffix());
     }
+    last_candidate_keys_.push_back(
+        std::to_string(candidate.index()) + "\x1f" +
+        std::to_string(candidate.id()) + "\x1f" + value + "\x1f" +
+        annotation.shortcut() + "\x1f" + annotation.description());
     MoGRUCandidateItem *item = [[MoGRUCandidateItem alloc]
         initWithIndex:candidate.index()
         candidateID:candidate.id()
-        text:[NSString stringWithUTF8String:value.c_str()]
-        shortcut:[NSString stringWithUTF8String:annotation.shortcut().c_str()]
-        descriptionText:[NSString stringWithUTF8String:annotation.description().c_str()]
-        hasSubCandidates:candidate_window.has_sub_candidate_window() &&
+        text:NSStringFromUtf8(value)
+        shortcut:NSStringFromUtf8(annotation.shortcut())
+        descriptionText:NSStringFromUtf8(annotation.description())
+        hasSubCandidates:has_sub &&
                          candidate_window.has_focused_index() &&
                          candidate.index() == candidate_window.focused_index()];
     [items addObject:item];
   }
 
-  NSMutableArray<NSString *> *footer_parts = [NSMutableArray array];
-  if (candidate_window.has_footer()) {
-    const auto &footer = candidate_window.footer();
-    if (footer.has_label()) {
-      [footer_parts addObject:[NSString stringWithUTF8String:footer.label().c_str()]];
-    }
-    if (footer.has_sub_label()) {
-      [footer_parts addObject:[NSString stringWithUTF8String:footer.sub_label().c_str()]];
-    }
-    if (footer.index_visible() && candidate_window.has_focused_index()) {
-      [footer_parts addObject:[NSString stringWithFormat:@"%u/%u",
-          candidate_window.focused_index() + 1, candidate_window.size()]];
-    }
-  }
-
   MoGRUCandidateView *candidate_view = (MoGRUCandidateView *)view_;
-  [candidate_view updateWith:items
-               focusedIndex:candidate_window.has_focused_index()
-                   ? candidate_window.focused_index() : -1
-                     footer:[footer_parts componentsJoinedByString:@"  "]];
+  [candidate_view updateWith:items focusedIndex:focused_index footer:@""];
   const NSSize size = candidate_view.preferredSize;
   // Alignment uses this size without changing the visible panel yet.
   preferred_size_ = NSMakeSize(std::ceil(size.width), std::ceil(size.height));

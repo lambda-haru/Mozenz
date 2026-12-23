@@ -86,12 +86,13 @@ void InitMozcAndMozcServer(const char *arg0, int *argc, char ***argv,
     return;
   }
 
-  mozc::InitMozc(arg0, argc, argv);
-
-  // Enable GRU neural language model rewriter and live conversion in mozc_server.
+  // Default GRU neural language model rewriter, Zenzai rewriter, and live
+  // conversion to enabled in mozc_server while still allowing CLI overrides.
   absl::SetFlag(&FLAGS_enable_gru_rewriter, true);
   absl::SetFlag(&FLAGS_enable_live_conversion, true);
   absl::SetFlag(&FLAGS_enable_zenzai_rewriter, true);
+
+  mozc::InitMozc(arg0, argc, argv);
 
   if (run_level == mozc::RunLevel::RESTRICTED) {
     MOZC_VLOG(1) << "Mozc server starts with timeout mode";

@@ -6771,4 +6771,53 @@ TEST_F(UserHistoryPredictorTest, ProfileSeparationTest) {
   config::GruConfigManager::InvalidateConfigCache();
 }
 
+TEST_F(UserHistoryPredictorTest, RevertOperatesOnActiveAppMappedProfile) {
+  UserHistoryPredictor* predictor = GetUserHistoryPredictorWithClearedHistory();
+  SegmentsProxy segments_proxy;
+
+  GruPenaltyConfig cfg;
+  cfg.current_profile = "default";
+  cfg.app_profile_map = "code:coding";
+  config::GruConfigManager::SaveConfig(cfg);
+
+  commands::Context code_ctx;
+  code_ctx.set_application_name("code");
+
+  composer_.Reset();
+  composer_.InsertCharacterPreedit("きしゃ");
+  segments_proxy.Clear();
+  segments_proxy.AddSegment("きしゃ");
+  segments_proxy.AddCandidate(0, "汽車");
+  const ConversionRequest convreq =
+      ConversionRequestBuilder()
+          .SetComposer(composer_)
+          .SetRequestView(request_)
+          .SetContextView(code_ctx)
+          .SetConfigView(config_)
+          .SetRequestType(ConversionRequest::CONVERSION)
+          .Build();
+  constexpr uint32_t kRevertId = 4242;
+  predictor->Finish(convreq, segments_proxy.MakeLearningResults(), kRevertId);
+
+  const ConversionRequest sugreq =
+      ConversionRequestBuilder()
+          .SetComposer(composer_)
+          .SetRequestView(request_)
+          .SetContextView(code_ctx)
+          .SetConfigView(config_)
+          .SetRequestType(ConversionRequest::SUGGESTION)
+          .Build();
+  EXPECT_FALSE(predictor->Predict(sugreq).empty());
+
+  // Revert has no context; it must revert inside the active "coding" profile
+  // rather than switching to "default" and wiping revert_cache_.
+  predictor->Revert(kRevertId);
+  EXPECT_TRUE(predictor->Predict(sugreq).empty());
+
+  const std::string test_cfg = config::GruConfigManager::ResolveConfigFilePath(
+      "", /*allow_in_test=*/true);
+  FileUtil::UnlinkIfExists(test_cfg).IgnoreError();
+  config::GruConfigManager::InvalidateConfigCache();
+}
+
 }  // namespace mozc::prediction

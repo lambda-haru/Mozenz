@@ -41,6 +41,7 @@
 #include <vector>
 
 #include "absl/base/thread_annotations.h"
+#include "absl/container/flat_hash_map.h"
 #include "absl/flags/declare.h"
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
@@ -180,16 +181,25 @@ class ZenzaiRewriter : public RewriterInterface {
     uint64_t ngram_epoch = 0;
   };
 
-  bool RefreshRuntimeStateLocked(const commands::Context* context,
-                                 bool ensure_engine_loaded) const
+  bool PrepareRuntimeState(const commands::Context* context,
+                           bool ensure_engine_loaded,
+                           RuntimeSnapshot* out_snap,
+                           bool skip_live_non_zenzai = false) const
+      ABSL_LOCKS_EXCLUDED(io_mutex_, mutex_);
+  bool RefreshConfigAndProfileLocked(const commands::Context* context) const
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   void SwitchProfileLocked(const std::string& target_profile,
-                           const GruPenaltyConfig& root_config) const
+                           const GruPenaltyConfig& root_config,
+                           bool force_refresh) const
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
-  void EnsurePersonalNgramLoadedLocked() const
+  std::string ResolveModelPathCachedLocked() const
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
-  bool SavePersonalNgramIfDirtyLocked() const
+  std::string ResolveNgramPathCachedLocked() const
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  void EnsurePersonalNgramLoadedUnlocked() const
+      ABSL_LOCKS_EXCLUDED(io_mutex_, mutex_);
+  bool SavePersonalNgramIfDirtyUnlocked() const
+      ABSL_LOCKS_EXCLUDED(io_mutex_, mutex_);
   RuntimeSnapshot MakeRuntimeSnapshotLocked() const
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
 
@@ -211,11 +221,12 @@ class ZenzaiRewriter : public RewriterInterface {
   zenzai::ZenzaiScoreResult ScoreSpanCandidates(
       const zenzai::PromptInput& prompt,
       const std::vector<std::string>& candidates, const RuntimeSnapshot& snap,
-      int32_t timeout_ms, bool record_router_outcome) const;
+      int32_t timeout_ms, bool record_router_outcome,
+      bool update_latency_ema = false) const;
 
   std::optional<std::pair<std::string, float>> GenerateSpanCandidate(
       const zenzai::PromptInput& prompt, const RuntimeSnapshot& snap,
-      int32_t remaining_ms) const;
+      int32_t remaining_ms, bool is_live_conversion) const;
 
   SpanRerankOutcome RerankSpanWithZenzai(
       Segments* segments, size_t span_start, size_t span_end,
@@ -239,14 +250,31 @@ class ZenzaiRewriter : public RewriterInterface {
   mutable zenzai::AdaptiveRouter router_;
   zenzai::PersonalNgramModel personal_ngram_;
 
+  // Serializes slow model load and personal n-gram disk I/O outside `mutex_`.
+  // Lock order: io_mutex_ must always be acquired before mutex_.
+  mutable absl::Mutex io_mutex_;
   mutable absl::Mutex mutex_;
   mutable std::string config_file_path_ ABSL_GUARDED_BY(mutex_);
+  mutable bool config_loaded_ ABSL_GUARDED_BY(mutex_) = false;
   mutable int64_t last_config_mtime_ ABSL_GUARDED_BY(mutex_) = 0;
   mutable absl::Time last_config_check_time_ ABSL_GUARDED_BY(mutex_) =
       absl::InfinitePast();
   mutable GruPenaltyConfig root_config_ ABSL_GUARDED_BY(mutex_);
   mutable GruPenaltyConfig effective_config_ ABSL_GUARDED_BY(mutex_);
   mutable std::string active_profile_ ABSL_GUARDED_BY(mutex_) = "default";
+  mutable bool personalization_state_initialized_ ABSL_GUARDED_BY(mutex_) =
+      false;
+  mutable bool last_personalization_enabled_ ABSL_GUARDED_BY(mutex_) = false;
+  mutable double last_personalization_scale_ ABSL_GUARDED_BY(mutex_) = 0.0;
+
+  mutable bool cached_model_path_valid_ ABSL_GUARDED_BY(mutex_) = false;
+  mutable std::string cached_configured_model_path_ ABSL_GUARDED_BY(mutex_);
+  mutable std::string cached_resolved_model_path_ ABSL_GUARDED_BY(mutex_);
+
+  mutable bool cached_ngram_path_valid_ ABSL_GUARDED_BY(mutex_) = false;
+  mutable std::string cached_ngram_profile_ ABSL_GUARDED_BY(mutex_);
+  mutable std::string cached_configured_ngram_path_ ABSL_GUARDED_BY(mutex_);
+  mutable std::string cached_resolved_ngram_path_ ABSL_GUARDED_BY(mutex_);
 
   mutable std::string loaded_model_path_ ABSL_GUARDED_BY(mutex_);
   mutable int32_t loaded_threads_ ABSL_GUARDED_BY(mutex_) = 0;
@@ -256,6 +284,8 @@ class ZenzaiRewriter : public RewriterInterface {
   mutable bool ngram_loaded_ ABSL_GUARDED_BY(mutex_) = false;
   mutable bool ngram_dirty_ ABSL_GUARDED_BY(mutex_) = false;
   mutable bool loaded_has_ngram_file_ ABSL_GUARDED_BY(mutex_) = false;
+  mutable absl::Time last_ngram_exists_check_time_ ABSL_GUARDED_BY(mutex_) =
+      absl::InfinitePast();
   mutable int32_t unsaved_ngram_updates_ ABSL_GUARDED_BY(mutex_) = 0;
   mutable uint64_t personal_ngram_epoch_ ABSL_GUARDED_BY(mutex_) = 1;
   mutable uint64_t last_revert_id_ ABSL_GUARDED_BY(mutex_) = 0;
@@ -264,8 +294,16 @@ class ZenzaiRewriter : public RewriterInterface {
   UserBoundaryHistoryCallback user_boundary_history_callback_
       ABSL_GUARDED_BY(callback_mutex_);
 
+  // Note: *_cache_ lists must be declared before *_cache_index_ maps so the
+  // maps (which hold string_views into list nodes) are destroyed first.
   mutable std::list<ScoreCacheEntry> score_cache_ ABSL_GUARDED_BY(mutex_);
+  mutable absl::flat_hash_map<std::pair<absl::string_view, absl::string_view>,
+                              std::list<ScoreCacheEntry>::iterator>
+      score_cache_index_ ABSL_GUARDED_BY(mutex_);
   mutable std::list<GenCacheEntry> gen_cache_ ABSL_GUARDED_BY(mutex_);
+  mutable absl::flat_hash_map<absl::string_view,
+                              std::list<GenCacheEntry>::iterator>
+      gen_cache_index_ ABSL_GUARDED_BY(mutex_);
   mutable std::string last_live_key_ ABSL_GUARDED_BY(mutex_);
   mutable bool last_used_zenzai_ ABSL_GUARDED_BY(mutex_) = false;
   mutable bool last_speculative_hit_ ABSL_GUARDED_BY(mutex_) = false;

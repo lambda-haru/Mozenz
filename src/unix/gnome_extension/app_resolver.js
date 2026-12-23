@@ -18,6 +18,9 @@ const COMPOSITOR_OR_PROXY_NAMES = new Set([
   'xdg-desktop-portal',
   'xdg-desktop-portal-gnome',
   'xdg-desktop-portal-gtk',
+  'org.freedesktop.portal.desktop',
+  'org.freedesktop.impl.portal.desktop.gnome',
+  'org.freedesktop.impl.portal.desktop.gtk',
   'bwrap',
   'flatpak-session-helper',
   'xdg-dbus-proxy',
@@ -127,7 +130,10 @@ export function isCompositorOrProxyName(name) {
   if (COMPOSITOR_OR_PROXY_NAMES.has(lower)) {
     return true;
   }
-  return lower.startsWith('ld-linux');
+  return (
+    lower.startsWith('ld-linux') ||
+    lower.startsWith('org.freedesktop.impl.portal.')
+  );
 }
 
 /**
@@ -168,8 +174,11 @@ export function sanitizeAppName(rawName) {
   if (!cleaned) {
     return '';
   }
-  cleaned = cleaned.replace(/[,:\r\n\t()[\]]+/g, '-');
+  cleaned = cleaned.replace(/[\x00-\x1f\x7f,:\r\n\t()[\]]+/g, '-');
   cleaned = cleaned.replace(/^-+|-+$/g, '').trim();
+  if (cleaned.length > 128) {
+    cleaned = cleaned.slice(0, 128).replace(/-+$/g, '').trim();
+  }
   if (!cleaned || isCompositorOrProxyName(cleaned)) {
     return '';
   }
@@ -210,6 +219,7 @@ export function resolveFocusedWindowInfo(snapshot, procReader = {}) {
   if (!snapshot) {
     return createEmptyAppInfo();
   }
+  const reader = procReader ?? {};
 
   const pid =
     Number.isInteger(snapshot.pid) && snapshot.pid > 0 ? snapshot.pid : 0;
@@ -230,17 +240,22 @@ export function resolveFocusedWindowInfo(snapshot, procReader = {}) {
 
   let exeBase = '';
   let commBase = '';
-  if (pid > 0) {
-    if (typeof procReader.readExeTarget === 'function') {
-      exeBase = extractExeBasename(procReader.readExeTarget(pid));
+  let commLoaded = false;
+  const loadComm = () => {
+    if (commLoaded) {
+      return commBase;
     }
-    if (typeof procReader.readComm === 'function') {
-      const rawComm = procReader.readComm(pid);
+    commLoaded = true;
+    if (pid > 0 && typeof reader.readComm === 'function') {
+      const rawComm = reader.readComm(pid);
       commBase = typeof rawComm === 'string' ? rawComm.trim() : '';
     }
-  }
+    return commBase;
+  };
 
-  const processName = exeBase || commBase || '';
+  if (pid > 0 && typeof reader.readExeTarget === 'function') {
+    exeBase = extractExeBasename(reader.readExeTarget(pid));
+  }
 
   const pickUsable = (candidate) => {
     const sanitized = sanitizeAppName(candidate);
@@ -280,6 +295,13 @@ export function resolveFocusedWindowInfo(snapshot, procReader = {}) {
       }
     }
   }
+
+  // Lazily read `/proc/<pid>/comm` only when `/proc/<pid>/exe` was unavailable
+  // or steps 1 & 2 failed to identify an application name.
+  if (!exeBase || !appName) {
+    loadComm();
+  }
+  const processName = exeBase || commBase || '';
 
   // 3. Fallback to `/proc/<pid>/comm` if `/proc/<pid>/exe` was unreadable and
   //    window metadata yielded nothing.

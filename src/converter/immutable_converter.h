@@ -120,9 +120,9 @@ class ImmutableConverter : public ImmutableConverterInterface {
 
   bool MakeLattice(const ConversionOptions& options, Segments* segments,
                    Lattice* lattice) const;
-  bool MakeLatticeNodesForHistorySegments(const Segments& segments,
-                                          const ConversionOptions& options,
-                                          Lattice* lattice) const;
+  bool MakeLatticeNodesForHistorySegments(
+      const Segments& segments, const ConversionOptions& options,
+      const AtomicSpanConstraint& constraint, Lattice* lattice) const;
   void MakeLatticeNodesForConversionSegments(
       const Segments& segments, const ConversionOptions& options,
       absl::string_view history_key, const AtomicSpanConstraint& constraint,

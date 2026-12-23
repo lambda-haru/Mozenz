@@ -32,6 +32,7 @@ class MozcIPCClient : public MozcClientInterface {
   void set_client_capability(
       const mozc::commands::Capability& capability) override;
   bool SyncData() override;
+  bool ReloadConfig() override;
   bool LaunchTool(const std::string& mode, std::string_view arg) override;
   bool LaunchToolWithProtoBuf(const mozc::commands::Output& output) override;
 

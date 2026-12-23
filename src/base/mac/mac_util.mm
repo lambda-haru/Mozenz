@@ -340,50 +340,81 @@ bool MacUtil::GetFrontmostWindowNameAndOwner(std::string *name, std::string *own
   return false;
 }
 
+bool MacUtil::GetFrontmostWindowInfo(pid_t preferred_pid, uint32_t *window_id,
+                                     std::string *name, std::string *owner) {
+  @autoreleasepool {
+    if (window_id != nullptr) {
+      *window_id = 0;
+    }
+    scoped_cftyperef<CFArrayRef> window_list(::CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+        kCGNullWindowID));
+    if (!window_list.get()) {
+      return false;
+    }
+    const CFIndex window_count = CFArrayGetCount(window_list.get());
+    bool found_name_owner = false;
+    bool found_window_id = (window_id == nullptr);
+    for (CFIndex i = 0; i < window_count; ++i) {
+      const NSDictionary *window_data =
+          (__bridge NSDictionary *)CFArrayGetValueAtIndex(window_list.get(), i);
+      if ([[window_data objectForKey:(__bridge id)kCGWindowSharingState] intValue] ==
+          kCGWindowSharingNone) {
+        continue;
+      }
+      NSNumber *window_layer =
+          [window_data objectForKey:(__bridge id)kCGWindowLayer];
+      if (window_layer == nil || [window_layer intValue] != kCGNormalWindowLevel) {
+        continue;
+      }
+      NSString *window_name =
+          [window_data objectForKey:(__bridge id)kCGWindowName];
+      NSString *owner_name =
+          [window_data objectForKey:(__bridge id)kCGWindowOwnerName];
+      if (window_name != nil && owner_name != nil &&
+          [window_name isEqualToString:@""] &&
+          [owner_name isEqualToString:@"Google Chrome"]) {
+        continue;
+      }
+      if (!found_name_owner && name != nullptr && owner != nullptr &&
+          window_name != nil && owner_name != nil) {
+        name->assign([window_name UTF8String]);
+        owner->assign([owner_name UTF8String]);
+        found_name_owner = true;
+      }
+      if (!found_window_id) {
+        NSNumber *window_number =
+            [window_data objectForKey:(__bridge id)kCGWindowNumber];
+        const uint32_t win_id =
+            window_number != nil ? [window_number unsignedIntValue] : 0;
+        if (win_id != 0) {
+          if (preferred_pid <= 0) {
+            *window_id = win_id;
+            found_window_id = true;
+          } else {
+            NSNumber *owner_pid =
+                [window_data objectForKey:(__bridge id)kCGWindowOwnerPID];
+            if (owner_pid != nil &&
+                static_cast<pid_t>([owner_pid intValue]) == preferred_pid) {
+              *window_id = win_id;
+              found_window_id = true;
+            }
+          }
+        }
+      }
+      if ((found_name_owner || name == nullptr || owner == nullptr) &&
+          found_window_id) {
+        break;
+      }
+    }
+    return found_name_owner;
+  }
+}
+
 uint32_t MacUtil::GetFrontmostWindowId(pid_t preferred_pid) {
-  scoped_cftyperef<CFArrayRef> window_list(::CGWindowListCopyWindowInfo(
-      kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
-  if (!window_list.get()) {
-    return 0;
-  }
-  const CFIndex window_count = CFArrayGetCount(window_list.get());
-  uint32_t fallback_win_id = 0;
-  for (CFIndex i = 0; i < window_count; ++i) {
-    const NSDictionary *window_data =
-        static_cast<const NSDictionary *>(CFArrayGetValueAtIndex(window_list.get(), i));
-    if ([[window_data objectForKey:(id)kCGWindowSharingState] intValue] == kCGWindowSharingNone) {
-      continue;
-    }
-    NSNumber *window_layer = [window_data objectForKey:(id)kCGWindowLayer];
-    if (window_layer == nil || [window_layer intValue] != kCGNormalWindowLevel) {
-      continue;
-    }
-    NSNumber *window_number = [window_data objectForKey:(id)kCGWindowNumber];
-    if (window_number == nil) {
-      continue;
-    }
-    const uint32_t win_id = [window_number unsignedIntValue];
-    if (win_id == 0) {
-      continue;
-    }
-    NSString *window_name = [window_data objectForKey:(id)kCGWindowName];
-    NSString *owner_name = [window_data objectForKey:(id)kCGWindowOwnerName];
-    if (window_name != nil && owner_name != nil && [window_name isEqualToString:@""] &&
-        [owner_name isEqualToString:@"Google Chrome"]) {
-      continue;
-    }
-    if (preferred_pid <= 0) {
-      return win_id;
-    }
-    NSNumber *owner_pid = [window_data objectForKey:(id)kCGWindowOwnerPID];
-    if (owner_pid != nil && static_cast<pid_t>([owner_pid intValue]) == preferred_pid) {
-      return win_id;
-    }
-    if (fallback_win_id == 0) {
-      fallback_win_id = win_id;
-    }
-  }
-  return fallback_win_id;
+  uint32_t win_id = 0;
+  GetFrontmostWindowInfo(preferred_pid, &win_id, nullptr, nullptr);
+  return win_id;
 }
 
 bool MacUtil::IsSuppressSuggestionWindow(const std::string &name, const std::string &owner) {

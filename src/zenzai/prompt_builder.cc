@@ -81,24 +81,27 @@ std::string SanitizeSingleLineField(absl::string_view text) {
 }  // namespace
 
 PromptVersion ParsePromptVersion(absl::string_view version_str) {
-  const std::string lower = absl::AsciiStrToLower(version_str);
-  if (lower == "v1" || lower == "1") {
+  if (absl::EqualsIgnoreCase(version_str, "v1") || version_str == "1") {
     return PromptVersion::kV1;
   }
-  if (lower == "v2" || lower == "2" || lower == "v2.5") {
+  if (absl::EqualsIgnoreCase(version_str, "v2") || version_str == "2" ||
+      absl::EqualsIgnoreCase(version_str, "v2.5")) {
     return PromptVersion::kV2;
   }
   return PromptVersion::kV3;
 }
 
 std::string ReadingToKatakana(absl::string_view reading) {
-  std::string clean = StripZenzaiControlTokens(reading);
+  const std::string clean = StripZenzaiControlTokens(reading);
   std::string full_kana = japanese::HalfWidthKatakanaToFullWidthKatakana(clean);
-  std::string katakana = japanese::HiraganaToKatakana(full_kana);
-  return katakana;
+  return japanese::HiraganaToKatakana(full_kana);
 }
 
 bool ContainsZenzaiControlToken(absl::string_view text) {
+  // U+EE00..U+EE07 in UTF-8 are 3-byte sequences: EE B8 80..87.
+  if (text.find('\xEE') == absl::string_view::npos) {
+    return false;
+  }
   for (ConstChar32Iterator iter(text); !iter.Done(); iter.Next()) {
     const char32_t cp = iter.Get();
     if (cp >= kPuaStart && cp <= kPuaEnd) {
@@ -109,6 +112,9 @@ bool ContainsZenzaiControlToken(absl::string_view text) {
 }
 
 std::string StripZenzaiControlTokens(absl::string_view text) {
+  if (text.find('\xEE') == absl::string_view::npos) {
+    return std::string(text);
+  }
   std::string out;
   out.reserve(text.size());
   for (ConstChar32Iterator iter(text); !iter.Done(); iter.Next()) {

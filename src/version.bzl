@@ -29,7 +29,7 @@
 
 MAJOR = 2
 
-MINOR = 1
+MINOR = 2
 
 # BUILD number used for the OSS version.
 BUILD_OSS = 1

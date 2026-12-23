@@ -30,6 +30,7 @@
 #include "config/gru_config.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -41,11 +42,18 @@
 #include <sstream>
 #include <string>
 #include <system_error>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
 #include "absl/base/no_destructor.h"
+#include "absl/container/flat_hash_map.h"
+#include "absl/container/flat_hash_set.h"
 #include "absl/log/log.h"
 #include "absl/strings/ascii.h"
 #include "absl/strings/match.h"
@@ -72,8 +80,140 @@ bool IsInTestEnvironment() {
   return test_tmpdir != nullptr && test_tmpdir[0] != '\0';
 }
 
+bool PathExists(const std::string& path) {
+  if (path.empty()) {
+    return false;
+  }
+  std::error_code ec;
+  return std::filesystem::exists(path, ec) && !ec;
+}
+
+int64_t GetCurrentProcessId() {
+#if defined(_WIN32)
+  return static_cast<int64_t>(_getpid());
+#else
+  return static_cast<int64_t>(getpid());
+#endif
+}
+
+std::string MakeUniqueTempPath(const std::string& base_path) {
+  static std::atomic<uint64_t> seq{0};
+  const uint64_t id = seq.fetch_add(1, std::memory_order_relaxed);
+  return absl::StrCat(base_path, ".tmp.", GetCurrentProcessId(), ".", id);
+}
+
+absl::Mutex& GetConfigFileMutex() {
+  static absl::NoDestructor<absl::Mutex> mutex;
+  return *mutex;
+}
+
+bool WriteFileAtomicallyLocked(const std::string& path,
+                               absl::string_view content) {
+  if (path.empty()) {
+    return false;
+  }
+  std::error_code ec;
+  const auto parent = std::filesystem::path(path).parent_path();
+  if (!parent.empty() && !PathExists(parent.string())) {
+    std::filesystem::create_directories(parent, ec);
+  }
+  const std::string tmp_path = MakeUniqueTempPath(path);
+  {
+    std::ofstream ofs(tmp_path, std::ios::trunc);
+    if (!ofs.is_open()) {
+      return false;
+    }
+    ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
+    ofs.flush();
+    if (!ofs.good()) {
+      ofs.close();
+      std::error_code rm_ec;
+      std::filesystem::remove(tmp_path, rm_ec);
+      return false;
+    }
+  }
+  std::filesystem::rename(tmp_path, path, ec);
+  if (ec) {
+    std::error_code rm_ec;
+    std::filesystem::remove(tmp_path, rm_ec);
+    return false;
+  }
+  return true;
+}
+
+std::string SanitizeIniSingleLine(absl::string_view input) {
+  std::string out;
+  out.reserve(input.size());
+  for (char c : input) {
+    if (c == '\r' || c == '\n') {
+      continue;
+    }
+    out.push_back(c);
+  }
+  return out;
+}
+
+std::string SanitizeIniKeyboardRows(absl::string_view input) {
+  std::string out;
+  out.reserve(input.size());
+  bool prev_sep = false;
+  for (char c : input) {
+    if (c == '\r' || c == '\n') {
+      if (!prev_sep && !out.empty()) {
+        out.push_back('|');
+        prev_sep = true;
+      }
+      continue;
+    }
+    out.push_back(c);
+    prev_sep = (c == '|');
+  }
+  while (!out.empty() && out.back() == '|') {
+    out.pop_back();
+  }
+  return out;
+}
+
+std::string EscapeJsonString(absl::string_view input) {
+  std::string out;
+  out.reserve(input.size());
+  for (unsigned char c : input) {
+    switch (c) {
+      case '"':
+        out.append("\\\"");
+        break;
+      case '\\':
+        out.append("\\\\");
+        break;
+      case '\n':
+        out.append("\\n");
+        break;
+      case '\r':
+        out.append("\\r");
+        break;
+      case '\t':
+        out.append("\\t");
+        break;
+      default:
+        if (c < 0x20) {
+          out.append(absl::StrFormat("\\u%04x", static_cast<unsigned int>(c)));
+        } else {
+          out.push_back(static_cast<char>(c));
+        }
+        break;
+    }
+  }
+  return out;
+}
+
+bool IsBuiltinPresetName(absl::string_view name) {
+  return name == "business" || name == "coding" || name == "casual" ||
+         name == "creative" || name == "instant";
+}
+
 std::string ExpandTilde(const std::string& path) {
-  if (!path.empty() && path[0] == '~') {
+  if (!path.empty() && path[0] == '~' &&
+      (path.size() == 1 || path[1] == '/' || path[1] == '\\')) {
     if (const char* home = std::getenv("HOME")) {
       return std::string(home) + path.substr(1);
     }
@@ -196,24 +336,32 @@ void MigrateLegacyFilesOnce() {
       }
     }
 
-    // Self-heal any corrupted double-profile filenames (e.g. grumodel_user_business_business.bin)
+    // Self-heal any corrupted double-profile GRU user model filenames
+    // (e.g. grumodel_user_business_business.bin).
     for (const auto& udir : user_dirs) {
-      if (!std::filesystem::exists(udir, ec)) continue;
-      for (const auto& entry : std::filesystem::directory_iterator(udir, ec)) {
-        if (ec) break;
-        if (!entry.is_regular_file(ec)) continue;
+      if (!PathExists(udir)) continue;
+      std::error_code dir_ec;
+      for (const auto& entry :
+           std::filesystem::directory_iterator(udir, dir_ec)) {
+        if (dir_ec) break;
+        std::error_code op_ec;
+        if (!entry.is_regular_file(op_ec) || op_ec) continue;
         const std::string fname = entry.path().filename().string();
-        for (const char* kp : {"default", "business", "coding", "casual", "creative", "instant"}) {
+        if (!absl::StartsWith(fname, "grumodel_user_")) continue;
+        for (const char* kp : {"default", "business", "coding", "casual",
+                               "creative", "instant"}) {
           const std::string dbl = std::string("_") + kp + "_" + kp + ".bin";
           if (absl::EndsWith(fname, dbl)) {
-            const std::string correct_fname = (std::string(kp) == "default")
-                                                  ? "grumodel_user.bin"
-                                                  : ("grumodel_user_" + std::string(kp) + ".bin");
-            const std::string correct_path = FileUtil::JoinPath(udir, correct_fname);
-            if (!std::filesystem::exists(correct_path, ec)) {
-              std::filesystem::rename(entry.path(), correct_path, ec);
+            const std::string correct_fname =
+                (std::string(kp) == "default")
+                    ? "grumodel_user.bin"
+                    : ("grumodel_user_" + std::string(kp) + ".bin");
+            const std::string correct_path =
+                FileUtil::JoinPath(udir, correct_fname);
+            if (!PathExists(correct_path)) {
+              std::filesystem::rename(entry.path(), correct_path, op_ec);
             } else {
-              std::filesystem::remove(entry.path(), ec);
+              std::filesystem::remove(entry.path(), op_ec);
             }
             break;
           }
@@ -231,7 +379,7 @@ std::string GruConfigManager::GetDefaultDataFilePath(
   const auto dirs = GetCandidateModelSearchDirs();
   for (const auto& dir : dirs) {
     const std::string p = FileUtil::JoinPath(dir, filename);
-    if (std::filesystem::exists(p)) {
+    if (PathExists(p)) {
       return p;
     }
   }
@@ -251,26 +399,26 @@ std::string GruConfigManager::ResolveDataFilePath(
   MigrateLegacyFilesOnce();
   if (!user_specified.empty()) {
     const std::string expanded = ExpandTilde(user_specified);
-    if (std::filesystem::exists(expanded)) {
+    if (PathExists(expanded)) {
       return expanded;
     }
     if (std::filesystem::path(expanded).is_relative()) {
       for (const auto& dir : GetCandidateModelSearchDirs()) {
         const std::string p = FileUtil::JoinPath(dir, expanded);
-        if (std::filesystem::exists(p)) return p;
+        if (PathExists(p)) return p;
       }
       for (const auto& dev_prefix :
            {"models", "../models", "gru_scorer", "../gru_scorer"}) {
         const std::string p = FileUtil::JoinPath(dev_prefix, expanded);
-        if (std::filesystem::exists(p)) return p;
+        if (PathExists(p)) return p;
       }
     }
     if (const char* test_srcdir = std::getenv("TEST_SRCDIR")) {
       std::string p = FileUtil::JoinPath(test_srcdir, user_specified);
-      if (std::filesystem::exists(p)) return p;
+      if (PathExists(p)) return p;
       p = FileUtil::JoinPath(
           test_srcdir, FileUtil::JoinPath("_main", user_specified));
-      if (std::filesystem::exists(p)) return p;
+      if (PathExists(p)) return p;
     }
     return "";
   }
@@ -278,7 +426,7 @@ std::string GruConfigManager::ResolveDataFilePath(
   // 1. System model directories and user profile directories
   for (const auto& dir : GetCandidateModelSearchDirs()) {
     const std::string p = FileUtil::JoinPath(dir, default_filename);
-    if (std::filesystem::exists(p)) return p;
+    if (PathExists(p)) return p;
   }
 
   // 2. Known local development paths & runfiles
@@ -296,16 +444,16 @@ std::string GruConfigManager::ResolveDataFilePath(
         fname,
     };
     for (const auto& p : dev_paths) {
-      if (std::filesystem::exists(p)) return p;
+      if (PathExists(p)) return p;
     }
 
     if (const char* test_srcdir = std::getenv("TEST_SRCDIR")) {
       std::string p = FileUtil::JoinPath(
           test_srcdir, FileUtil::JoinPath("_main/gru_scorer", fname));
-      if (std::filesystem::exists(p)) return p;
+      if (PathExists(p)) return p;
       p = FileUtil::JoinPath(
           test_srcdir, FileUtil::JoinPath("gru_scorer", fname));
-      if (std::filesystem::exists(p)) return p;
+      if (PathExists(p)) return p;
     }
   }
 
@@ -318,15 +466,15 @@ std::string GruConfigManager::ResolveConfigFilePath(
   MigrateLegacyFilesOnce();
   if (!user_specified.empty()) {
     const std::string expanded = ExpandTilde(user_specified);
-    if (std::filesystem::exists(expanded)) {
+    if (PathExists(expanded)) {
       return expanded;
     }
     if (const char* test_srcdir = std::getenv("TEST_SRCDIR")) {
       std::string p = FileUtil::JoinPath(test_srcdir, user_specified);
-      if (std::filesystem::exists(p)) return p;
+      if (PathExists(p)) return p;
       p = FileUtil::JoinPath(
           test_srcdir, FileUtil::JoinPath("_main", user_specified));
-      if (std::filesystem::exists(p)) return p;
+      if (PathExists(p)) return p;
     }
     return expanded;
   }
@@ -335,14 +483,14 @@ std::string GruConfigManager::ResolveConfigFilePath(
     const std::string test_profile_dir = SystemUtil::GetUserProfileDirectory();
     if (!test_profile_dir.empty()) {
       std::error_code ec;
-      bool dir_usable = std::filesystem::exists(test_profile_dir, ec);
+      bool dir_usable = PathExists(test_profile_dir);
       if (!dir_usable) {
         dir_usable = std::filesystem::create_directories(test_profile_dir, ec);
       }
       if (dir_usable) {
         const std::string test_cfg =
             FileUtil::JoinPath(test_profile_dir, "mozenz_config.ini");
-        if (allow_in_test || std::filesystem::exists(test_cfg)) {
+        if (allow_in_test || PathExists(test_cfg)) {
           return test_cfg;
         }
       }
@@ -351,13 +499,10 @@ std::string GruConfigManager::ResolveConfigFilePath(
       if (test_tmpdir[0] != '\0') {
         const std::string test_cfg =
             FileUtil::JoinPath(test_tmpdir, "mozenz_config.ini");
-        if (allow_in_test || std::filesystem::exists(test_cfg)) {
+        if (allow_in_test || PathExists(test_cfg)) {
           return test_cfg;
         }
       }
-    }
-    if (!allow_in_test) {
-      return "";
     }
     return "";
   }
@@ -365,7 +510,7 @@ std::string GruConfigManager::ResolveConfigFilePath(
   const auto dirs = GetUserProfileCandidateDirs();
   for (const auto& dir : dirs) {
     const std::string p = FileUtil::JoinPath(dir, "mozenz_config.ini");
-    if (std::filesystem::exists(p)) {
+    if (PathExists(p)) {
       return p;
     }
   }
@@ -386,7 +531,7 @@ std::string GruConfigManager::ResolveUserModelFilePath(
     const std::string test_profile_dir = SystemUtil::GetUserProfileDirectory();
     if (!test_profile_dir.empty()) {
       std::error_code ec;
-      if (std::filesystem::exists(test_profile_dir, ec) ||
+      if (PathExists(test_profile_dir) ||
           std::filesystem::create_directories(test_profile_dir, ec)) {
         return FileUtil::JoinPath(test_profile_dir, "grumodel_user.bin");
       }
@@ -400,7 +545,7 @@ std::string GruConfigManager::ResolveUserModelFilePath(
   const auto dirs = GetUserProfileCandidateDirs();
   for (const auto& dir : dirs) {
     const std::string p = FileUtil::JoinPath(dir, "grumodel_user.bin");
-    if (std::filesystem::exists(p)) {
+    if (PathExists(p)) {
       return p;
     }
   }
@@ -415,9 +560,7 @@ namespace {
 std::string ResolveProfileBinaryFilePath(const std::string& profile_name,
                                          const std::string& user_specified,
                                          absl::string_view default_stem) {
-  const std::string prof = (profile_name.empty() || profile_name == "default")
-                               ? "default"
-                               : profile_name;
+  const std::string prof = GruConfigManager::SanitizeProfileName(profile_name);
   const std::string default_filename =
       (prof == "default") ? absl::StrCat(default_stem, ".bin")
                           : absl::StrCat(default_stem, "_", prof, ".bin");
@@ -427,7 +570,7 @@ std::string ResolveProfileBinaryFilePath(const std::string& profile_name,
       const std::string test_profile_dir = SystemUtil::GetUserProfileDirectory();
       if (!test_profile_dir.empty()) {
         std::error_code ec;
-        if (std::filesystem::exists(test_profile_dir, ec) ||
+        if (PathExists(test_profile_dir) ||
             std::filesystem::create_directories(test_profile_dir, ec)) {
           return FileUtil::JoinPath(test_profile_dir, default_filename);
         }
@@ -441,7 +584,7 @@ std::string ResolveProfileBinaryFilePath(const std::string& profile_name,
     const auto dirs = GetUserProfileCandidateDirs();
     for (const auto& dir : dirs) {
       const std::string p = FileUtil::JoinPath(dir, default_filename);
-      if (std::filesystem::exists(p)) {
+      if (PathExists(p)) {
         return p;
       }
     }
@@ -512,25 +655,25 @@ std::string GruConfigManager::ResolveZenzaiModelFilePath(
   MigrateLegacyFilesOnce();
   if (!user_specified.empty()) {
     const std::string expanded = ExpandTilde(user_specified);
-    if (std::filesystem::exists(expanded)) {
+    if (PathExists(expanded)) {
       return expanded;
     }
     if (std::filesystem::path(expanded).is_relative()) {
       for (const auto& dir : GetCandidateModelSearchDirs()) {
         const std::string p = FileUtil::JoinPath(dir, expanded);
-        if (std::filesystem::exists(p)) return p;
+        if (PathExists(p)) return p;
       }
       for (const auto& dev_prefix : {"models", "../models"}) {
         const std::string p = FileUtil::JoinPath(dev_prefix, expanded);
-        if (std::filesystem::exists(p)) return p;
+        if (PathExists(p)) return p;
       }
     }
     if (const char* test_srcdir = std::getenv("TEST_SRCDIR")) {
       std::string p = FileUtil::JoinPath(test_srcdir, user_specified);
-      if (std::filesystem::exists(p)) return p;
+      if (PathExists(p)) return p;
       p = FileUtil::JoinPath(
           test_srcdir, FileUtil::JoinPath("_main", user_specified));
-      if (std::filesystem::exists(p)) return p;
+      if (PathExists(p)) return p;
     }
     return "";
   }
@@ -548,11 +691,11 @@ std::string GruConfigManager::ResolveZenzaiModelFilePath(
   for (const char* fname : kDefaultZenzaiModels) {
     for (const auto& dir : GetCandidateModelSearchDirs()) {
       const std::string p = FileUtil::JoinPath(dir, fname);
-      if (std::filesystem::exists(p)) return p;
+      if (PathExists(p)) return p;
     }
     for (const auto& dev_prefix : {"models", "../models"}) {
       const std::string p = FileUtil::JoinPath(dev_prefix, fname);
-      if (std::filesystem::exists(p)) return p;
+      if (PathExists(p)) return p;
     }
   }
   return "";
@@ -576,19 +719,108 @@ std::string GruConfigManager::ResolveProfileUserModelFilePath(
 
 namespace {
 
-struct ActiveProfileCacheState {
+struct ConfigCacheState {
   absl::Mutex mutex;
   absl::Time last_check_time = absl::InfinitePast();
   int64_t last_mtime = -1;
+  std::string last_explicit_arg;
   std::string last_path;
   GruPenaltyConfig cached_root_config;
+  absl::flat_hash_set<std::string> ensured_paths;
+  absl::flat_hash_set<std::string> explicit_root_keys;
+  bool all_keys_explicit = false;
   std::string active_profile = "default";
+  std::string parsed_app_map_source;
+  std::vector<std::pair<std::string, std::string>> parsed_app_rules;
   bool has_cached = false;
 };
 
-ActiveProfileCacheState& GetActiveProfileCacheState() {
-  static absl::NoDestructor<ActiveProfileCacheState> state;
+ConfigCacheState& GetConfigCacheState() {
+  static absl::NoDestructor<ConfigCacheState> state;
   return *state;
+}
+
+void RefreshParsedAppRulesLocked(ConfigCacheState& state) {
+  if (state.parsed_app_map_source == state.cached_root_config.app_profile_map &&
+      !state.parsed_app_rules.empty()) {
+    return;
+  }
+  state.parsed_app_map_source = state.cached_root_config.app_profile_map;
+  state.parsed_app_rules.clear();
+  for (absl::string_view pair : absl::StrSplit(
+           state.parsed_app_map_source, ',', absl::SkipEmpty())) {
+    std::pair<absl::string_view, absl::string_view> kv =
+        absl::StrSplit(pair, absl::MaxSplits(':', 1));
+    const absl::string_view key = absl::StripAsciiWhitespace(kv.first);
+    const absl::string_view val = absl::StripAsciiWhitespace(kv.second);
+    if (!key.empty() && !val.empty()) {
+      state.parsed_app_rules.emplace_back(
+          absl::AsciiStrToLower(key),
+          GruConfigManager::SanitizeProfileName(val));
+    }
+  }
+}
+
+GruPenaltyConfig ParseConfigFileInternal(
+    const std::string& path,
+    const GruPenaltyConfig& base_config,
+    absl::flat_hash_set<std::string>* out_root_keys);
+
+void EnsureConfigCacheUpdatedLocked(ConfigCacheState& state,
+                                    const std::string& explicit_config_path,
+                                    bool force_mtime_check) {
+  const absl::Time now = absl::Now();
+  const bool in_test = IsInTestEnvironment();
+  if (!in_test && state.has_cached && !force_mtime_check &&
+      explicit_config_path == state.last_explicit_arg &&
+      (now - state.last_check_time) < absl::Seconds(1)) {
+    return;
+  }
+
+  state.last_check_time = now;
+  state.last_explicit_arg = explicit_config_path;
+
+  const std::string path =
+      GruConfigManager::ResolveConfigFilePath(explicit_config_path,
+                                              /*allow_in_test=*/false);
+  if (path.empty()) {
+    state.last_path.clear();
+    state.last_mtime = -1;
+    state.cached_root_config = GruPenaltyConfig();
+    state.explicit_root_keys.clear();
+    state.all_keys_explicit = false;
+    GruConfigManager::ApplyEnvOverrides(&state.cached_root_config);
+    state.active_profile = GruConfigManager::SanitizeProfileName(
+        state.cached_root_config.current_profile);
+    RefreshParsedAppRulesLocked(state);
+    state.has_cached = true;
+    return;
+  }
+
+  int64_t mtime = GruConfigManager::GetFileMtime(path);
+  const bool need_ensure =
+      (mtime == 0) || (state.ensured_paths.find(path) == state.ensured_paths.end()) ||
+      (state.has_cached && path == state.last_path && mtime != state.last_mtime);
+  if (need_ensure) {
+    GruConfigManager::EnsureConfigFileExists(path);
+    state.ensured_paths.insert(path);
+    mtime = GruConfigManager::GetFileMtime(path);
+  }
+
+  if (in_test || !state.has_cached || path != state.last_path ||
+      mtime != state.last_mtime) {
+    state.last_path = path;
+    state.last_mtime = mtime;
+    state.explicit_root_keys.clear();
+    state.all_keys_explicit = false;
+    state.cached_root_config = ParseConfigFileInternal(
+        path, GruPenaltyConfig(), &state.explicit_root_keys);
+    GruConfigManager::ApplyEnvOverrides(&state.cached_root_config);
+    state.active_profile = GruConfigManager::SanitizeProfileName(
+        state.cached_root_config.current_profile);
+    RefreshParsedAppRulesLocked(state);
+    state.has_cached = true;
+  }
 }
 
 constexpr size_t kMaxWindowProfileEntries = 1024;
@@ -596,8 +828,8 @@ constexpr size_t kMaxWindowProfileEntries = 1024;
 struct WindowProfileStoreState {
   absl::Mutex mutex;
   std::list<std::string> lru_order;
-  std::unordered_map<std::string,
-                     std::pair<std::string, std::list<std::string>::iterator>>
+  absl::flat_hash_map<std::string,
+                      std::pair<std::string, std::list<std::string>::iterator>>
       entries;
 };
 
@@ -620,8 +852,22 @@ bool IsProfileAvailableForConfig(const GruPenaltyConfig& root_config,
   if (root_config.profiles.count(profile_name) > 0) {
     return true;
   }
-  const auto builtins = GruConfigManager::GetBuiltinDefaultProfiles(root_config);
-  return builtins.count(profile_name) > 0;
+  return IsBuiltinPresetName(profile_name);
+}
+
+void ClearWindowProfileOverridesForProfile(absl::string_view profile_name) {
+  const std::string sanitized =
+      GruConfigManager::SanitizeProfileName(profile_name);
+  auto& store = GetWindowProfileStoreState();
+  absl::MutexLock lock(store.mutex);
+  for (auto it = store.entries.begin(); it != store.entries.end();) {
+    if (it->second.first == sanitized) {
+      store.lru_order.erase(it->second.second);
+      store.entries.erase(it++);
+    } else {
+      ++it;
+    }
+  }
 }
 
 }  // namespace
@@ -660,60 +906,73 @@ std::string GruConfigManager::ResolveProfileHistoryFileName(
 }
 
 void GruConfigManager::InvalidateConfigCache() {
-  auto& state = GetActiveProfileCacheState();
+  auto& state = GetConfigCacheState();
   absl::MutexLock lock(state.mutex);
   state.last_check_time = absl::InfinitePast();
   state.last_mtime = -1;
+  state.last_explicit_arg.clear();
+  state.ensured_paths.clear();
+  state.explicit_root_keys.clear();
+  state.all_keys_explicit = false;
+  state.parsed_app_map_source.clear();
+  state.parsed_app_rules.clear();
   state.has_cached = false;
+}
+
+GruPenaltyConfig GruConfigManager::GetCachedRootConfig(
+    const std::string& explicit_config_path,
+    bool force_mtime_check) {
+  auto& state = GetConfigCacheState();
+  absl::MutexLock lock(state.mutex);
+  EnsureConfigCacheUpdatedLocked(state, explicit_config_path,
+                                 force_mtime_check);
+  return state.cached_root_config;
 }
 
 ModeIndicatorProfileInfo GruConfigManager::ResolveModeIndicatorProfileInfo(
     const commands::Context* context,
     const std::string& explicit_config_path,
     bool force_mtime_check) {
-  auto& state = GetActiveProfileCacheState();
+  auto& state = GetConfigCacheState();
   absl::MutexLock lock(state.mutex);
+  EnsureConfigCacheUpdatedLocked(state, explicit_config_path,
+                                 force_mtime_check);
 
-  const std::string path =
-      ResolveConfigFilePath(explicit_config_path, /*allow_in_test=*/false);
-  if (path.empty()) {
-    if (state.has_cached && !state.last_path.empty()) {
-      state.cached_root_config = GruPenaltyConfig();
-      state.active_profile = "default";
-      state.last_path.clear();
-      state.last_mtime = -1;
-      state.has_cached = false;
-    }
-    state.cached_root_config = GruPenaltyConfig();
-    ApplyEnvOverrides(&state.cached_root_config);
-    state.active_profile =
-        SanitizeProfileName(state.cached_root_config.current_profile);
-    state.has_cached = true;
-  } else {
-    const absl::Time now = absl::Now();
-    if (!state.has_cached || path != state.last_path || force_mtime_check ||
-        (now - state.last_check_time) >= absl::Seconds(1)) {
-      state.last_check_time = now;
-      EnsureConfigFileExists(path);
-      const int64_t mtime = GetFileMtime(path);
-      if (!state.has_cached || path != state.last_path ||
-          mtime != state.last_mtime) {
-        state.last_path = path;
-        state.last_mtime = mtime;
-        state.cached_root_config = ParseConfigFile(path, GruPenaltyConfig());
-        ApplyEnvOverrides(&state.cached_root_config);
-        state.active_profile =
-            SanitizeProfileName(state.cached_root_config.current_profile);
-        state.has_cached = true;
+  const GruPenaltyConfig& root = state.cached_root_config;
+  std::string active = SanitizeProfileName(root.current_profile);
+  bool resolved_by_window = false;
+  if (root.enable_window_profile_memory) {
+    const std::string window_id = GetCurrentWindowId(context);
+    if (!window_id.empty()) {
+      const std::string win_prof = GetWindowProfileOverride(window_id);
+      if (!win_prof.empty() && IsProfileAvailableForConfig(root, win_prof)) {
+        active = win_prof;
+        resolved_by_window = true;
       }
     }
   }
-
-  state.active_profile =
-      ResolveActiveProfileForContext(state.cached_root_config, context);
+  if (!resolved_by_window && root.enable_app_profile_switching) {
+    const std::string app_name = GetCurrentApplicationName(context);
+    if (!app_name.empty()) {
+      const std::string lower_app = absl::AsciiStrToLower(app_name);
+      for (const auto& [lower_key, target_prof] : state.parsed_app_rules) {
+        if (root.deleted_profiles.count(target_prof) > 0) {
+          continue;
+        }
+        if (lower_app.find(lower_key) != std::string::npos) {
+          active = target_prof;
+          break;
+        }
+      }
+    }
+  }
+  if (active.empty() || root.deleted_profiles.count(active) > 0) {
+    active = "default";
+  }
+  state.active_profile = active;
   return ModeIndicatorProfileInfo{
       state.active_profile,
-      state.cached_root_config.show_profile_in_mode_indicator,
+      root.show_profile_in_mode_indicator,
   };
 }
 
@@ -752,10 +1011,14 @@ std::string GruConfigManager::ExtractAppNameFromExecutablePath(
 
 std::map<std::string, GruPenaltyConfig> GruConfigManager::GetBuiltinDefaultProfiles(
     const GruPenaltyConfig& base_config) {
+  GruPenaltyConfig clean_base = base_config;
+  clean_base.profiles.clear();
+  clean_base.deleted_profiles.clear();
+
   std::map<std::string, GruPenaltyConfig> map;
 
   // 1. Business profile: formal language, no emojis, strict katakana/alphabet, gentle learning
-  GruPenaltyConfig business = base_config;
+  GruPenaltyConfig business = clean_base;
   business.current_profile = "business";
   business.emoji_penalty = 30000.0;
   business.katakana_multiplier = 1.40;
@@ -764,10 +1027,10 @@ std::map<std::string, GruPenaltyConfig> GruConfigManager::GetBuiltinDefaultProfi
   business.online_learning_weight_decay = 0.00500;
   business.resegment_threshold = 800.0;
   business.zenzai_style = "丁寧なビジネス文書";
-  map["business"] = business;
+  map["business"] = std::move(business);
 
   // 2. Coding profile: programming, identifiers, low alphabet penalty, technical katakana, English fallback
-  GruPenaltyConfig coding = base_config;
+  GruPenaltyConfig coding = clean_base;
   coding.current_profile = "coding";
   coding.alphabet_multiplier = 1.00;
   coding.katakana_multiplier = 1.10;
@@ -777,36 +1040,36 @@ std::map<std::string, GruPenaltyConfig> GruConfigManager::GetBuiltinDefaultProfi
   coding.zenzai_topic = "プログラミング・技術";
   coding.enable_typo_context_detection = false;
   coding.typo_auto_fix_margin = 2400.0;
-  map["coding"] = coding;
+  map["coding"] = std::move(coding);
 
   // 3. Casual / SNS profile: relaxed emoji penalty, slangs, colloquial speech
-  GruPenaltyConfig casual = base_config;
+  GruPenaltyConfig casual = clean_base;
   casual.current_profile = "casual";
   casual.emoji_penalty = 0.0;
   casual.katakana_multiplier = 1.00;
   casual.hiragana_multiplier = 1.00;
   casual.online_learning_rate = 0.10000;
   casual.zenzai_style = "カジュアルな日常会話";
-  map["casual"] = casual;
+  map["casual"] = std::move(casual);
 
   // 4. Creative profile: literary nuance, higher GRU score weight, responsive resegmentation
-  GruPenaltyConfig creative = base_config;
+  GruPenaltyConfig creative = clean_base;
   creative.current_profile = "creative";
   creative.gru_score_weight = 1200.0;
   creative.resegment_threshold = 300.0;
   creative.katakana_multiplier = 1.20;
   creative.zenzai_style = "小説・文芸";
-  map["creative"] = creative;
+  map["creative"] = std::move(creative);
 
   // 5. Instant profile: extreme learning rate for immediate one-shot adaptation
-  GruPenaltyConfig instant = base_config;
+  GruPenaltyConfig instant = clean_base;
   instant.current_profile = "instant";
   instant.enable_instant_mode = true;
   instant.instant_learning_rate = 0.80;
   instant.instant_max_weight_delta = 2.0;
   instant.online_learning_rate = 0.80;
   instant.online_learning_mode = "output_only";
-  map["instant"] = instant;
+  map["instant"] = std::move(instant);
 
   return map;
 }
@@ -880,6 +1143,7 @@ bool GruConfigManager::DeleteProfile(
   }
   config->profiles.erase(prof);
   config->deleted_profiles.insert(prof);
+  ClearWindowProfileOverridesForProfile(prof);
   if (SanitizeProfileName(config->current_profile) == prof) {
     config->current_profile = "default";
   }
@@ -890,7 +1154,7 @@ bool GruConfigManager::DeleteProfile(
     std::vector<std::string> remaining;
     for (auto pair : pairs) {
       std::pair<absl::string_view, absl::string_view> kv =
-          absl::StrSplit(pair, ':');
+          absl::StrSplit(pair, absl::MaxSplits(':', 1));
       std::string key = std::string(absl::StripAsciiWhitespace(kv.first));
       std::string val = std::string(absl::StripAsciiWhitespace(kv.second));
       if (!key.empty() && !val.empty() && SanitizeProfileName(val) != prof) {
@@ -931,9 +1195,11 @@ bool GruConfigManager::DeleteProfile(
 GruPenaltyConfig GruConfigManager::GetEffectiveProfileConfig(
     const GruPenaltyConfig& root_config,
     const std::string& profile_name) {
-  if (profile_name.empty() || profile_name == "default" ||
-      root_config.deleted_profiles.count(profile_name) > 0) {
+  const std::string prof = SanitizeProfileName(profile_name);
+  if (prof == "default" || root_config.deleted_profiles.count(prof) > 0) {
     GruPenaltyConfig eff = root_config;
+    eff.profiles.clear();
+    eff.deleted_profiles.clear();
     eff.current_profile = "default";
     eff.gru_user_model_path = ResolveProfileUserModelFilePath("default", root_config.gru_user_model_path);
     eff.zenzai_user_ngram_path = ResolveProfileZenzaiNgramFilePath("default", root_config.zenzai_user_ngram_path);
@@ -941,10 +1207,12 @@ GruPenaltyConfig GruConfigManager::GetEffectiveProfileConfig(
   }
 
   GruPenaltyConfig eff = root_config;
-  eff.current_profile = profile_name;
+  eff.profiles.clear();
+  eff.deleted_profiles.clear();
+  eff.current_profile = prof;
 
   const auto builtin = GetBuiltinDefaultProfiles(root_config);
-  auto it_builtin = builtin.find(profile_name);
+  auto it_builtin = builtin.find(prof);
   if (it_builtin != builtin.end()) {
     const auto& p = it_builtin->second;
     eff.gru_score_weight = p.gru_score_weight;
@@ -976,10 +1244,10 @@ GruPenaltyConfig GruConfigManager::GetEffectiveProfileConfig(
     eff.typo_auto_fix_margin = p.typo_auto_fix_margin;
   }
 
-  auto it_custom = root_config.profiles.find(profile_name);
+  auto it_custom = root_config.profiles.find(prof);
   if (it_custom != root_config.profiles.end()) {
     const auto& p = it_custom->second;
-    if (p.gru_score_weight != 0.0) eff.gru_score_weight = p.gru_score_weight;
+    eff.gru_score_weight = p.gru_score_weight;
     eff.enable_auto_alpha = p.enable_auto_alpha;
     eff.katakana_multiplier = p.katakana_multiplier;
     eff.hiragana_multiplier = p.hiragana_multiplier;
@@ -1056,8 +1324,14 @@ GruPenaltyConfig GruConfigManager::GetEffectiveProfileConfig(
     eff.typo_custom_yoon_keys = p.typo_custom_yoon_keys;
   }
 
-  eff.gru_user_model_path = ResolveProfileUserModelFilePath(profile_name, root_config.gru_user_model_path);
-  eff.zenzai_user_ngram_path = ResolveProfileZenzaiNgramFilePath(profile_name, root_config.zenzai_user_ngram_path);
+  // Ensure explicit environment variable overrides take precedence even over
+  // built-in preset defaults when a non-default profile is resolved.
+  const std::string resolved_prof = eff.current_profile;
+  ApplyEnvOverrides(&eff);
+  eff.current_profile = resolved_prof;
+
+  eff.gru_user_model_path = ResolveProfileUserModelFilePath(prof, eff.gru_user_model_path);
+  eff.zenzai_user_ngram_path = ResolveProfileZenzaiNgramFilePath(prof, eff.zenzai_user_ngram_path);
   return eff;
 }
 
@@ -1119,19 +1393,21 @@ std::string GruConfigManager::DetectProfileFromApplication(
     return "";
   }
   std::string lower_app = absl::AsciiStrToLower(app_name);
-  std::vector<std::string_view> pairs =
+  std::vector<absl::string_view> pairs =
       absl::StrSplit(config.app_profile_map, ',', absl::SkipEmpty());
   for (auto pair : pairs) {
-    std::pair<std::string_view, std::string_view> kv = absl::StrSplit(pair, ':');
-    std::string key = std::string(absl::StripAsciiWhitespace(kv.first));
-    std::string val = std::string(absl::StripAsciiWhitespace(kv.second));
+    std::pair<absl::string_view, absl::string_view> kv =
+        absl::StrSplit(pair, absl::MaxSplits(':', 1));
+    absl::string_view key = absl::StripAsciiWhitespace(kv.first);
+    absl::string_view val = absl::StripAsciiWhitespace(kv.second);
     if (!key.empty() && !val.empty()) {
-      if (config.deleted_profiles.count(val) > 0) {
+      const std::string prof = SanitizeProfileName(val);
+      if (config.deleted_profiles.count(prof) > 0) {
         continue;
       }
       std::string lower_key = absl::AsciiStrToLower(key);
       if (lower_app.find(lower_key) != std::string::npos) {
-        return val;
+        return prof;
       }
     }
   }
@@ -1150,36 +1426,35 @@ bool GruConfigManager::IsCompositorOrProxyAppName(absl::string_view name) {
 
 std::string GruConfigManager::GetCurrentApplicationName(
     const commands::Context* context) {
-  std::string app_name;
+  auto is_usable_app = [](absl::string_view candidate) {
+    absl::string_view trimmed = absl::StripAsciiWhitespace(candidate);
+    return !trimmed.empty() && !IsCompositorOrProxyAppName(trimmed);
+  };
   if (context != nullptr) {
-    if (context->has_application_name() && !context->application_name().empty()) {
-      app_name = context->application_name();
+    if (context->has_application_name() &&
+        is_usable_app(context->application_name())) {
+      return context->application_name();
     }
-    if (app_name.empty()) {
-      for (const auto& feat : context->experimental_features()) {
-        if (absl::StartsWith(feat, "app:")) {
-          app_name = feat.substr(4);
-          break;
+    for (const auto& feat : context->experimental_features()) {
+      if (absl::StartsWith(feat, "app:")) {
+        absl::string_view cand = absl::string_view(feat).substr(4);
+        if (is_usable_app(cand)) {
+          return std::string(cand);
         }
       }
     }
   }
-  if (app_name.empty()) {
-    const char* env_app = getenv("MOZENZ_APP_NAME");
-    if (env_app && *env_app) {
-      app_name = env_app;
+  if (const char* env_app = getenv("MOZENZ_APP_NAME")) {
+    if (is_usable_app(env_app)) {
+      return env_app;
     }
   }
-  if (app_name.empty()) {
-    const char* mozc_app = getenv("MOZC_CURRENT_APP");
-    if (mozc_app && *mozc_app) {
-      app_name = mozc_app;
+  if (const char* mozc_app = getenv("MOZC_CURRENT_APP")) {
+    if (is_usable_app(mozc_app)) {
+      return mozc_app;
     }
   }
-  if (IsCompositorOrProxyAppName(app_name)) {
-    return "";
-  }
-  return app_name;
+  return "";
 }
 
 std::string GruConfigManager::GetCurrentWindowId(
@@ -1207,7 +1482,7 @@ std::string GruConfigManager::GetWindowProfileOverride(
   }
   auto& store = GetWindowProfileStoreState();
   absl::MutexLock lock(store.mutex);
-  auto it = store.entries.find(std::string(trimmed));
+  auto it = store.entries.find(trimmed);
   if (it == store.entries.end()) {
     return "";
   }
@@ -1224,11 +1499,10 @@ void GruConfigManager::SetWindowProfileOverride(
     return;
   }
   const std::string sanitized_prof = SanitizeProfileName(profile_name);
-  const std::string key(trimmed);
 
   auto& store = GetWindowProfileStoreState();
   absl::MutexLock lock(store.mutex);
-  auto it = store.entries.find(key);
+  auto it = store.entries.find(trimmed);
   if (it != store.entries.end()) {
     it->second.first = sanitized_prof;
     store.lru_order.splice(store.lru_order.begin(), store.lru_order,
@@ -1241,8 +1515,9 @@ void GruConfigManager::SetWindowProfileOverride(
     store.lru_order.pop_back();
     store.entries.erase(victim);
   }
+  std::string key(trimmed);
   store.lru_order.push_front(key);
-  store.entries.emplace(key,
+  store.entries.emplace(std::move(key),
                         std::make_pair(sanitized_prof, store.lru_order.begin()));
 }
 
@@ -1253,7 +1528,7 @@ bool GruConfigManager::ClearWindowProfileOverride(absl::string_view window_id) {
   }
   auto& store = GetWindowProfileStoreState();
   absl::MutexLock lock(store.mutex);
-  auto it = store.entries.find(std::string(trimmed));
+  auto it = store.entries.find(trimmed);
   if (it == store.entries.end()) {
     return false;
   }
@@ -1272,7 +1547,7 @@ void GruConfigManager::ClearWindowProfileOverridesByPrefix(
   for (auto it = store.entries.begin(); it != store.entries.end();) {
     if (absl::StartsWith(it->first, prefix)) {
       store.lru_order.erase(it->second.second);
-      it = store.entries.erase(it);
+      store.entries.erase(it++);
     } else {
       ++it;
     }
@@ -1346,10 +1621,11 @@ InlineCommandResult GruConfigManager::ExecuteInlineCommandCandidate(
       result.active_profile = new_profile;
     } else {
       root_config.current_profile = new_profile;
-      SaveConfig(root_config, config_path);
-      InvalidateConfigCache();
+      result.config_saved = SaveConfig(root_config, config_path);
+      if (result.config_saved) {
+        InvalidateConfigCache();
+      }
       result.handled = true;
-      result.config_saved = true;
       result.active_profile = new_profile;
     }
     if (out_root_config != nullptr) {
@@ -1392,10 +1668,11 @@ InlineCommandResult GruConfigManager::ExecuteInlineCommandCandidate(
         if (!window_id.empty()) {
           ClearWindowProfileOverride(window_id);
         }
-        SaveConfig(root_config, config_path);
-        InvalidateConfigCache();
+        result.config_saved = SaveConfig(root_config, config_path);
+        if (result.config_saved) {
+          InvalidateConfigCache();
+        }
         result.handled = true;
-        result.config_saved = true;
         result.active_profile = target_profile;
         if (out_root_config != nullptr) {
           *out_root_config = root_config;
@@ -1412,10 +1689,11 @@ InlineCommandResult GruConfigManager::ExecuteInlineCommandCandidate(
     const std::string active_prof =
         ResolveActiveProfileForContext(root_config, context);
     SetInstantModeEnabled(&root_config, active_prof, enable);
-    SaveConfig(root_config, config_path);
-    InvalidateConfigCache();
+    result.config_saved = SaveConfig(root_config, config_path);
+    if (result.config_saved) {
+      InvalidateConfigCache();
+    }
     result.handled = true;
-    result.config_saved = true;
     result.active_profile = active_prof;
     if (out_root_config != nullptr) {
       *out_root_config = root_config;
@@ -1436,10 +1714,11 @@ InlineCommandResult GruConfigManager::ExecuteInlineCommandCandidate(
           it != root_config.profiles.end()) {
         it->second.neural_engine_mode = mode_str;
       }
-      SaveConfig(root_config, config_path);
-      InvalidateConfigCache();
+      result.config_saved = SaveConfig(root_config, config_path);
+      if (result.config_saved) {
+        InvalidateConfigCache();
+      }
       result.handled = true;
-      result.config_saved = true;
       result.active_profile = active_prof;
       if (out_root_config != nullptr) {
         *out_root_config = root_config;
@@ -1458,33 +1737,45 @@ void GruConfigManager::AddOrUpdateAppProfileMapping(
   if (config == nullptr || app_name.empty() || profile_name.empty()) {
     return;
   }
-  std::string lower_app = absl::AsciiStrToLower(app_name);
-  std::vector<std::string_view> pairs =
+  std::string clean_app;
+  clean_app.reserve(app_name.size());
+  for (char c : absl::StripAsciiWhitespace(app_name)) {
+    if (c != ',' && c != ':' && c != '\r' && c != '\n') {
+      clean_app.push_back(c);
+    }
+  }
+  if (clean_app.empty()) {
+    return;
+  }
+  const std::string sanitized_prof = SanitizeProfileName(profile_name);
+  std::string lower_app = absl::AsciiStrToLower(clean_app);
+  std::vector<absl::string_view> pairs =
       absl::StrSplit(config->app_profile_map, ',', absl::SkipEmpty());
   std::vector<std::string> updated_pairs;
   bool found = false;
   for (auto pair : pairs) {
-    std::pair<std::string_view, std::string_view> kv = absl::StrSplit(pair, ':');
-    std::string key = std::string(absl::StripAsciiWhitespace(kv.first));
-    std::string val = std::string(absl::StripAsciiWhitespace(kv.second));
+    std::pair<absl::string_view, absl::string_view> kv =
+        absl::StrSplit(pair, absl::MaxSplits(':', 1));
+    absl::string_view key = absl::StripAsciiWhitespace(kv.first);
+    absl::string_view val = absl::StripAsciiWhitespace(kv.second);
     if (!key.empty()) {
       if (absl::AsciiStrToLower(key) == lower_app) {
-        updated_pairs.push_back(absl::StrCat(key, ":", profile_name));
+        updated_pairs.push_back(absl::StrCat(key, ":", sanitized_prof));
         found = true;
-      } else {
+      } else if (!val.empty()) {
         updated_pairs.push_back(absl::StrCat(key, ":", val));
       }
     }
   }
   if (!found) {
-    updated_pairs.push_back(absl::StrCat(app_name, ":", profile_name));
+    updated_pairs.push_back(absl::StrCat(clean_app, ":", sanitized_prof));
   }
   config->app_profile_map = absl::StrJoin(updated_pairs, ",");
   config->enable_app_profile_switching = true;
 }
 
 int64_t GruConfigManager::GetFileMtime(const std::string& path) {
-  if (path.empty() || !std::filesystem::exists(path)) {
+  if (!PathExists(path)) {
     return 0;
   }
   std::error_code ec;
@@ -1704,9 +1995,9 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
       config.enable_shift_immediate_japanese_return ? "true" : "false",
       config.live_conversion_length_threshold,
       config.live_conversion_excluded_hiragana_characters,
-      config.gru_model_path,
-      config.gru_chardata_path,
-      config.gru_user_model_path,
+      SanitizeIniSingleLine(config.gru_model_path),
+      SanitizeIniSingleLine(config.gru_chardata_path),
+      SanitizeIniSingleLine(config.gru_user_model_path),
       config.gru_score_weight,
       config.enable_auto_alpha ? "true" : "false",
       config.show_gru_score ? "true" : "false",
@@ -1718,7 +2009,7 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
       config.enable_resegmentation ? "true" : "false",
       config.resegment_threshold,
       config.enable_online_learning ? "true" : "false",
-      config.online_learning_mode,
+      SanitizeIniSingleLine(config.online_learning_mode),
       config.online_learning_rate,
       config.online_learning_weight_decay,
       config.online_learning_save_interval,
@@ -1726,14 +2017,15 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
       config.english_fallback_cost_threshold,
       config.english_fallback_min_word_length,
       config.enable_live_conversion_english_fallback ? "true" : "false",
-      absl::StrJoin(config.user_english_words, ", ").c_str(),
+      SanitizeIniSingleLine(absl::StrJoin(config.user_english_words, ", ")),
       config.enable_conversion_stats ? "true" : "false",
-      config.conversion_stats_path,
+      SanitizeIniSingleLine(config.conversion_stats_path),
       config.enable_conversion_history_log ? "true" : "false",
-      config.current_profile.empty() ? "default" : config.current_profile.c_str(),
+      config.current_profile.empty() ? "default"
+                                     : SanitizeProfileName(config.current_profile),
       config.enable_app_profile_switching ? "true" : "false",
       config.enable_window_profile_memory ? "true" : "false",
-      config.app_profile_map.c_str(),
+      SanitizeIniSingleLine(config.app_profile_map),
       config.show_profile_in_mode_indicator ? "true" : "false",
       config.enable_instant_mode ? "true" : "false",
       config.instant_learning_rate,
@@ -1826,14 +2118,18 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
       "typo_custom_keyboard_rows = %s\n"
       "typo_custom_vowel_keys = %s\n"
       "typo_custom_yoon_keys = %s\n",
-      config.neural_engine_mode.empty() ? "auto" : config.neural_engine_mode.c_str(),
+      config.neural_engine_mode.empty()
+          ? std::string("auto")
+          : SanitizeIniSingleLine(config.neural_engine_mode),
       config.enable_zenzai_rewriter ? "true" : "false",
-      config.zenzai_model_path,
-      config.zenzai_prompt_version.empty() ? "v3" : config.zenzai_prompt_version.c_str(),
-      config.zenzai_profile,
-      config.zenzai_topic,
-      config.zenzai_style,
-      config.zenzai_preference,
+      SanitizeIniSingleLine(config.zenzai_model_path),
+      config.zenzai_prompt_version.empty()
+          ? std::string("v3")
+          : SanitizeIniSingleLine(config.zenzai_prompt_version),
+      SanitizeIniSingleLine(config.zenzai_profile),
+      SanitizeIniSingleLine(config.zenzai_topic),
+      SanitizeIniSingleLine(config.zenzai_style),
+      SanitizeIniSingleLine(config.zenzai_preference),
       config.zenzai_max_left_context_chars,
       config.zenzai_max_right_context_chars,
       config.zenzai_threads,
@@ -1857,7 +2153,7 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
       config.zenzai_personalization_scale,
       config.zenzai_personalization_learning_rate,
       config.zenzai_instant_boost,
-      config.zenzai_user_ngram_path,
+      SanitizeIniSingleLine(config.zenzai_user_ngram_path),
       config.enable_typo_correction ? "true" : "false",
       config.enable_live_typo_correction ? "true" : "false",
       config.enable_typo_context_detection ? "true" : "false",
@@ -1873,11 +2169,12 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
       config.typo_max_viterbi_candidates_live,
       config.typo_max_viterbi_candidates_conv,
       config.typo_enable_zenzai_refinement ? "true" : "false",
-      config.typo_keyboard_layout.empty() ? "qwerty"
-                                          : config.typo_keyboard_layout.c_str(),
-      config.typo_custom_keyboard_rows,
-      config.typo_custom_vowel_keys,
-      config.typo_custom_yoon_keys);
+      config.typo_keyboard_layout.empty()
+          ? std::string("qwerty")
+          : SanitizeIniSingleLine(config.typo_keyboard_layout),
+      SanitizeIniKeyboardRows(config.typo_custom_keyboard_rows),
+      SanitizeIniSingleLine(config.typo_custom_vowel_keys),
+      SanitizeIniSingleLine(config.typo_custom_yoon_keys));
 
   std::map<std::string, GruPenaltyConfig> effective_profiles;
   for (const auto& kv : GetBuiltinDefaultProfiles(config)) {
@@ -1975,24 +2272,65 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
       result += absl::StrFormat("instant_max_weight_delta = %.2f\n", p.instant_max_weight_delta);
     }
     if (p.neural_engine_mode != config.neural_engine_mode) {
-      result += absl::StrFormat("neural_engine_mode = %s\n", p.neural_engine_mode);
+      result += absl::StrFormat("neural_engine_mode = %s\n",
+                                SanitizeIniSingleLine(p.neural_engine_mode));
     }
     if (p.live_conversion_auto_commit_priority !=
         config.live_conversion_auto_commit_priority) {
-      result += absl::StrFormat("live_conversion_auto_commit_priority = %s\n",
-                                p.live_conversion_auto_commit_priority);
+      result += absl::StrFormat(
+          "live_conversion_auto_commit_priority = %s\n",
+          SanitizeIniSingleLine(p.live_conversion_auto_commit_priority));
+    }
+    if (p.enable_zenzai_rewriter != config.enable_zenzai_rewriter) {
+      result += absl::StrFormat("enable_zenzai_rewriter = %s\n",
+                                p.enable_zenzai_rewriter ? "true" : "false");
+    }
+    if (p.zenzai_model_path != config.zenzai_model_path) {
+      result += absl::StrFormat("zenzai_model_path = %s\n",
+                                SanitizeIniSingleLine(p.zenzai_model_path));
+    }
+    if (p.zenzai_prompt_version != config.zenzai_prompt_version) {
+      result += absl::StrFormat("zenzai_prompt_version = %s\n",
+                                SanitizeIniSingleLine(p.zenzai_prompt_version));
     }
     if (p.zenzai_profile != config.zenzai_profile) {
-      result += absl::StrFormat("zenzai_profile = %s\n", p.zenzai_profile);
+      result += absl::StrFormat("zenzai_profile = %s\n",
+                                SanitizeIniSingleLine(p.zenzai_profile));
     }
     if (p.zenzai_topic != config.zenzai_topic) {
-      result += absl::StrFormat("zenzai_topic = %s\n", p.zenzai_topic);
+      result += absl::StrFormat("zenzai_topic = %s\n",
+                                SanitizeIniSingleLine(p.zenzai_topic));
     }
     if (p.zenzai_style != config.zenzai_style) {
-      result += absl::StrFormat("zenzai_style = %s\n", p.zenzai_style);
+      result += absl::StrFormat("zenzai_style = %s\n",
+                                SanitizeIniSingleLine(p.zenzai_style));
     }
     if (p.zenzai_preference != config.zenzai_preference) {
-      result += absl::StrFormat("zenzai_preference = %s\n", p.zenzai_preference);
+      result += absl::StrFormat("zenzai_preference = %s\n",
+                                SanitizeIniSingleLine(p.zenzai_preference));
+    }
+    if (p.zenzai_live_latency_budget_ms !=
+        config.zenzai_live_latency_budget_ms) {
+      result += absl::StrFormat("zenzai_live_latency_budget_ms = %d\n",
+                                p.zenzai_live_latency_budget_ms);
+    }
+    if (p.zenzai_live_timeout_ms != config.zenzai_live_timeout_ms) {
+      result += absl::StrFormat("zenzai_live_timeout_ms = %d\n",
+                                p.zenzai_live_timeout_ms);
+    }
+    if (p.zenzai_conversion_timeout_ms != config.zenzai_conversion_timeout_ms) {
+      result += absl::StrFormat("zenzai_conversion_timeout_ms = %d\n",
+                                p.zenzai_conversion_timeout_ms);
+    }
+    if (p.zenzai_live_escalation_min_chars !=
+        config.zenzai_live_escalation_min_chars) {
+      result += absl::StrFormat("zenzai_live_escalation_min_chars = %d\n",
+                                p.zenzai_live_escalation_min_chars);
+    }
+    if (p.zenzai_live_low_confidence_margin !=
+        config.zenzai_live_low_confidence_margin) {
+      result += absl::StrFormat("zenzai_live_low_confidence_margin = %.1f\n",
+                                p.zenzai_live_low_confidence_margin);
     }
     if (p.zenzai_score_weight != config.zenzai_score_weight) {
       result += absl::StrFormat("zenzai_score_weight = %.1f\n", p.zenzai_score_weight);
@@ -2127,19 +2465,22 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
     }
     if (p.typo_keyboard_layout != config.typo_keyboard_layout) {
       result += absl::StrFormat("typo_keyboard_layout = %s\n",
-                                p.typo_keyboard_layout);
+                                SanitizeIniSingleLine(p.typo_keyboard_layout));
     }
     if (p.typo_custom_keyboard_rows != config.typo_custom_keyboard_rows) {
-      result += absl::StrFormat("typo_custom_keyboard_rows = %s\n",
-                                p.typo_custom_keyboard_rows);
+      result += absl::StrFormat(
+          "typo_custom_keyboard_rows = %s\n",
+          SanitizeIniKeyboardRows(p.typo_custom_keyboard_rows));
     }
     if (p.typo_custom_vowel_keys != config.typo_custom_vowel_keys) {
-      result += absl::StrFormat("typo_custom_vowel_keys = %s\n",
-                                p.typo_custom_vowel_keys);
+      result += absl::StrFormat(
+          "typo_custom_vowel_keys = %s\n",
+          SanitizeIniSingleLine(p.typo_custom_vowel_keys));
     }
     if (p.typo_custom_yoon_keys != config.typo_custom_yoon_keys) {
-      result += absl::StrFormat("typo_custom_yoon_keys = %s\n",
-                                p.typo_custom_yoon_keys);
+      result += absl::StrFormat(
+          "typo_custom_yoon_keys = %s\n",
+          SanitizeIniSingleLine(p.typo_custom_yoon_keys));
     }
   }
 
@@ -2149,15 +2490,9 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
 void GruConfigManager::EnsureConfigFileExists(const std::string& path) {
   if (path.empty()) return;
 
-  if (!std::filesystem::exists(path)) {
-    std::error_code ec;
-    const auto parent = std::filesystem::path(path).parent_path();
-    if (!parent.empty() && !std::filesystem::exists(parent)) {
-      std::filesystem::create_directories(parent, ec);
-    }
-    std::ofstream ofs(path);
-    if (!ofs.is_open()) return;
-    ofs << FormatConfigIni(GruPenaltyConfig());
+  absl::MutexLock file_lock(GetConfigFileMutex());
+  if (!PathExists(path)) {
+    WriteFileAtomicallyLocked(path, FormatConfigIni(GruPenaltyConfig()));
     return;
   }
 
@@ -2178,9 +2513,7 @@ void GruConfigManager::EnsureConfigFileExists(const std::string& path) {
         std::filesystem::copy_options::overwrite_existing, ec);
 
     const GruPenaltyConfig migrated = ParseConfigFile(path, GruPenaltyConfig());
-    std::ofstream ofs(path, std::ios::trunc);
-    if (ofs.is_open()) {
-      ofs << FormatConfigIni(migrated);
+    if (WriteFileAtomicallyLocked(path, FormatConfigIni(migrated))) {
       LOG(INFO) << "GruConfigManager: Upgraded legacy config file to new format: " << path;
     }
     return;
@@ -2591,9 +2924,10 @@ void GruConfigManager::EnsureConfigFileExists(const std::string& path) {
   }
 
   if (!append_content.empty()) {
-    std::ofstream ofs(path, std::ios::app);
-    if (ofs.is_open()) {
-      ofs << "\n[root]\n" << append_content;
+    std::string updated_content = std::move(content);
+    updated_content.append("\n[root]\n");
+    updated_content.append(append_content);
+    if (WriteFileAtomicallyLocked(path, updated_content)) {
       LOG(INFO) << "GruConfigManager: Appended missing config options to: " << path;
     }
   }
@@ -3022,13 +3356,13 @@ void ApplyConfigKeyValue(GruPenaltyConfig* config,
   }
 
   double d = 0.0;
-  if (absl::SimpleAtod(val, &d)) {
+  if (absl::SimpleAtod(val, &d) && std::isfinite(d)) {
     if (key == "instant_learning_rate") {
-      config->instant_learning_rate = d;
+      config->instant_learning_rate = std::max(0.0, d);
     } else if (key == "instant_max_weight_delta") {
-      config->instant_max_weight_delta = d;
+      config->instant_max_weight_delta = std::max(0.0, d);
     } else if (key == "zenzai_live_low_confidence_margin") {
-      config->zenzai_live_low_confidence_margin = d;
+      config->zenzai_live_low_confidence_margin = std::max(0.0, d);
     } else if (key == "zenzai_score_weight") {
       config->zenzai_score_weight = std::max(0.0, d);
     } else if (key == "zenzai_gru_delta_weight") {
@@ -3052,11 +3386,11 @@ void ApplyConfigKeyValue(GruPenaltyConfig* config,
     } else if (key == "zenzai_personalization_learning_rate") {
       config->zenzai_personalization_learning_rate = std::clamp(d, 0.0, 10.0);
     } else if (key == "zenzai_instant_boost") {
-      config->zenzai_instant_boost = d;
+      config->zenzai_instant_boost = std::max(0.0, d);
     } else if (key == "english_fallback_cost_threshold") {
       config->english_fallback_cost_threshold = d;
     } else if (key == "gru_score_weight" || key == "score_weight") {
-      config->gru_score_weight = d;
+      config->gru_score_weight = std::max(0.0, d);
     } else if (key == "katakana_multiplier") {
       config->katakana_multiplier = d;
       if (has_katakana_mult) *has_katakana_mult = true;
@@ -3078,17 +3412,17 @@ void ApplyConfigKeyValue(GruPenaltyConfig* config,
     } else if (key == "resegment_threshold") {
       config->resegment_threshold = d;
     } else if (key == "online_learning_rate") {
-      config->online_learning_rate = d;
+      config->online_learning_rate = std::max(0.0, d);
     } else if (key == "online_learning_weight_decay") {
-      config->online_learning_weight_decay = d;
+      config->online_learning_weight_decay = std::max(0.0, d);
     }
   }
 }
-}  // namespace
 
-GruPenaltyConfig GruConfigManager::ParseConfigFile(
+GruPenaltyConfig ParseConfigFileInternal(
     const std::string& path,
-    const GruPenaltyConfig& base_config) {
+    const GruPenaltyConfig& base_config,
+    absl::flat_hash_set<std::string>* out_root_keys) {
   GruPenaltyConfig config = base_config;
   std::ifstream ifs(path);
   if (!ifs.is_open()) return config;
@@ -3144,10 +3478,20 @@ GruPenaltyConfig GruConfigManager::ParseConfigFile(
       if (!active_section.empty()) {
         config.deleted_profiles.erase(active_section);
         if (config.profiles.find(active_section) == config.profiles.end()) {
-          config.profiles[active_section] = config;
-          config.profiles[active_section].current_profile = active_section;
-          config.profiles[active_section].profiles.clear();
-          config.profiles[active_section].deleted_profiles.clear();
+          if (IsBuiltinPresetName(active_section)) {
+            auto builtins = GruConfigManager::GetBuiltinDefaultProfiles(config);
+            auto it_b = builtins.find(active_section);
+            if (it_b != builtins.end()) {
+              config.profiles[active_section] = std::move(it_b->second);
+            }
+          }
+          if (config.profiles.find(active_section) == config.profiles.end()) {
+            GruPenaltyConfig profile_cfg = config;
+            profile_cfg.current_profile = active_section;
+            profile_cfg.profiles.clear();
+            profile_cfg.deleted_profiles.clear();
+            config.profiles[active_section] = std::move(profile_cfg);
+          }
         }
       }
       continue;
@@ -3160,15 +3504,14 @@ GruPenaltyConfig GruConfigManager::ParseConfigFile(
     absl::string_view val = absl::StripAsciiWhitespace(sv.substr(eq_pos + 1));
 
     if (active_section.empty()) {
+      if (out_root_keys != nullptr) {
+        out_root_keys->emplace(key);
+      }
       ApplyConfigKeyValue(&config, key, val, in_test,
                           &has_katakana_mult, &has_hiragana_mult,
                           &legacy_katakana_penalty, &has_legacy_katakana_penalty,
                           &legacy_hiragana_penalty, &has_legacy_hiragana_penalty);
     } else {
-      if (config.profiles.find(active_section) == config.profiles.end()) {
-        config.profiles[active_section] = config;
-        config.profiles[active_section].current_profile = active_section;
-      }
       ApplyConfigKeyValue(&config.profiles[active_section], key, val, in_test);
     }
   }
@@ -3183,11 +3526,14 @@ GruPenaltyConfig GruConfigManager::ParseConfigFile(
   return config;
 }
 
-void GruConfigManager::ApplyEnvOverrides(GruPenaltyConfig* config) {
+void ApplyEnvOverridesToSingleConfig(GruPenaltyConfig* config,
+                                     bool apply_profile_name) {
   if (config == nullptr) return;
-  if (const char* e = std::getenv("MOZC_GRU_PROFILE")) {
-    if (e[0] != '\0') {
-      config->current_profile = std::string(e);
+  if (apply_profile_name) {
+    if (const char* e = std::getenv("MOZC_GRU_PROFILE")) {
+      if (e[0] != '\0') {
+        config->current_profile = GruConfigManager::SanitizeProfileName(e);
+      }
     }
   }
   if (const char* e = std::getenv("MOZC_GRU_ENABLE_WINDOW_PROFILE_MEMORY")) {
@@ -3204,7 +3550,7 @@ void GruConfigManager::ApplyEnvOverrides(GruPenaltyConfig* config) {
   }
   if (const char* e = std::getenv("MOZC_GRU_INSTANT_LEARNING_RATE")) {
     double d = 0.0;
-    if (absl::SimpleAtod(e, &d) && d > 0.0) {
+    if (absl::SimpleAtod(e, &d) && std::isfinite(d) && d > 0.0) {
       config->instant_learning_rate = d;
     }
   }
@@ -3263,7 +3609,9 @@ void GruConfigManager::ApplyEnvOverrides(GruPenaltyConfig* config) {
   }
   if (const char* e = std::getenv("MOZC_GRU_SCORE_WEIGHT")) {
     double d = 0.0;
-    if (absl::SimpleAtod(e, &d)) config->gru_score_weight = d;
+    if (absl::SimpleAtod(e, &d) && std::isfinite(d)) {
+      config->gru_score_weight = std::max(0.0, d);
+    }
   }
   if (const char* e = std::getenv("MOZC_GRU_ENABLE_AUTO_ALPHA")) {
     bool b = true;
@@ -3275,19 +3623,19 @@ void GruConfigManager::ApplyEnvOverrides(GruPenaltyConfig* config) {
   }
   if (const char* e = std::getenv("MOZC_GRU_KATAKANA_MULTIPLIER")) {
     double d = 0.0;
-    if (absl::SimpleAtod(e, &d)) config->katakana_multiplier = d;
+    if (absl::SimpleAtod(e, &d) && std::isfinite(d)) config->katakana_multiplier = d;
   }
   if (const char* e = std::getenv("MOZC_GRU_HIRAGANA_MULTIPLIER")) {
     double d = 0.0;
-    if (absl::SimpleAtod(e, &d)) config->hiragana_multiplier = d;
+    if (absl::SimpleAtod(e, &d) && std::isfinite(d)) config->hiragana_multiplier = d;
   }
   if (const char* e = std::getenv("MOZC_GRU_HIRAGANA_LENGTH_POWER")) {
     double d = 0.0;
-    if (absl::SimpleAtod(e, &d)) config->hiragana_length_power = d;
+    if (absl::SimpleAtod(e, &d) && std::isfinite(d)) config->hiragana_length_power = d;
   }
   if (const char* e = std::getenv("MOZC_GRU_ALPHABET_MULTIPLIER")) {
     double d = 0.0;
-    if (absl::SimpleAtod(e, &d)) config->alphabet_multiplier = d;
+    if (absl::SimpleAtod(e, &d) && std::isfinite(d)) config->alphabet_multiplier = d;
   }
   if (const char* e = std::getenv("MOZC_GRU_ENABLE_RESEGMENTATION")) {
     bool b = true;
@@ -3295,7 +3643,7 @@ void GruConfigManager::ApplyEnvOverrides(GruPenaltyConfig* config) {
   }
   if (const char* e = std::getenv("MOZC_GRU_RESEGMENT_THRESHOLD")) {
     double d = 0.0;
-    if (absl::SimpleAtod(e, &d)) config->resegment_threshold = d;
+    if (absl::SimpleAtod(e, &d) && std::isfinite(d)) config->resegment_threshold = d;
   }
   if (const char* e = std::getenv("MOZC_GRU_ENABLE_ONLINE_LEARNING")) {
     bool b = true;
@@ -3311,7 +3659,9 @@ void GruConfigManager::ApplyEnvOverrides(GruPenaltyConfig* config) {
   }
   if (const char* e = std::getenv("MOZC_GRU_ONLINE_LEARNING_RATE")) {
     double d = 0.0;
-    if (absl::SimpleAtod(e, &d)) config->online_learning_rate = d;
+    if (absl::SimpleAtod(e, &d) && std::isfinite(d)) {
+      config->online_learning_rate = std::max(0.0, d);
+    }
   }
   if (const char* e = std::getenv("MOZC_GRU_ENABLE_ENGLISH_FALLBACK")) {
     bool b = true;
@@ -3319,11 +3669,13 @@ void GruConfigManager::ApplyEnvOverrides(GruPenaltyConfig* config) {
   }
   if (const char* e = std::getenv("MOZC_GRU_ENGLISH_FALLBACK_COST_THRESHOLD")) {
     double d = 0.0;
-    if (absl::SimpleAtod(e, &d)) config->english_fallback_cost_threshold = d;
+    if (absl::SimpleAtod(e, &d) && std::isfinite(d)) config->english_fallback_cost_threshold = d;
   }
   if (const char* e = std::getenv("MOZC_GRU_ENGLISH_FALLBACK_MIN_WORD_LENGTH")) {
     int32_t val_int = 3;
-    if (absl::SimpleAtoi(e, &val_int)) config->english_fallback_min_word_length = val_int;
+    if (absl::SimpleAtoi(e, &val_int)) {
+      config->english_fallback_min_word_length = std::max<int32_t>(1, val_int);
+    }
   }
   if (const char* e = std::getenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_ENGLISH_FALLBACK")) {
     bool b = true;
@@ -3393,6 +3745,22 @@ void GruConfigManager::ApplyEnvOverrides(GruPenaltyConfig* config) {
   }
 }
 
+}  // namespace
+
+GruPenaltyConfig GruConfigManager::ParseConfigFile(
+    const std::string& path,
+    const GruPenaltyConfig& base_config) {
+  return ParseConfigFileInternal(path, base_config, /*out_root_keys=*/nullptr);
+}
+
+void GruConfigManager::ApplyEnvOverrides(GruPenaltyConfig* config) {
+  if (config == nullptr) return;
+  ApplyEnvOverridesToSingleConfig(config, /*apply_profile_name=*/true);
+  for (auto& kv : config->profiles) {
+    ApplyEnvOverridesToSingleConfig(&kv.second, /*apply_profile_name=*/false);
+  }
+}
+
 GruPenaltyConfig GruConfigManager::LoadConfig(
     const std::string& explicit_path,
     const GruPenaltyConfig& base_config) {
@@ -3425,7 +3793,7 @@ bool GruConfigManager::SaveConfig(const GruPenaltyConfig& config,
     if (!IsInTestEnvironment()) {
       for (const auto& dir : GetUserProfileCandidateDirs()) {
         const std::string candidate = FileUtil::JoinPath(dir, "mozenz_config.ini");
-        if (std::filesystem::exists(candidate) &&
+        if (PathExists(candidate) &&
             std::find(targets.begin(), targets.end(), candidate) ==
                 targets.end()) {
           targets.push_back(candidate);
@@ -3439,575 +3807,263 @@ bool GruConfigManager::SaveConfig(const GruPenaltyConfig& config,
   }
 
   bool any_saved = false;
-  for (const auto& path : targets) {
-    std::error_code ec;
-    const auto parent = std::filesystem::path(path).parent_path();
-    if (!parent.empty() && !std::filesystem::exists(parent)) {
-      std::filesystem::create_directories(parent, ec);
-    }
-    const std::string tmp_path = path + ".tmp";
-    {
-      std::ofstream ofs(tmp_path, std::ios::trunc);
-      if (!ofs.is_open()) continue;
-      ofs << formatted;
-      ofs.flush();
-      if (!ofs.good()) continue;
-    }
-    std::filesystem::rename(tmp_path, path, ec);
-    if (ec) {
-      std::ofstream ofs(path, std::ios::trunc);
-      if (ofs.is_open()) {
-        ofs << formatted;
+  std::string first_saved_path;
+  {
+    absl::MutexLock file_lock(GetConfigFileMutex());
+    for (const auto& path : targets) {
+      if (WriteFileAtomicallyLocked(path, formatted)) {
+        if (!any_saved) {
+          first_saved_path = path;
+        }
         any_saved = true;
       }
-      std::filesystem::remove(tmp_path, ec);
-    } else {
-      any_saved = true;
     }
   }
 
   if (any_saved) {
-    auto& state = GetActiveProfileCacheState();
+    auto& state = GetConfigCacheState();
     absl::MutexLock lock(state.mutex);
     state.cached_root_config = config;
     ApplyEnvOverrides(&state.cached_root_config);
     state.active_profile =
         SanitizeProfileName(state.cached_root_config.current_profile);
-    state.last_path = targets.front();
-    state.last_mtime = GetFileMtime(targets.front());
+    state.last_explicit_arg = explicit_path;
+    state.last_path = first_saved_path;
+    state.last_mtime = GetFileMtime(first_saved_path);
     state.last_check_time = absl::Now();
+    state.ensured_paths.insert(first_saved_path);
+    state.explicit_root_keys.clear();
+    state.all_keys_explicit = true;
+    state.parsed_app_map_source.clear();
+    RefreshParsedAppRulesLocked(state);
     state.has_cached = true;
   }
 
   return any_saved;
 }
 
+namespace {
+
+template <typename T, typename Getter, typename EnvOverrideFn>
+T QueryCachedRootField(absl::string_view ini_key,
+                       T flag_default,
+                       const std::string& explicit_config_path,
+                       Getter getter,
+                       EnvOverrideFn env_override) {
+  auto& state = GetConfigCacheState();
+  absl::MutexLock lock(state.mutex);
+  EnsureConfigCacheUpdatedLocked(state, explicit_config_path,
+                                 /*force_mtime_check=*/false);
+  const bool key_present_in_file =
+      !state.last_path.empty() &&
+      (state.all_keys_explicit ||
+       state.explicit_root_keys.find(ini_key) != state.explicit_root_keys.end());
+  if (key_present_in_file) {
+    return getter(state.cached_root_config);
+  }
+  T value = flag_default;
+  env_override(&value);
+  return value;
+}
+
+}  // namespace
+
 bool GruConfigManager::IsLiveConversionEnabled(
     bool flag_default,
     const std::string& explicit_config_path) {
-  static absl::NoDestructor<absl::Mutex> mutex;
-  static absl::Time last_check_time = absl::InfinitePast();
-  static int64_t last_mtime = -1;
-  static std::string last_path;
-  static bool cached_value = true;
-  static bool has_cached = false;
-
-  absl::MutexLock lock(*mutex);
-  const std::string path =
-      ResolveConfigFilePath(explicit_config_path, /*allow_in_test=*/false);
-  if (path.empty() || IsInTestEnvironment()) {
-    GruPenaltyConfig cfg;
-    cfg.enable_live_conversion = flag_default;
-    if (!path.empty()) {
-      cfg = ParseConfigFile(path, cfg);
-    }
-    ApplyEnvOverrides(&cfg);
-    return cfg.enable_live_conversion;
-  }
-
-  const absl::Time now = absl::Now();
-  if (has_cached && path == last_path &&
-      (now - last_check_time) < absl::Seconds(1)) {
-    return cached_value;
-  }
-  last_check_time = now;
-
-  EnsureConfigFileExists(path);
-  const int64_t mtime = GetFileMtime(path);
-  if (!has_cached || path != last_path || mtime != last_mtime) {
-    last_path = path;
-    last_mtime = mtime;
-    GruPenaltyConfig base;
-    base.enable_live_conversion = flag_default;
-    GruPenaltyConfig parsed = ParseConfigFile(path, base);
-    ApplyEnvOverrides(&parsed);
-    cached_value = parsed.enable_live_conversion;
-    has_cached = true;
-  }
-  return cached_value;
+  return QueryCachedRootField(
+      "enable_live_conversion", flag_default, explicit_config_path,
+      [](const GruPenaltyConfig& c) { return c.enable_live_conversion; },
+      [](bool* v) {
+        if (const char* e = std::getenv("MOZC_GRU_ENABLE_LIVE_CONVERSION")) {
+          bool b = true;
+          if (absl::SimpleAtob(e, &b)) *v = b;
+        }
+      });
 }
 
 bool GruConfigManager::IsShowSegmentSeparatorInConversionEnabled(
     bool flag_default,
     const std::string& explicit_config_path) {
-  static absl::NoDestructor<absl::Mutex> mutex;
-  static absl::Time last_check_time = absl::InfinitePast();
-  static int64_t last_mtime = -1;
-  static std::string last_path;
-  static bool cached_value = false;
-  static bool has_cached = false;
-
-  absl::MutexLock lock(*mutex);
-  const std::string path =
-      ResolveConfigFilePath(explicit_config_path, /*allow_in_test=*/false);
-  if (path.empty()) {
-    GruPenaltyConfig cfg;
-    cfg.show_segment_separator_in_conversion = flag_default;
-    ApplyEnvOverrides(&cfg);
-    return cfg.show_segment_separator_in_conversion;
-  }
-
-  const absl::Time now = absl::Now();
-  if (has_cached && path == last_path &&
-      (now - last_check_time) < absl::Seconds(1)) {
-    return cached_value;
-  }
-  last_check_time = now;
-
-  EnsureConfigFileExists(path);
-  const int64_t mtime = GetFileMtime(path);
-  if (!has_cached || path != last_path || mtime != last_mtime) {
-    last_path = path;
-    last_mtime = mtime;
-    GruPenaltyConfig base;
-    base.show_segment_separator_in_conversion = flag_default;
-    GruPenaltyConfig parsed = ParseConfigFile(path, base);
-    ApplyEnvOverrides(&parsed);
-    cached_value = parsed.show_segment_separator_in_conversion;
-    has_cached = true;
-  }
-  return cached_value;
+  return QueryCachedRootField(
+      "show_segment_separator_in_conversion", flag_default, explicit_config_path,
+      [](const GruPenaltyConfig& c) {
+        return c.show_segment_separator_in_conversion;
+      },
+      [](bool* v) {
+        if (const char* e =
+                std::getenv("MOZC_GRU_SHOW_SEGMENT_SEPARATOR_IN_CONVERSION")) {
+          bool b = false;
+          if (absl::SimpleAtob(e, &b)) *v = b;
+        }
+      });
 }
 
 bool GruConfigManager::IsShowSegmentSeparatorInLiveConversionEnabled(
     bool flag_default,
     const std::string& explicit_config_path) {
-  static absl::NoDestructor<absl::Mutex> mutex;
-  static absl::Time last_check_time = absl::InfinitePast();
-  static int64_t last_mtime = -1;
-  static std::string last_path;
-  static bool cached_value = false;
-  static bool has_cached = false;
-
-  absl::MutexLock lock(*mutex);
-  const std::string path =
-      ResolveConfigFilePath(explicit_config_path, /*allow_in_test=*/false);
-  if (path.empty()) {
-    GruPenaltyConfig cfg;
-    cfg.show_segment_separator_in_live_conversion = flag_default;
-    ApplyEnvOverrides(&cfg);
-    return cfg.show_segment_separator_in_live_conversion;
-  }
-
-  const absl::Time now = absl::Now();
-  if (has_cached && path == last_path &&
-      (now - last_check_time) < absl::Seconds(1)) {
-    return cached_value;
-  }
-  last_check_time = now;
-
-  EnsureConfigFileExists(path);
-  const int64_t mtime = GetFileMtime(path);
-  if (!has_cached || path != last_path || mtime != last_mtime) {
-    last_path = path;
-    last_mtime = mtime;
-    GruPenaltyConfig base;
-    base.show_segment_separator_in_live_conversion = flag_default;
-    GruPenaltyConfig parsed = ParseConfigFile(path, base);
-    ApplyEnvOverrides(&parsed);
-    cached_value = parsed.show_segment_separator_in_live_conversion;
-    has_cached = true;
-  }
-  return cached_value;
+  return QueryCachedRootField(
+      "show_segment_separator_in_live_conversion", flag_default,
+      explicit_config_path,
+      [](const GruPenaltyConfig& c) {
+        return c.show_segment_separator_in_live_conversion;
+      },
+      [](bool* v) {
+        if (const char* e = std::getenv(
+                "MOZC_GRU_SHOW_SEGMENT_SEPARATOR_IN_LIVE_CONVERSION")) {
+          bool b = false;
+          if (absl::SimpleAtob(e, &b)) *v = b;
+        }
+      });
 }
 
 bool GruConfigManager::IsLiveConversionPrefixFreezingEnabled(
     bool flag_default,
     const std::string& explicit_config_path) {
-  static absl::NoDestructor<absl::Mutex> mutex;
-  static absl::Time last_check_time = absl::InfinitePast();
-  static int64_t last_mtime = -1;
-  static std::string last_path;
-  static bool cached_value = true;
-  static bool has_cached = false;
-
-  absl::MutexLock lock(*mutex);
-  const std::string path =
-      ResolveConfigFilePath(explicit_config_path, /*allow_in_test=*/false);
-  if (path.empty() || IsInTestEnvironment()) {
-    GruPenaltyConfig cfg;
-    cfg.enable_live_conversion_prefix_freezing = flag_default;
-    if (!path.empty()) {
-      cfg = ParseConfigFile(path, cfg);
-    }
-    ApplyEnvOverrides(&cfg);
-    return cfg.enable_live_conversion_prefix_freezing;
-  }
-
-  const absl::Time now = absl::Now();
-  if (has_cached && path == last_path &&
-      (now - last_check_time) < absl::Seconds(1)) {
-    return cached_value;
-  }
-  last_check_time = now;
-
-  EnsureConfigFileExists(path);
-  const int64_t mtime = GetFileMtime(path);
-  if (!has_cached || path != last_path || mtime != last_mtime) {
-    last_path = path;
-    last_mtime = mtime;
-    GruPenaltyConfig base;
-    base.enable_live_conversion_prefix_freezing = flag_default;
-    GruPenaltyConfig parsed = ParseConfigFile(path, base);
-    ApplyEnvOverrides(&parsed);
-    cached_value = parsed.enable_live_conversion_prefix_freezing;
-    has_cached = true;
-  }
-  return cached_value;
+  return QueryCachedRootField(
+      "enable_live_conversion_prefix_freezing", flag_default,
+      explicit_config_path,
+      [](const GruPenaltyConfig& c) {
+        return c.enable_live_conversion_prefix_freezing;
+      },
+      [](bool* v) {
+        if (const char* e = std::getenv(
+                "MOZC_GRU_ENABLE_LIVE_CONVERSION_PREFIX_FREEZING")) {
+          bool b = true;
+          if (absl::SimpleAtob(e, &b)) *v = b;
+        }
+      });
 }
 
 bool GruConfigManager::IsLiveConversionAutoCommitEnabled(
     bool flag_default,
     const std::string& explicit_config_path) {
-  static absl::NoDestructor<absl::Mutex> mutex;
-  static absl::Time last_check_time = absl::InfinitePast();
-  static int64_t last_mtime = -1;
-  static std::string last_path;
-  static bool cached_value = false;
-  static bool has_cached = false;
-
-  absl::MutexLock lock(*mutex);
-  const std::string path =
-      ResolveConfigFilePath(explicit_config_path, /*allow_in_test=*/false);
-  if (path.empty() || IsInTestEnvironment()) {
-    GruPenaltyConfig cfg;
-    cfg.enable_live_conversion_auto_commit = flag_default;
-    if (!path.empty()) {
-      cfg = ParseConfigFile(path, cfg);
-    }
-    ApplyEnvOverrides(&cfg);
-    return cfg.enable_live_conversion_auto_commit;
-  }
-
-  const absl::Time now = absl::Now();
-  if (has_cached && path == last_path &&
-      (now - last_check_time) < absl::Seconds(1)) {
-    return cached_value;
-  }
-  last_check_time = now;
-
-  EnsureConfigFileExists(path);
-  const int64_t mtime = GetFileMtime(path);
-  if (!has_cached || path != last_path || mtime != last_mtime) {
-    last_path = path;
-    last_mtime = mtime;
-    GruPenaltyConfig base;
-    base.enable_live_conversion_auto_commit = flag_default;
-    GruPenaltyConfig parsed = ParseConfigFile(path, base);
-    ApplyEnvOverrides(&parsed);
-    cached_value = parsed.enable_live_conversion_auto_commit;
-    has_cached = true;
-  }
-  return cached_value;
+  return QueryCachedRootField(
+      "enable_live_conversion_auto_commit", flag_default, explicit_config_path,
+      [](const GruPenaltyConfig& c) {
+        return c.enable_live_conversion_auto_commit;
+      },
+      [](bool* v) {
+        if (const char* e =
+                std::getenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_AUTO_COMMIT")) {
+          bool b = false;
+          if (absl::SimpleAtob(e, &b)) *v = b;
+        }
+      });
 }
 
 int32_t GruConfigManager::GetLiveConversionLengthThreshold(
     int32_t flag_default,
     const std::string& explicit_config_path) {
-  static absl::NoDestructor<absl::Mutex> mutex;
-  static absl::Time last_check_time = absl::InfinitePast();
-  static int64_t last_mtime = -1;
-  static std::string last_path;
-  static int32_t cached_value = 24;
-  static bool has_cached = false;
-
-  absl::MutexLock lock(*mutex);
-  const std::string path =
-      ResolveConfigFilePath(explicit_config_path, /*allow_in_test=*/false);
-  if (path.empty() || IsInTestEnvironment()) {
-    GruPenaltyConfig cfg;
-    cfg.live_conversion_length_threshold = flag_default;
-    if (!path.empty()) {
-      cfg = ParseConfigFile(path, cfg);
-    }
-    ApplyEnvOverrides(&cfg);
-    return cfg.live_conversion_length_threshold;
-  }
-
-  const absl::Time now = absl::Now();
-  if (has_cached && path == last_path &&
-      (now - last_check_time) < absl::Seconds(1)) {
-    return cached_value;
-  }
-  last_check_time = now;
-
-  EnsureConfigFileExists(path);
-  const int64_t mtime = GetFileMtime(path);
-  if (!has_cached || path != last_path || mtime != last_mtime) {
-    last_path = path;
-    last_mtime = mtime;
-    GruPenaltyConfig base;
-    base.live_conversion_length_threshold = flag_default;
-    GruPenaltyConfig parsed = ParseConfigFile(path, base);
-    ApplyEnvOverrides(&parsed);
-    cached_value = parsed.live_conversion_length_threshold;
-    has_cached = true;
-  }
-  return cached_value;
+  return QueryCachedRootField(
+      "live_conversion_length_threshold", flag_default, explicit_config_path,
+      [](const GruPenaltyConfig& c) {
+        return c.live_conversion_length_threshold;
+      },
+      [](int32_t* v) {
+        if (const char* e =
+                std::getenv("MOZC_GRU_LIVE_CONVERSION_LENGTH_THRESHOLD")) {
+          int32_t val_int = 24;
+          if (absl::SimpleAtoi(e, &val_int)) {
+            *v = std::max<int32_t>(1, val_int);
+          }
+        }
+      });
 }
 
 int32_t GruConfigManager::GetLiveConversionExcludedHiraganaCharacters(
     int32_t flag_default,
     const std::string& explicit_config_path) {
-  static absl::NoDestructor<absl::Mutex> mutex;
-  static absl::Time last_check_time = absl::InfinitePast();
-  static int64_t last_mtime = -1;
-  static std::string last_path;
-  static int32_t cached_value = 0;
-  static bool has_cached = false;
-
-  absl::MutexLock lock(*mutex);
-  const std::string path =
-      ResolveConfigFilePath(explicit_config_path, /*allow_in_test=*/false);
-  if (path.empty() || IsInTestEnvironment()) {
-    GruPenaltyConfig cfg;
-    cfg.live_conversion_excluded_hiragana_characters = flag_default;
-    if (!path.empty()) {
-      cfg = ParseConfigFile(path, cfg);
-    }
-    ApplyEnvOverrides(&cfg);
-    return cfg.live_conversion_excluded_hiragana_characters;
-  }
-
-  const absl::Time now = absl::Now();
-  if (has_cached && path == last_path &&
-      (now - last_check_time) < absl::Seconds(1)) {
-    return cached_value;
-  }
-  last_check_time = now;
-
-  EnsureConfigFileExists(path);
-  const int64_t mtime = GetFileMtime(path);
-  if (!has_cached || path != last_path || mtime != last_mtime) {
-    last_path = path;
-    last_mtime = mtime;
-    GruPenaltyConfig base;
-    base.live_conversion_excluded_hiragana_characters = flag_default;
-    GruPenaltyConfig parsed = ParseConfigFile(path, base);
-    ApplyEnvOverrides(&parsed);
-    cached_value = parsed.live_conversion_excluded_hiragana_characters;
-    has_cached = true;
-  }
-  return cached_value;
+  return QueryCachedRootField(
+      "live_conversion_excluded_hiragana_characters", flag_default,
+      explicit_config_path,
+      [](const GruPenaltyConfig& c) {
+        return c.live_conversion_excluded_hiragana_characters;
+      },
+      [](int32_t* v) {
+        if (const char* e = std::getenv(
+                "MOZC_GRU_LIVE_CONVERSION_EXCLUDED_HIRAGANA_CHARACTERS")) {
+          int32_t val_int = 0;
+          if (absl::SimpleAtoi(e, &val_int)) {
+            *v = std::max<int32_t>(0, val_int);
+          }
+        }
+      });
 }
 
 bool GruConfigManager::IsConversionStatsEnabled(
     bool flag_default,
     const std::string& explicit_config_path) {
-  static absl::NoDestructor<absl::Mutex> mutex;
-  static absl::Time last_check_time = absl::InfinitePast();
-  static int64_t last_mtime = -1;
-  static std::string last_path;
-  static bool cached_value = true;
-  static bool has_cached = false;
-
-  absl::MutexLock lock(*mutex);
-  const std::string path =
-      ResolveConfigFilePath(explicit_config_path, /*allow_in_test=*/false);
-  if (path.empty() || IsInTestEnvironment()) {
-    GruPenaltyConfig cfg;
-    cfg.enable_conversion_stats = flag_default;
-    if (!path.empty()) {
-      cfg = ParseConfigFile(path, cfg);
-    }
-    ApplyEnvOverrides(&cfg);
-    return cfg.enable_conversion_stats;
-  }
-
-  const absl::Time now = absl::Now();
-  if (has_cached && path == last_path &&
-      (now - last_check_time) < absl::Seconds(1)) {
-    return cached_value;
-  }
-  last_check_time = now;
-
-  EnsureConfigFileExists(path);
-  const int64_t mtime = GetFileMtime(path);
-  if (!has_cached || path != last_path || mtime != last_mtime) {
-    last_path = path;
-    last_mtime = mtime;
-    GruPenaltyConfig base;
-    base.enable_conversion_stats = flag_default;
-    GruPenaltyConfig parsed = ParseConfigFile(path, base);
-    ApplyEnvOverrides(&parsed);
-    cached_value = parsed.enable_conversion_stats;
-    has_cached = true;
-  }
-  return cached_value;
+  return QueryCachedRootField(
+      "enable_conversion_stats", flag_default, explicit_config_path,
+      [](const GruPenaltyConfig& c) { return c.enable_conversion_stats; },
+      [](bool* v) {
+        if (const char* e = std::getenv("MOZC_GRU_ENABLE_CONVERSION_STATS")) {
+          bool b = true;
+          if (absl::SimpleAtob(e, &b)) *v = b;
+        }
+      });
 }
 
 bool GruConfigManager::IsTypoLiveAlertEnabled(
     bool flag_default,
     const std::string& explicit_config_path) {
-  static absl::NoDestructor<absl::Mutex> mutex;
-  static absl::Time last_check_time = absl::InfinitePast();
-  static int64_t last_mtime = -1;
-  static std::string last_path;
-  static bool cached_value = true;
-  static bool has_cached = false;
-
-  absl::MutexLock lock(*mutex);
-  const std::string path =
-      ResolveConfigFilePath(explicit_config_path, /*allow_in_test=*/false);
-  if (path.empty() || IsInTestEnvironment()) {
-    GruPenaltyConfig cfg;
-    cfg.enable_typo_live_alert = flag_default;
-    if (!path.empty()) {
-      cfg = ParseConfigFile(path, cfg);
-    }
-    ApplyEnvOverrides(&cfg);
-    return cfg.enable_typo_live_alert;
-  }
-
-  const absl::Time now = absl::Now();
-  if (has_cached && path == last_path &&
-      (now - last_check_time) < absl::Seconds(1)) {
-    return cached_value;
-  }
-  last_check_time = now;
-
-  EnsureConfigFileExists(path);
-  const int64_t mtime = GetFileMtime(path);
-  if (!has_cached || path != last_path || mtime != last_mtime) {
-    last_path = path;
-    last_mtime = mtime;
-    GruPenaltyConfig base;
-    base.enable_typo_live_alert = flag_default;
-    GruPenaltyConfig parsed = ParseConfigFile(path, base);
-    ApplyEnvOverrides(&parsed);
-    cached_value = parsed.enable_typo_live_alert;
-    has_cached = true;
-  }
-  return cached_value;
+  return QueryCachedRootField(
+      "enable_typo_live_alert", flag_default, explicit_config_path,
+      [](const GruPenaltyConfig& c) { return c.enable_typo_live_alert; },
+      [](bool* v) {
+        if (const char* e = std::getenv("MOZC_TYPO_LIVE_ALERT")) {
+          bool b = true;
+          if (absl::SimpleAtob(e, &b)) *v = b;
+        }
+      });
 }
 
 std::string GruConfigManager::GetConversionStatsPath(
     const std::string& explicit_config_path) {
-  static absl::NoDestructor<absl::Mutex> mutex;
-  static absl::Time last_check_time = absl::InfinitePast();
-  static int64_t last_mtime = -1;
-  static std::string last_path;
-  static std::string cached_value = "";
-  static bool has_cached = false;
-
-  absl::MutexLock lock(*mutex);
-  const std::string path =
-      ResolveConfigFilePath(explicit_config_path, /*allow_in_test=*/false);
-  if (path.empty() || IsInTestEnvironment()) {
-    GruPenaltyConfig cfg;
-    if (!path.empty()) {
-      cfg = ParseConfigFile(path, cfg);
-    }
-    ApplyEnvOverrides(&cfg);
-    return cfg.conversion_stats_path;
-  }
-
-  const absl::Time now = absl::Now();
-  if (has_cached && path == last_path &&
-      (now - last_check_time) < absl::Seconds(1)) {
-    return cached_value;
-  }
-  last_check_time = now;
-
-  EnsureConfigFileExists(path);
-  const int64_t mtime = GetFileMtime(path);
-  if (!has_cached || path != last_path || mtime != last_mtime) {
-    last_path = path;
-    last_mtime = mtime;
-    GruPenaltyConfig base;
-    GruPenaltyConfig parsed = ParseConfigFile(path, base);
-    ApplyEnvOverrides(&parsed);
-    cached_value = parsed.conversion_stats_path;
-    has_cached = true;
-  }
-  return cached_value;
+  return QueryCachedRootField<std::string>(
+      "conversion_stats_path", "", explicit_config_path,
+      [](const GruPenaltyConfig& c) { return c.conversion_stats_path; },
+      [](std::string* v) {
+        if (const char* e = std::getenv("MOZC_GRU_CONVERSION_STATS_PATH")) {
+          *v = e;
+        }
+      });
 }
 
 bool GruConfigManager::IsConversionHistoryLogEnabled(
     bool flag_default,
     const std::string& explicit_config_path) {
-  static absl::NoDestructor<absl::Mutex> mutex;
-  static absl::Time last_check_time = absl::InfinitePast();
-  static int64_t last_mtime = -1;
-  static std::string last_path;
-  static bool cached_value = false;
-  static bool has_cached = false;
-
-  absl::MutexLock lock(*mutex);
-  const std::string path =
-      ResolveConfigFilePath(explicit_config_path, /*allow_in_test=*/false);
-  if (path.empty()) {
-    GruPenaltyConfig cfg;
-    cfg.enable_conversion_history_log = flag_default;
-    ApplyEnvOverrides(&cfg);
-    return cfg.enable_conversion_history_log;
-  }
-
-  const absl::Time now = absl::Now();
-  if (has_cached && path == last_path &&
-      (now - last_check_time) < absl::Seconds(1)) {
-    return cached_value;
-  }
-  last_check_time = now;
-
-  EnsureConfigFileExists(path);
-  const int64_t mtime = GetFileMtime(path);
-  if (!has_cached || path != last_path || mtime != last_mtime) {
-    last_path = path;
-    last_mtime = mtime;
-    GruPenaltyConfig base;
-    base.enable_conversion_history_log = flag_default;
-    GruPenaltyConfig parsed = ParseConfigFile(path, base);
-    ApplyEnvOverrides(&parsed);
-    cached_value = parsed.enable_conversion_history_log;
-    has_cached = true;
-  }
-  return cached_value;
+  return QueryCachedRootField(
+      "enable_conversion_history_log", flag_default, explicit_config_path,
+      [](const GruPenaltyConfig& c) {
+        return c.enable_conversion_history_log;
+      },
+      [](bool* v) {
+        if (const char* e =
+                std::getenv("MOZC_GRU_ENABLE_CONVERSION_HISTORY_LOG")) {
+          bool b = false;
+          if (absl::SimpleAtob(e, &b)) *v = b;
+        }
+      });
 }
 
 bool GruConfigManager::IsShiftImmediateJapaneseReturnEnabled(
     bool flag_default,
     const std::string& explicit_config_path) {
-  static absl::NoDestructor<absl::Mutex> mutex;
-  static absl::Time last_check_time = absl::InfinitePast();
-  static int64_t last_mtime = -1;
-  static std::string last_path;
-  static bool cached_value = true;
-  static bool has_cached = false;
-
-  absl::MutexLock lock(*mutex);
-  const std::string path =
-      ResolveConfigFilePath(explicit_config_path, /*allow_in_test=*/false);
-  if (path.empty() || IsInTestEnvironment()) {
-    GruPenaltyConfig cfg;
-    cfg.enable_shift_immediate_japanese_return = flag_default;
-    if (!path.empty()) {
-      cfg = ParseConfigFile(path, cfg);
-    }
-    ApplyEnvOverrides(&cfg);
-    return cfg.enable_shift_immediate_japanese_return;
-  }
-
-  const absl::Time now = absl::Now();
-  if (has_cached && path == last_path &&
-      (now - last_check_time) < absl::Seconds(1)) {
-    return cached_value;
-  }
-  last_check_time = now;
-
-  EnsureConfigFileExists(path);
-  const int64_t mtime = GetFileMtime(path);
-  if (!has_cached || path != last_path || mtime != last_mtime) {
-    last_path = path;
-    last_mtime = mtime;
-    GruPenaltyConfig base;
-    base.enable_shift_immediate_japanese_return = flag_default;
-    GruPenaltyConfig parsed = ParseConfigFile(path, base);
-    ApplyEnvOverrides(&parsed);
-    cached_value = parsed.enable_shift_immediate_japanese_return;
-    has_cached = true;
-  }
-  return cached_value;
+  return QueryCachedRootField(
+      "enable_shift_immediate_japanese_return", flag_default,
+      explicit_config_path,
+      [](const GruPenaltyConfig& c) {
+        return c.enable_shift_immediate_japanese_return;
+      },
+      [](bool* v) {
+        if (const char* e = std::getenv(
+                "MOZC_GRU_ENABLE_SHIFT_IMMEDIATE_JAPANESE_RETURN")) {
+          bool b = true;
+          if (absl::SimpleAtob(e, &b)) *v = b;
+        }
+      });
 }
 
 namespace {
@@ -4225,33 +4281,11 @@ bool GruConfigManager::SaveAlphaState(const std::string& profile_name,
       "  \"update_count\": %u,\n"
       "  \"last_updated\": \"%s\"\n"
       "}\n",
-      prof, clamped_base, state.anchor_alpha, state.update_count, ts);
+      prof, clamped_base, state.anchor_alpha, state.update_count,
+      EscapeJsonString(ts));
 
   absl::MutexLock lock(GetAlphaStateMutex());
-  std::error_code ec;
-  const std::filesystem::path p(path);
-  if (p.has_parent_path()) {
-    std::filesystem::create_directories(p.parent_path(), ec);
-  }
-
-  const std::string tmp_path = path + ".tmp";
-  {
-    std::ofstream ofs(tmp_path, std::ios::trunc);
-    if (!ofs.is_open()) {
-      return false;
-    }
-    ofs << json;
-    ofs.flush();
-    if (!ofs.good()) {
-      return false;
-    }
-  }
-  std::filesystem::rename(tmp_path, path, ec);
-  if (ec) {
-    std::filesystem::remove(tmp_path, ec);
-    return false;
-  }
-  return true;
+  return WriteFileAtomicallyLocked(path, json);
 }
 
 bool GruConfigManager::ResetAlphaState(const std::string& profile_name,
@@ -4262,10 +4296,8 @@ bool GruConfigManager::ResetAlphaState(const std::string& profile_name,
   }
   absl::MutexLock lock(GetAlphaStateMutex());
   std::error_code ec;
-  if (!std::filesystem::exists(path, ec)) {
-    return true;
-  }
-  return std::filesystem::remove(path, ec);
+  std::filesystem::remove(path, ec);
+  return !ec;
 }
 
 }  // namespace config

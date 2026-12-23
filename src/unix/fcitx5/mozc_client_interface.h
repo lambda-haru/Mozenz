@@ -34,6 +34,8 @@ class MozcClientInterface {
   virtual void set_client_capability(
       const mozc::commands::Capability& capability) = 0;
   virtual bool SyncData() = 0;
+  virtual bool ReloadConfig() = 0;
+  virtual bool IsInProcess() const { return false; }
   virtual bool LaunchTool(const std::string& mode, std::string_view arg) = 0;
   virtual bool LaunchToolWithProtoBuf(const mozc::commands::Output& output) = 0;
 };

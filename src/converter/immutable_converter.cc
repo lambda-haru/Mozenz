@@ -737,43 +737,50 @@ std::vector<Node*> ImmutableConverter::Lookup(int begin_pos,
 
         if (is_comma || is_period) {
           bool prev_is_num = false;
+          bool prev_is_ascii_alnum = false;
           if (begin_pos > 0) {
             ConstChar32ReverseIterator riter(key.substr(0, begin_pos));
             if (!riter.Done()) {
-              prev_is_num = (Util::GetScriptType(riter.Get()) == Util::NUMBER);
+              const char32_t prev_cp = riter.Get();
+              const Util::ScriptType st = Util::GetScriptType(prev_cp);
+              prev_is_num = (st == Util::NUMBER);
+              prev_is_ascii_alnum =
+                  (st == Util::NUMBER || st == Util::ALPHABET);
             }
           }
           bool next_is_num = false;
+          bool next_is_ascii_alnum = false;
           if (begin_pos + char_len < key.size()) {
             const absl::string_view next_str = key.substr(begin_pos + char_len);
             const Utf8AsChars32 next_chars(next_str);
             if (next_chars.begin() != next_chars.end()) {
-              next_is_num =
-                  (Util::GetScriptType(next_chars.begin().char32()) == Util::NUMBER);
+              const char32_t next_cp = next_chars.begin().char32();
+              const Util::ScriptType st = Util::GetScriptType(next_cp);
+              next_is_num = (st == Util::NUMBER);
+              next_is_ascii_alnum =
+                  (st == Util::NUMBER || st == Util::ALPHABET);
             }
           }
 
-          if (!prev_is_num || !next_is_num) {
+          const bool skip_ascii_bounded =
+              (c == ',' || c == '.') && prev_is_ascii_alnum &&
+              next_is_ascii_alnum;
+          if ((!prev_is_num || !next_is_num) && !skip_ascii_bounded) {
             const absl::string_view lookup_key = is_comma ? "、" : "。";
+            const absl::string_view target_value =
+                is_comma ? ((c == 0xFF0C || c == ',') ? "，" : "､")
+                         : ((c == 0xFF0E || c == '.') ? "．" : "｡");
             BaseNodeListBuilder punct_builder(lattice->node_allocator(),
                                               kMaxNodesSize);
             dictionary_.LookupPrefix(lookup_key, options, &punct_builder);
             for (Node* pnode : punct_builder.result()) {
-              Node* new_node = lattice->NewNode();
-              new_node->Init();
-              new_node->key.assign(key_substr.substr(0, char_len));
-              new_node->lid = pnode->lid;
-              new_node->rid = pnode->rid;
-              new_node->wcost = pnode->wcost;
-              new_node->node_type = Node::NOR_NODE;
-              if (is_comma) {
-                new_node->value =
-                    (c == 0xFF0C || c == ',') ? "，" : (c == 0xFF64 ? "､" : "、");
-              } else {
-                new_node->value =
-                    (c == 0xFF0E || c == '.') ? "．" : (c == 0xFF61 ? "｡" : "。");
+              if (pnode->value != lookup_key) {
+                continue;
               }
-              builder.AppendToResult(new_node);
+              pnode->key.assign(key_substr.substr(0, char_len));
+              pnode->value.assign(target_value);
+              pnode->node_type = Node::NOR_NODE;
+              builder.AppendToResult(pnode);
             }
           }
         }
@@ -1277,13 +1284,9 @@ bool ImmutableConverter::MakeLattice(const ConversionOptions& options,
     size_t seg_byte = base_byte;
     for (size_t i = 0; i + 1 < segments->conversion_segments_size(); ++i) {
       const Segment& cur = segments->conversion_segment(i);
-      const Segment& next = segments->conversion_segment(i + 1);
       seg_byte += cur.key().size();
-      if (cur.segment_type() != Segment::FREE ||
-          next.segment_type() != Segment::FREE) {
-        if (seg_byte <= total_key_bytes) {
-          explicit_fixed[seg_byte] = 1;
-        }
+      if (seg_byte <= total_key_bytes) {
+        explicit_fixed[seg_byte] = 1;
       }
     }
 
@@ -1291,7 +1294,8 @@ bool ImmutableConverter::MakeLattice(const ConversionOptions& options,
     atomic_constraint.whole_span_ends.assign(total_key_bytes, 0);
     for (const auto& [span_start_char, span_len] :
          segments->atomic_romaji_spans()) {
-      if (span_len < 2 || span_start_char + span_len > conv_chars) {
+      if (span_len < 2 || span_start_char > conv_chars ||
+          span_len > conv_chars - span_start_char) {
         continue;
       }
       size_t run_start_char = span_start_char;
@@ -1315,7 +1319,8 @@ bool ImmutableConverter::MakeLattice(const ConversionOptions& options,
 
   bool is_valid_lattice = true;
   // Perform the main part of lattice construction.
-  if (!MakeLatticeNodesForHistorySegments(*segments, options, lattice) ||
+  if (!MakeLatticeNodesForHistorySegments(*segments, options, atomic_constraint,
+                                          lattice) ||
       lattice->end_nodes(history_key.size()).empty()) {
     is_valid_lattice = false;
   }
@@ -1353,7 +1358,7 @@ bool ImmutableConverter::MakeLattice(const ConversionOptions& options,
 
 bool ImmutableConverter::MakeLatticeNodesForHistorySegments(
     const Segments& segments, const ConversionOptions& options,
-    Lattice* lattice) const {
+    const AtomicSpanConstraint& constraint, Lattice* lattice) const {
   const bool is_reverse =
       (options.request_type == RequestType::REVERSE_CONVERSION);
   const size_t history_segments_size = segments.history_segments_size();
@@ -1442,12 +1447,18 @@ bool ImmutableConverter::MakeLatticeNodesForHistorySegments(
           continue;
         }
 
+        const size_t suffix_len =
+            compound_node->key.size() - rnode->key.size();
+        const size_t insert_pos = segments_pos + rnode->key.size();
+        if (constraint.IsForbiddenBoundary(insert_pos + suffix_len)) {
+          continue;
+        }
+
         // make new virtual node
         Node* absl_nonnull new_node = lattice->NewNode();
 
         // get the suffix part ("たくや/卓也")
-        new_node->key.assign(compound_node->key, rnode->key.size(),
-                             compound_node->key.size() - rnode->key.size());
+        new_node->key.assign(compound_node->key, rnode->key.size(), suffix_len);
         new_node->value.assign(
             compound_node->value, rnode->value.size(),
             compound_node->value.size() - rnode->value.size());
@@ -1742,7 +1753,8 @@ void ImmutableConverter::InsertCandidatesImpl(
       nbest_options.boundary_mode = NBestGenerator<TConnector>::ONLY_EDGE;
       nbest_options.candidate_mode |=
           NBestGenerator<TConnector>::FILL_INNER_SEGMENT_INFO;
-    } else if (segment->segment_type() == Segment::FIXED_BOUNDARY) {
+    } else if (segment->segment_type() == Segment::FIXED_BOUNDARY ||
+               segment->segment_type() == Segment::FIXED_VALUE) {
       // Boundary is specified. Skip boundary check in n-best generator.
       nbest_options.boundary_mode = NBestGenerator<TConnector>::ONLY_MID;
     }

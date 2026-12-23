@@ -54,16 +54,19 @@ class InfolistWindow : public RendererBaseWindow {
   void SetCandidateWindow(const commands::CandidateWindow &candidate_window);
   void DelayHide(int delay);  // set duration in msecs.
   void DelayShow(int delay);
-  virtual void Hide();
-  virtual void Show();
+  Size GetWindowSize() const override;
+  void MoveWindow(const NSPoint &point) override;
+  void Hide() override;
+  void Show() override;
   void onTimer(NSTimer *timer);
 
  private:
   void InitWindow() override;
+  void ResetView() override;
   InfolistWindowTimerHandler *timer_handler_;
   NSTimer *lasttimer_;
   bool visible_;
-  void ResetView();
+  NSSize preferred_size_;
   mozc::client::SendCommandInterface *command_sender_;
 };
 

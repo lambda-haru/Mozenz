@@ -104,21 +104,26 @@ public final class MoGRUCandidateView: NSView {
         hostingView.needsLayout = true
     }
     
+    /// Refreshes only the focused candidate index without rebuilding rows.
+    @objc public func updateFocusedIndex(_ focusedIndex: Int) {
+        state.focusedIndex = focusedIndex
+    }
+
     /// Returns the SwiftUI content size for the surrounding NSPanel.
     @objc public var preferredSize: NSSize {
         // Resolve pending SwiftUI layout before positioning the panel.
         hostingView.layoutSubtreeIfNeeded()
-        let fitting = hostingView.fittingSize
-        return NSSize(
-            width: max(300, fitting.width),
-            height: min(300, fitting.height)
-        )
+        return hostingView.fittingSize
     }
     
     /// Returns a candidate's current row in AppKit coordinates for a submenu.
-    @objc public func frameForCandidate(at index: Int) -> NSRect {
+    @objc public func frameForCandidate(at index: Int, in size: NSSize) -> NSRect {
         CandidateListView(state: state)
-            .frame(forCandidateAt: index, in: preferredSize) ?? .zero
+            .frame(forCandidateAt: index, in: size) ?? .zero
+    }
+
+    @objc public func frameForCandidate(at index: Int) -> NSRect {
+        frameForCandidate(at: index, in: preferredSize)
     }
 }
 
@@ -182,7 +187,7 @@ private struct CandidateListView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Grid(alignment: .leading, verticalSpacing: 0) {
-                ForEach(Array(visibleCandidates.enumerated()), id: \.element.id) { position, candidate in
+                ForEach(Array(visibleCandidates.enumerated()), id: \.offset) { position, candidate in
                     if position > 0 {
                         GridRow {
                             Color.clear
@@ -200,7 +205,7 @@ private struct CandidateListView: View {
                     }
 
                     GridRow(alignment: .center) {
-                        Text(candidate.shortcut.isEmpty ? String(candidate.index + 1) : candidate.shortcut)
+                        Text(candidate.shortcut.isEmpty ? String(position + 1) : candidate.shortcut)
                             .font(.caption)
                             .foregroundStyle(.secondary)
 
@@ -212,7 +217,6 @@ private struct CandidateListView: View {
                         if candidate.hasSubCandidates {
                                 Image(systemName: "chevron.right")
                                     .foregroundStyle(.secondary)
-                                    .rotationEffect(.degrees(candidate.index == state.focusedIndex ? 90 : 0))
                                     .padding(.trailing, 5)
                                     .gridCellAnchor(.trailing)
                             
@@ -222,6 +226,7 @@ private struct CandidateListView: View {
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
+                                .gridCellAnchor(.trailing)
                         }
                     }
                     .foregroundStyle(candidate.index == state.focusedIndex ? .white : .primary)
@@ -230,6 +235,7 @@ private struct CandidateListView: View {
                     .onTapGesture { selectCandidate(candidate.candidateID) }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 8)
             .background(alignment: .topLeading) {
                 if let focusedVisiblePosition {
@@ -251,6 +257,7 @@ private struct CandidateListView: View {
             }
         }
         .padding(4)
+        .frame(minWidth: 300, alignment: .leading)
         .background(.regularMaterial)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .fixedSize(horizontal: false, vertical: true)

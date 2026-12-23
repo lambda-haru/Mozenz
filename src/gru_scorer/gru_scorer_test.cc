@@ -141,6 +141,32 @@ void TestMathOps()
         float lse_scalar = gruscorer::math::ComputeLogSumExpScalar(y_scalar.data(), kRows);
         float lse_avx2 = gruscorer::math::ComputeLogSumExpAvx2(y_scalar.data(), kRows);
         AssertNear(lse_avx2, lse_scalar, 1e-4f, "LogSumExp AVX2 vs Scalar");
+
+        // Verify GruCellUpdateAvx2Fma matches scalar formulation
+        constexpr size_t kHidden = 135;
+        std::vector<float> gi(3 * kHidden);
+        std::vector<float> gh(3 * kHidden);
+        std::vector<float> h_prev(kHidden);
+        std::vector<float> h_avx2(kHidden);
+        std::vector<float> h_scalar(kHidden);
+        for (size_t i = 0; i < 3 * kHidden; ++i)
+        {
+            gi[i] = std::sin(static_cast<float>(i + 1) * 0.13f);
+            gh[i] = std::cos(static_cast<float>(i + 1) * 0.17f);
+        }
+        for (size_t i = 0; i < kHidden; ++i)
+        {
+            h_prev[i] = std::sin(static_cast<float>(i + 1) * 0.07f);
+        }
+        gruscorer::math::GruCellUpdateAvx2Fma(gi.data(), gh.data(), h_prev.data(), h_avx2.data(), kHidden);
+        for (size_t j = 0; j < kHidden; ++j)
+        {
+            const float r = gruscorer::math::Sigmoid(gi[j] + gh[j]);
+            const float z = gruscorer::math::Sigmoid(gi[kHidden + j] + gh[kHidden + j]);
+            const float n = std::tanh(gi[2 * kHidden + j] + r * gh[2 * kHidden + j]);
+            h_scalar[j] = (1.0f - z) * n + z * h_prev[j];
+            AssertNear(h_avx2[j], h_scalar[j], 1e-4f, "GruCellUpdate AVX2 vs Scalar dim " + std::to_string(j));
+        }
     }
 #elif defined(__aarch64__) || defined(_M_ARM64)
     {
@@ -696,6 +722,69 @@ void BenchmarkInference()
     std::cout << "  - Throughput: " << static_cast<int>(1000000.0 / us_per_step) << " chars/sec" << std::endl;
 }
 
+void TestSafetyEdgeCases()
+{
+    std::cout << "[Test] Running TestSafetyEdgeCases..." << std::endl;
+
+    // 1. Unloaded CharIndex::Index2String must safely return empty string_view
+    charindex::CharIndex empty_indexer;
+    ENSURE(empty_indexer.Index2String(0).empty());
+    ENSURE(empty_indexer.Index2String(5000).empty());
+
+    // 2. ScoreStringWithContext must safely fall back on mismatched context.h size
+    charindex::CharIndex indexer;
+    ENSURE(indexer.LoadFile(FindDataFile("chardata.bin")));
+    gruscorer::GruModel model;
+    ENSURE(model.LoadModel(FindDataFile("dummy_model.bin")));
+
+    gruscorer::GruContext mismatched_ctx;
+    mismatched_ctx.is_empty = false;
+    mismatched_ctx.last_token = 1;
+    mismatched_ctx.h.assign(8, 0.25f);  // Model hidden_size is 64
+    const float expected = model.ScoreString(indexer, "テスト", nullptr, false);
+    const float actual = model.ScoreStringWithContext(indexer, "テスト", mismatched_ctx, false);
+    AssertNear(actual, expected, 1e-5f, "Mismatched context size must fall back to ScoreString");
+
+    // 3. Large hidden size (H > 256) with h_prev=nullptr and non-precomputed base path
+    const char *tmpdir = std::getenv("TEST_TMPDIR");
+    const std::string big_path = (tmpdir ? std::string(tmpdir) : "/tmp") + "/test_big_gru_h300.bin";
+    {
+        constexpr uint32_t kV = 32;
+        constexpr uint32_t kH = 300;
+        const size_t total_elems = (kV * kH) + (3 * kH * kH) + (3 * kH * kH) + (3 * kH) + (3 * kH) + (kV * kH) + kV;
+        gruscorer::ModelHeader hdr{};
+        std::memcpy(hdr.magic, gruscorer::kMagic, 4);
+        hdr.version = gruscorer::kCurrentVersion;
+        hdr.vocab_size = kV;
+        hdr.hidden_size = kH;
+        hdr.data_type = gruscorer::kDataTypeFp32;
+        std::vector<float> weights(total_elems, 0.01f);
+        std::ofstream fout(big_path, std::ios::binary | std::ios::trunc);
+        ENSURE(fout.is_open());
+        fout.write(reinterpret_cast<const char *>(&hdr), sizeof(hdr));
+        fout.write(reinterpret_cast<const char *>(weights.data()),
+                   static_cast<std::streamsize>(total_elems * sizeof(float)));
+        ENSURE(fout.good());
+    }
+    gruscorer::GruModel big_model;
+    ENSURE(big_model.LoadModel(big_path));
+    gruscorer::TrainConfig bptt_cfg;
+    bptt_cfg.mode = gruscorer::TrainMode::kFullBptt;
+    bptt_cfg.learning_rate = 0.05f;
+    big_model.TrainOnString(indexer, "あいう", bptt_cfg);
+    // Exercises ComputeBaseContext -> ForwardGruCellWithWeights(H=300, h_prev=nullptr, precomputed_gi=nullptr)
+    const auto base_ctx = big_model.ComputeBaseContext(indexer, "あ");
+    ENSURE(!base_ctx.is_empty && base_ctx.h.size() == 300);
+    for (float v : base_ctx.h)
+    {
+        ENSURE(std::isfinite(v));
+    }
+    std::error_code ec;
+    std::filesystem::remove(big_path, ec);
+
+    std::cout << "[Test] TestSafetyEdgeCases passed!" << std::endl;
+}
+
 int main()
 {
     std::cout << "========================================" << std::endl;
@@ -709,6 +798,7 @@ int main()
     TestOnlineTrainingAndPersistence();
     TestInstantModeAndSwapUserWeights();
     TestLearningDeltaAndBaseComparison();
+    TestSafetyEdgeCases();
     BenchmarkInference();
 
     std::cout << "========================================" << std::endl;

@@ -70,6 +70,41 @@ class UtilTest(unittest.TestCase):
             '/Library/Input Methods/Mozenz.app/Contents/Resources/ConfigDialog.app',
         )
 
+  def test_extract_zip_preserves_perm_when_mode_bits_zero_and_no_symlink_clobber(
+      self,
+  ):
+    with tempfile.TemporaryDirectory() as td:
+      zip_path = os.path.join(td, 'test.zip')
+      extract_dir = os.path.join(td, 'extracted')
+      os.makedirs(extract_dir)
+
+      # Pre-existing symlink pointing to a sentinel file outside the link.
+      sentinel = os.path.join(td, 'sentinel.txt')
+      with open(sentinel, 'w', encoding='utf-8') as f:
+        f.write('ORIGINAL')
+      existing_link = os.path.join(extract_dir, 'relink')
+      if not util.IsWindows():
+        os.symlink(sentinel, existing_link)
+
+      zinfo_zero_perm = zipfile.ZipInfo('zero_perm.txt')
+      zinfo_zero_perm.external_attr = stat.S_IFREG << 16
+      zinfo_relink = zipfile.ZipInfo('relink')
+      zinfo_relink.external_attr = (stat.S_IFLNK | 0o777) << 16
+
+      with zipfile.ZipFile(zip_path, 'w') as zf:
+        zf.writestr(zinfo_zero_perm, 'hello')
+        zf.writestr(zinfo_relink, '/new/target')
+
+      util.ExtractZip(zip_path, extract_dir)
+
+      zero_perm_path = os.path.join(extract_dir, 'zero_perm.txt')
+      self.assertTrue(os.path.isfile(zero_perm_path))
+      if not util.IsWindows():
+        self.assertNotEqual(os.stat(zero_perm_path).st_mode & 0o777, 0)
+        self.assertEqual(os.readlink(existing_link), '/new/target')
+        with open(sentinel, 'r', encoding='utf-8') as f:
+          self.assertEqual(f.read(), 'ORIGINAL')
+
 
 if __name__ == '__main__':
   unittest.main()

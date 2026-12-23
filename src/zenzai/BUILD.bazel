@@ -61,6 +61,7 @@ mozc_cc_library(
     deps = [
         "//base:util",
         "//base/strings:japanese",
+        "//base/strings:unicode",
         "//converter:converter_util",
         "//converter:immutable_converter_interface",
         "//converter:inner_segment",

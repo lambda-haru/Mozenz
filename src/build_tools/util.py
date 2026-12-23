@@ -192,29 +192,46 @@ class _ZipFileWithPermissions(zipfile.ZipFile):
     if not isinstance(member, zipfile.ZipInfo):
       member = self.getinfo(member)
 
+    attr = member.external_attr >> 16
+    if stat.S_ISLNK(attr):
+      link_target = self.read(member, pwd).decode('utf-8')
+      arcname = member.filename.replace('/', os.path.sep)
+      if os.path.altsep:
+        arcname = arcname.replace(os.path.altsep, os.path.sep)
+      arcname = os.path.splitdrive(arcname)[1]
+      invalid_path_parts = ('', os.path.curdir, os.path.pardir)
+      arcname = os.path.sep.join(
+          x for x in arcname.split(os.path.sep) if x not in invalid_path_parts
+      )
+      if os.path.sep == '\\':
+        arcname = self._sanitize_windows_name(arcname, os.path.sep)
+      full_target = os.path.normpath(os.path.join(targetpath, arcname))
+      parent_dir = os.path.dirname(full_target)
+      if parent_dir:
+        os.makedirs(parent_dir, exist_ok=True)
+      if os.path.lexists(full_target):
+        if os.path.isdir(full_target) and not os.path.islink(full_target):
+          shutil.rmtree(full_target)
+        else:
+          os.unlink(full_target)
+      try:
+        os.symlink(link_target, full_target)
+      except OSError:
+        if IsWindows():
+          with open(full_target, 'w', encoding='utf-8') as f:
+            f.write(link_target)
+        else:
+          raise
+      return full_target
+
     # _extract_member is only available in Python3.6 and later.
     # TODO(b/179457623): Support ZipFileWithPermission for Python3.5 and former.
     if hasattr(super(), '_extract_member'):
       targetpath = super()._extract_member(member, targetpath, pwd)  # pyrefly: ignore[missing-attribute]
 
-    attr = member.external_attr >> 16
-    if stat.S_ISLNK(attr):
-      try:
-        with open(targetpath, 'r', encoding='utf-8') as f:
-          link_target = f.read()
-        if os.path.islink(targetpath):
-          os.unlink(targetpath)
-        elif os.path.isdir(targetpath):
-          shutil.rmtree(targetpath)
-        else:
-          os.unlink(targetpath)
-        os.symlink(link_target, targetpath)
-      except OSError:
-        pass
-      return targetpath
-
-    if attr != 0:
-      os.chmod(targetpath, attr & 0o7777)
+    perm = attr & 0o7777
+    if perm != 0:
+      os.chmod(targetpath, perm)
     return targetpath
 
 

@@ -48,7 +48,7 @@ namespace charindex
     public:
         CharIndex() = default;
         ~CharIndex() = default;
-        bool LoadFile(const std::string path);
+        bool LoadFile(const std::string& path);
         inline char32_t DecodeUtf8Char(const std::string_view sv, size_t &bytes_consumed) const;
         inline uint16_t Char2Index(const char32_t c) const;
         inline std::string_view Index2String(const uint16_t idx) const;
@@ -114,19 +114,14 @@ namespace charindex
     {
         if (c > 65535) [[unlikely]] return 0;
         if (!char2Index_) [[unlikely]] return 0;
-        if (c == 0xFF0C || c == 0xFF64 || c == 0x002C) [[unlikely]] return char2Index_[0x3001]; // '，' / '､' / ',' -> '、'
-        if (c == 0xFF0E || c == 0xFF61 || c == 0x002E) [[unlikely]] return char2Index_[0x3002]; // '．' / '｡' / '.' -> '。'
         return char2Index_[c];
     }
 
     inline std::string_view CharIndex::Index2String(const uint16_t idx) const
     {
-        if (idx > 4095)
-        {
-            const auto& e = index2Char_[0];
-            return {e.bytes, e.len};
-        }
-        const auto& e = index2Char_[idx];
-        return {e.bytes, e.len};
+        if (!index2Char_) [[unlikely]] return {};
+        const auto& e = index2Char_[idx > 4095 ? 0 : idx];
+        const size_t safe_len = e.len <= sizeof(e.bytes) ? e.len : sizeof(e.bytes);
+        return {e.bytes, safe_len};
     }
 }

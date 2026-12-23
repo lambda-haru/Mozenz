@@ -223,12 +223,56 @@ function testComputeOverlayPosition() {
     {preferAbove: false}
   );
   assertTrue(fallbackPos.x > 0 && fallbackPos.y > 0, 'fallback centered on monitor');
+
+  // NaN inputs never propagate NaN coordinates.
+  const nanPos = computeOverlayPosition(
+    {x: NaN, y: Infinity, width: -5, height: NaN},
+    {width: NaN, height: NaN},
+    {x: NaN, y: 0, width: NaN, height: 1080},
+    {gap: NaN, edgePadding: NaN}
+  );
+  assertTrue(Number.isFinite(nanPos.x) && Number.isFinite(nanPos.y), 'finite pos on NaN');
+}
+
+function testInputSanitizationAndBounds() {
+  // XML 1.0 illegal control chars stripped cleanly.
+  assertEqual(
+    escapeMarkupText('a\x00b\x07c<d>&"e\''),
+    'abc&lt;d&gt;&amp;&quot;e&apos;',
+    'control chars stripped and XML escaped'
+  );
+
+  // Non-finite cursor values & null object entry in alert_diffs do not crash.
+  const normalized = normalizeOverlayPayload(
+    [['あ\x00い', PREEDIT_FLAG_HIGHLIGHT]],
+    {
+      cursor_x: Infinity,
+      cursor_y: -Infinity,
+      cursor_w: -10,
+      cursor_h: NaN,
+      cursor_scale: Infinity,
+      alert_diffs: [{zenzai_value: '橋', gru_value: '端'}, null],
+    }
+  );
+  assertEqual(normalized.segments[0].text, 'あい', 'control char stripped in segment');
+  assertEqual(normalized.cursorX, 0, 'Infinity cursorX sanitized');
+  assertEqual(normalized.cursorY, 0, 'neg Infinity cursorY sanitized');
+  assertEqual(normalized.cursorW, 0, 'negative cursorW clamped');
+  assertEqual(normalized.cursorScale, 1.0, 'Infinity cursorScale sanitized');
+  assertEqual(normalized.alertDiffs.length, 1, 'null diff entry skipped safely');
+
+  // HighContrastInverse recognized as dark theme.
+  assertTrue(
+    resolveIsDarkTheme({gtkTheme: 'HighContrastInverse'}),
+    'HighContrastInverse is dark'
+  );
 }
 
 function main() {
   testEscapeAndMarkup();
   testNormalizePayload();
   testComputeOverlayPosition();
+  testInputSanitizationAndBounds();
   print('ALL preedit_overlay_helper tests PASSED');
 }
 

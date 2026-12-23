@@ -209,23 +209,20 @@ def TweakForProductbuild(
   os.chmod('scripts/postinstall', 0o755)
   os.chmod('scripts/preinstall', 0o755)
 
-  model_files = [
-      'grumodel.bin',
-      'chardata.bin',
-      'grumodel_new.bin',
-      'chardata_new.bin',
-      'zenz-v3.2-small-Q5_K_M.gguf',
-      'zenz-v3.2-xsmall-Q5_K_M.gguf',
-      'ZENZAI_LICENSE.txt',
-      'google-10000-english.txt',
-  ]
   models_dst_dir = (
       f'root/Library/Input Methods/{name}.app/Contents/Resources/models'
   )
-  for model_file in model_files:
-    if os.path.exists(model_file):
+  known_text_models = {'ZENZAI_LICENSE.txt', 'google-10000-english.txt'}
+  for entry in sorted(os.listdir('.')):
+    if not os.path.isfile(entry):
+      continue
+    if (
+        entry.endswith('.gguf')
+        or entry.endswith('.bin')
+        or entry in known_text_models
+    ):
       os.makedirs(models_dst_dir, exist_ok=True)
-      os.replace(model_file, os.path.join(models_dst_dir, model_file))
+      os.replace(entry, os.path.join(models_dst_dir, entry))
 
   if tweak_qt:
     resources_dir = f'/Library/Input Methods/{name}.app/Contents/Resources/'

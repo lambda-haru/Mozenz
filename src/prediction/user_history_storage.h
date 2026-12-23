@@ -236,9 +236,14 @@ class UserHistoryStorage {
  private:
   friend class UserHistoryStorageTestPeer;
 
-  const std::string& filename() const { return filename_; }
+  std::string filename() const {
+    auto lock = AcquireUniqueLock();
+    return filename_;
+  }
 
   bool Load(user_history_predictor::UserHistory&& proto);
+  bool PopulateDicLocked(user_history_predictor::UserHistory&& proto,
+                         bool check_canceled);
 
   // Migrate old 32bit Fingerprint to 64bit Fingerprint.
   static uint32_t FingerprintDepereated(absl::string_view key,
@@ -257,7 +262,9 @@ class UserHistoryStorage {
   std::atomic<bool> canceled_ = false;
 
   mutable TaskManager task_manager_;
+  mutable TaskManager profile_save_task_manager_;
 
+  mutable absl::Mutex transition_mutex_;
   mutable RecursiveMutex mutex_;
   mutable std::unique_ptr<DicCache> dic_;
 

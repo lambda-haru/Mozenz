@@ -34,6 +34,7 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -123,6 +124,15 @@ class TipInputModeManager : public TipInputModeManagerImpl {
   const std::string& last_active_profile() const {
     return last_active_profile_;
   }
+  bool has_show_profile_in_mode_indicator() const {
+    return show_profile_in_mode_indicator_.has_value();
+  }
+  bool show_profile_in_mode_indicator() const {
+    return show_profile_in_mode_indicator_.value_or(true);
+  }
+  void UpdateShowProfileInModeIndicator(bool show) {
+    show_profile_in_mode_indicator_ = show;
+  }
   bool UpdateActiveProfile(absl::string_view active_profile);
   void ClearPendingProfileChange() { pending_profile_change_.clear(); }
 
@@ -143,6 +153,7 @@ class TipInputModeManager : public TipInputModeManagerImpl {
   std::vector<InputScope> input_scope_;
   std::string last_active_profile_;
   std::string pending_profile_change_;
+  std::optional<bool> show_profile_in_mode_indicator_;
 };
 
 }  // namespace tsf

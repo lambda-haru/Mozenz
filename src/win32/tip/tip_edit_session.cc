@@ -75,8 +75,13 @@ using CompositionMode = ::mozc::commands::CompositionMode;
 using SpecialKey = ::mozc::commands::KeyEvent_SpecialKey;
 using CommandType = ::mozc::commands::SessionCommand::CommandType;
 
-void FillApplicationContextForContext(ITfContext* context,
-                                      commands::Context* mozc_context) {
+void FillApplicationContextForContext(
+    TipTextService* text_service, ITfContext* context,
+    commands::Context* mozc_context,
+    std::vector<std::string>* closed_windows = nullptr) {
+  if (text_service == nullptr || text_service->GetThreadContext() == nullptr) {
+    return;
+  }
   HWND attached_window = nullptr;
   if (context != nullptr) {
     wil::com_ptr_nothrow<ITfContextView> context_view;
@@ -85,8 +90,9 @@ void FillApplicationContextForContext(ITfContext* context,
       context_view->GetWnd(&attached_window);
     }
   }
-  TipThreadContext::FillApplicationContext(
-      mozc_context, reinterpret_cast<uintptr_t>(attached_window));
+  text_service->GetThreadContext()->FillApplicationContext(
+      mozc_context, reinterpret_cast<uintptr_t>(attached_window),
+      closed_windows);
 }
 
 // This class is an implementation class for the ITfEditSession classes, which
@@ -170,17 +176,32 @@ class AsyncSetFocusEditSessionImpl final
         TipStatus::IsOpen(thread_manager), system_input_mode, input_scopes);
     if (TipPrivateContext* private_context =
             text_service_->GetPrivateContext(context_.get());
-        private_context != nullptr) {
+        private_context != nullptr &&
+        thread_context->GetInputModeManager()->GetEffectiveOpenClose() &&
+        private_context->input_behavior().use_mode_indicator &&
+        !TipStatus::IsDisabledContext(context_.get()) &&
+        !TipStatus::IsEmptyContext(context_.get())) {
       commands::Context mozc_context;
-      FillApplicationContextForContext(context_.get(), &mozc_context);
+      std::vector<std::string> closed_windows;
+      FillApplicationContextForContext(text_service_.get(), context_.get(),
+                                       &mozc_context, &closed_windows);
       SessionCommand command;
       command.set_type(SessionCommand::GET_STATUS);
       Output output;
       if (private_context->GetClient()->SendCommandWithContext(
-              command, mozc_context, &output) &&
-          output.has_status() && output.status().has_active_profile()) {
-        thread_context->GetInputModeManager()->UpdateActiveProfile(
-            output.status().active_profile());
+              command, mozc_context, &output)) {
+        TipThreadContext::CommitClosedWindows(closed_windows);
+        if (output.has_status()) {
+          if (output.status().has_show_profile_in_mode_indicator()) {
+            thread_context->GetInputModeManager()
+                ->UpdateShowProfileInModeIndicator(
+                    output.status().show_profile_in_mode_indicator());
+          }
+          if (output.status().has_active_profile()) {
+            thread_context->GetInputModeManager()->UpdateActiveProfile(
+                output.status().active_profile());
+          }
+        }
       }
     }
     if (action == TipInputModeManager::kUpdateUI) {
@@ -240,7 +261,9 @@ class AsyncSwitchInputModeEditSessionImpl final
     }
     Output output;
     commands::Context mozc_context;
-    FillApplicationContextForContext(context_.get(), &mozc_context);
+    std::vector<std::string> closed_windows;
+    FillApplicationContextForContext(text_service_.get(), context_.get(),
+                                     &mozc_context, &closed_windows);
     if (!open_) {
       // The next on/off mode is OFF. Send TURN_OFF_IME to update the converter
       // state.
@@ -272,6 +295,7 @@ class AsyncSwitchInputModeEditSessionImpl final
         return E_FAIL;
       }
     }
+    TipThreadContext::CommitClosedWindows(closed_windows);
     return TipEditSessionImpl::UpdateContext(
         text_service_.get(), context_.get(), write_cookie, output);
   }
@@ -320,11 +344,14 @@ class AsyncSessionCommandEditSessionImpl final
       return E_FAIL;
     }
     commands::Context mozc_context;
-    FillApplicationContextForContext(context_.get(), &mozc_context);
+    std::vector<std::string> closed_windows;
+    FillApplicationContextForContext(text_service_.get(), context_.get(),
+                                     &mozc_context, &closed_windows);
     if (!private_context->GetClient()->SendCommandWithContext(
             session_command_, mozc_context, &output)) {
       return E_FAIL;
     }
+    TipThreadContext::CommitClosedWindows(closed_windows);
     return TipEditSessionImpl::UpdateContext(
         text_service_.get(), context_.get(), write_cookie, output);
   }
@@ -391,11 +418,14 @@ bool TurnOnImeAndTryToReconvertFromIme(TipTextService* text_service,
     command.set_type(SessionCommand::CONVERT_REVERSE);
     command.set_text(text_utf8);
     commands::Context mozc_context;
-    FillApplicationContextForContext(context, &mozc_context);
+    std::vector<std::string> closed_windows;
+    FillApplicationContextForContext(text_service, context, &mozc_context,
+                                     &closed_windows);
     if (!private_context->GetClient()->SendCommandWithContext(
             command, mozc_context, &output)) {
       return false;
     }
+    TipThreadContext::CommitClosedWindows(closed_windows);
   }
 
   if (output.has_callback() && output.callback().has_session_command() &&
@@ -429,11 +459,14 @@ bool UndoCommint(TipTextService* text_service, ITfContext* context) {
     SessionCommand command;
     command.set_type(SessionCommand::UNDO);
     commands::Context mozc_context;
-    FillApplicationContextForContext(context, &mozc_context);
+    std::vector<std::string> closed_windows;
+    FillApplicationContextForContext(text_service, context, &mozc_context,
+                                     &closed_windows);
     if (!private_context->GetClient()->SendCommandWithContext(
             command, mozc_context, &output)) {
       return false;
     }
+    TipThreadContext::CommitClosedWindows(closed_windows);
   }
 
   if (!output.has_deletion_range()) {
@@ -881,11 +914,14 @@ bool TipEditSession::ReconvertFromApplicationSync(TipTextService* text_service,
   command.set_text(WideToUtf8(selected_text));
   Output output;
   commands::Context mozc_context;
-  FillApplicationContextForContext(context.get(), &mozc_context);
+  std::vector<std::string> closed_windows;
+  FillApplicationContextForContext(text_service, context.get(), &mozc_context,
+                                   &closed_windows);
   if (!private_context->GetClient()->SendCommandWithContext(
           command, mozc_context, &output)) {
     return false;
   }
+  TipThreadContext::CommitClosedWindows(closed_windows);
   return OnOutputReceivedSync(text_service, context.get(), std::move(output));
 }
 

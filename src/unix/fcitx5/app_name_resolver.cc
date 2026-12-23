@@ -3,6 +3,7 @@
 
 #include "unix/fcitx5/app_name_resolver.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <string>
 
@@ -14,12 +15,28 @@
 namespace fcitx {
 
 std::string NormalizeUsableAppName(absl::string_view raw_name) {
+  constexpr size_t kMaxAppNameLength = 256;
   const absl::string_view trimmed = absl::StripAsciiWhitespace(raw_name);
-  if (trimmed.empty() ||
-      mozc::config::GruConfigManager::IsCompositorOrProxyAppName(trimmed)) {
+  if (trimmed.empty()) {
     return "";
   }
-  return std::string(trimmed);
+  std::string cleaned;
+  cleaned.reserve(std::min(trimmed.size(), kMaxAppNameLength));
+  for (unsigned char c : trimmed) {
+    if (c < 0x20 || c == 0x7f) {
+      continue;
+    }
+    cleaned.push_back(static_cast<char>(c));
+    if (cleaned.size() >= kMaxAppNameLength) {
+      break;
+    }
+  }
+  const absl::string_view final_view = absl::StripAsciiWhitespace(cleaned);
+  if (final_view.empty() ||
+      mozc::config::GruConfigManager::IsCompositorOrProxyAppName(final_view)) {
+    return "";
+  }
+  return std::string(final_view);
 }
 
 std::string ResolveApplicationName(absl::string_view ic_program,

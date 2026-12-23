@@ -37,6 +37,7 @@
 #include <fcitx/instance.h>
 #include <fcitx/menu.h>
 
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <vector>
@@ -98,7 +99,18 @@ FCITX_CONFIGURATION(
     }
     const std::string toolPath_ = ResolveToolPath();
     std::string toolCommand(const char* arg) {
-      return stringutils::concat(toolPath_, " ", arg);
+      std::string quoted;
+      quoted.reserve(toolPath_.size() + 2);
+      quoted.push_back('\'');
+      for (char c : toolPath_) {
+        if (c == '\'') {
+          quoted.append("'\\''");
+        } else {
+          quoted.push_back(c);
+        }
+      }
+      quoted.push_back('\'');
+      return stringutils::concat(quoted, " ", arg);
     }
 
     OptionWithAnnotation<CompositionMode, CompositionModeI18NAnnotation>
@@ -134,6 +146,7 @@ class MozcModeSubAction : public SimpleAction {
   MozcModeSubAction(MozcEngine* engine, mozc::commands::CompositionMode mode);
   bool isChecked(fcitx::InputContext* ic) const override;
   void activate(fcitx::InputContext* ic) override;
+  mozc::commands::CompositionMode mode() const { return mode_; }
 
  private:
   MozcEngine* engine_;
@@ -165,8 +178,9 @@ class MozcEngine final : public InputMethodEngineV2 {
   std::string ResolveWindowId(const InputContext* ic) const;
   void NotifyWindowClosed(const std::string& window_id);
   bool IsPreeditOverlayAvailable() const;
-  void UpdatePreeditOverlay(const GnomeAppTracker::PreeditOverlayPayload& payload);
-  void ClearPreeditOverlay();
+  void UpdatePreeditOverlay(const MozcState* owner,
+                            const GnomeAppTracker::PreeditOverlayPayload& payload);
+  void ClearPreeditOverlay(const MozcState* owner = nullptr);
 
   const Configuration* getConfig() const override;
   void setConfig(const RawConfig& config) override;
@@ -189,7 +203,6 @@ class MozcEngine final : public InputMethodEngineV2 {
   void ResetClientPool();
   PropertyPropagatePolicy GetSharedStatePolicy();
   std::string GetConfigPath() const;
-  void SyncGruFlags();
   void InitGnomeAppTracker();
   void OnFocusedAppChanged();
 
@@ -199,6 +212,7 @@ class MozcEngine final : public InputMethodEngineV2 {
   std::unique_ptr<MozcClientPool> pool_;
   FactoryFor<MozcState> factory_;
   std::unique_ptr<GnomeAppTracker> gnomeAppTracker_;
+  const MozcState* overlay_owner_ = nullptr;
   SimpleAction toolAction_;
   std::vector<std::unique_ptr<MozcModeSubAction>> modeActions_;
   std::unique_ptr<HandlerTableEntry<EventHandler>> globalConfigReloadHandle_;
@@ -209,6 +223,7 @@ class MozcEngine final : public InputMethodEngineV2 {
   Menu toolMenu_;
   mutable MozcEngineConfig config_;
   std::string addonName_;
+  bool is_gnome_wayland_ = false;
   bool deactivating_ = false;
 
   FCITX_ADDON_DEPENDENCY_LOADER(clipboard, instance_->addonManager());

@@ -69,31 +69,36 @@ MozcState::MozcState(InputContext* ic, MozcEngine* engine)
     : ic_(ic), engine_(engine), handler_(std::make_unique<KeyEventHandler>()) {
   // mozc::Logging::SetVerboseLevel(1);
   MOZC_VLOG(1) << "MozcState created.";
+  if (ic_ == nullptr || engine_ == nullptr) {
+    return;
+  }
 
-  if (GetClient()->EnsureConnection()) {
+  bool created_client = false;
+  if (GetClient(&created_client)->EnsureConnection()) {
     UpdatePreeditMethod();
   }
 
-  std::string error;
-  mozc::commands::Output raw_response;
-  if (TrySendCompositionMode(*engine_->config().initialMode, &raw_response,
-                             &error)) {
-    if (raw_response.has_mode()) {
-      SetCompositionMode(raw_response.mode(), /*updateUI=*/false);
+  if (created_client) {
+    std::string error;
+    mozc::commands::Output raw_response;
+    if (TrySendCompositionMode(*engine_->config().initialMode, &raw_response,
+                               &error)) {
+      if (raw_response.has_mode()) {
+        SetCompositionMode(raw_response.mode(), /*updateUI=*/false);
+      }
     }
   }
-  if (ic_ != nullptr) {
-    last_active_profile_ =
-        engine_->ResolveModeIndicatorProfileInfo(*ic_).active_profile;
-  }
+  last_active_profile_ =
+      engine_->ResolveModeIndicatorProfileInfo(*ic_).active_profile;
 }
 
 MozcState::~MozcState() {
   if (overlay_visible_ && engine_ != nullptr) {
-    engine_->ClearPreeditOverlay();
+    engine_->ClearPreeditOverlay(this);
     overlay_visible_ = false;
   }
-  if (ic_ != nullptr && engine_ != nullptr) {
+  if (ic_ != nullptr && engine_ != nullptr &&
+      !engine_->IsPreeditOverlayAvailable()) {
     const auto uuid = ic_->uuid();
     const std::string ic_win_id =
         FormatInputContextWindowId(uuid.data(), uuid.size());
@@ -157,7 +162,7 @@ bool MozcState::TrySendKeyEvent(InputContext* ic,
   FillContext(ic, &context);
   SurroundingTextInfo surrounding_text_info;
   if (GetSurroundingText(ic, &surrounding_text_info,
-                         engine_->clipboardAddon())) {
+                         /*clipboard=*/nullptr)) {
     context.set_preceding_text(surrounding_text_info.preceding_text);
     context.set_following_text(surrounding_text_info.following_text);
   }
@@ -337,6 +342,7 @@ void MozcState::SelectCandidate(int32_t id) {
 // This function is called from SCIM framework.
 void MozcState::Reset() {
   MOZC_VLOG(1) << "resetim";
+  handler_->Clear();
   std::string error;
   mozc::commands::Output raw_response;
   if (TrySendCommand(mozc::commands::SessionCommand::REVERT, &raw_response,
@@ -390,6 +396,7 @@ void MozcState::RefreshFocusedAppProfile() {
 // This function is called when the ic loses focus.
 void MozcState::FocusOut(const InputContextEvent& event) {
   MOZC_VLOG(1) << "MozcState::FocusOut()";
+  handler_->Clear();
   std::string error;
   mozc::commands::Output raw_response;
 
@@ -407,6 +414,9 @@ void MozcState::FocusOut(const InputContextEvent& event) {
 }
 
 bool MozcState::ParseResponse(const mozc::commands::Output& raw_response) {
+  if (ic_ == nullptr || engine_ == nullptr) {
+    return false;
+  }
   auto oldMode = composition_mode_;
   const std::string oldProfile = last_active_profile_;
   ClearAll();
@@ -424,11 +434,11 @@ bool MozcState::ParseResponse(const mozc::commands::Output& raw_response) {
     if (raw_response.has_status() &&
         raw_response.status().has_active_profile()) {
       new_profile = raw_response.status().active_profile();
-    } else if (ic_ != nullptr) {
+    } else {
       new_profile =
           engine_
               ->ResolveModeIndicatorProfileInfo(*ic_,
-                                                /*force_mtime_check=*/true)
+                                                /*force_mtime_check=*/false)
               .active_profile;
     }
     profile_changed =
@@ -464,9 +474,14 @@ void MozcState::SetAuxString(const std::string& str) { aux_ = str; }
 
 void MozcState::SetCompositionMode(mozc::commands::CompositionMode mode,
                                    bool updateUI) {
+  if (static_cast<size_t>(mode) >=
+      static_cast<size_t>(mozc::commands::NUM_OF_COMPOSITIONS)) {
+    LOG(WARNING) << "Ignoring out-of-range CompositionMode: "
+                 << static_cast<int>(mode);
+    return;
+  }
   composition_mode_ = mode;
-  DCHECK(composition_mode_ < mozc::commands::NUM_OF_COMPOSITIONS);
-  if (updateUI) {
+  if (updateUI && engine_ != nullptr && ic_ != nullptr) {
     engine_->compositionModeUpdated(ic_);
   }
 }
@@ -476,27 +491,34 @@ void MozcState::SendCompositionMode(mozc::commands::CompositionMode mode) {
   std::string error;
   mozc::commands::Output raw_response;
   if (TrySendCompositionMode(mode, &raw_response, &error)) {
-    engine_->parser()->ParseResponse(raw_response, ic_);
+    ParseResponse(raw_response);
   }
 }
 
 void MozcState::SetUrl(const std::string& url) { url_ = url; }
 
 void MozcState::ClearAll() {
+  displayUsage_ = false;
   SetPreeditInfo(Text());
   SetAuxString("");
-  ic_->inputPanel().reset();
+  if (ic_ != nullptr) {
+    ic_->inputPanel().reset();
+  }
   url_.clear();
 }
 
 void MozcState::DrawAll() {
+  if (engine_ == nullptr || ic_ == nullptr) {
+    return;
+  }
   std::string aux;
   if (!aux_.empty()) {
     aux += "[";
     aux += aux_;
     aux += "]";
   } else if (is_live_alert_ && !displayUsage_ &&
-             (engine_ == nullptr || !engine_->IsPreeditOverlayAvailable())) {
+             !ic_->inputPanel().candidateList() &&
+             !engine_->IsPreeditOverlayAvailable()) {
     aux = "⚠ 確認 (Spaceで候補選択)";
     if (!live_alert_diffs_.empty()) {
       aux += "  ";
@@ -542,10 +564,6 @@ void MozcState::DrawAll() {
   }
   ic_->updatePreedit();
   ic_->updateUserInterface(UserInterfaceComponent::InputPanel);
-
-  if (engine_ == nullptr || ic_ == nullptr) {
-    return;
-  }
   SyncPreeditOverlay();
 }
 
@@ -595,10 +613,10 @@ void MozcState::SyncPreeditOverlay() {
         ic_->capabilityFlags().test(CapabilityFlag::RelativeRect);
     payload.cursor_scale = ic_->scaleFactor();
     payload.use_shell_cursor = (ic_->frontendName() == "ibus");
-    engine_->UpdatePreeditOverlay(payload);
+    engine_->UpdatePreeditOverlay(this, payload);
     overlay_visible_ = true;
   } else if (overlay_visible_) {
-    engine_->ClearPreeditOverlay();
+    engine_->ClearPreeditOverlay(this);
     overlay_visible_ = false;
   }
 }
@@ -641,9 +659,12 @@ void MozcState::DisplayUsage() {
   SyncPreeditOverlay();
 }
 
-MozcClientInterface* MozcState::GetClient() const {
+MozcClientInterface* MozcState::GetClient(bool* created) const {
+  if (created != nullptr) {
+    *created = false;
+  }
   if (!client_) {
-    client_ = engine_->pool()->requestClient(ic_);
+    client_ = engine_->pool()->requestClient(ic_, created);
   }
   return client_.get();
 }

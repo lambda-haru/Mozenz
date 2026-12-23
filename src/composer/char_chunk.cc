@@ -134,7 +134,8 @@ void CharChunk::Clear() {
 
 void CharChunk::AppendEntryResult(const TableAttributes entry_attrs,
                                   const absl::string_view entry_result) {
-  if ((entry_attrs & NO_TRANSLITERATION) == 0 && !entry_result.empty()) {
+  if ((entry_attrs & NO_TRANSLITERATION) == 0 &&
+      Util::CharsLen(entry_result) >= 2) {
     const size_t result_chars =
         Util::CharsLen(DeleteSpecialKeys(entry_result));
     if (result_chars >= 2) {
@@ -297,15 +298,19 @@ bool CharChunk::IsConvertible(Transliterators::Transliterator t12r,
 }
 
 void CharChunk::Combine(const CharChunk& left_chunk) {
-  const size_t left_chars =
-      Util::CharsLen(DeleteSpecialKeys(left_chunk.conversion_));
-  std::vector<std::pair<size_t, size_t>> merged_spans =
-      left_chunk.atomic_spans_;
-  merged_spans.reserve(merged_spans.size() + atomic_spans_.size());
-  for (const auto& [start, len] : atomic_spans_) {
-    merged_spans.emplace_back(start + left_chars, len);
+  if (!atomic_spans_.empty() || !left_chunk.atomic_spans_.empty()) {
+    std::vector<std::pair<size_t, size_t>> merged_spans =
+        left_chunk.atomic_spans_;
+    if (!atomic_spans_.empty()) {
+      const size_t left_chars =
+          Util::CharsLen(DeleteSpecialKeys(left_chunk.conversion_));
+      merged_spans.reserve(merged_spans.size() + atomic_spans_.size());
+      for (const auto& [start, len] : atomic_spans_) {
+        merged_spans.emplace_back(start + left_chars, len);
+      }
+    }
+    atomic_spans_ = std::move(merged_spans);
   }
-  atomic_spans_ = std::move(merged_spans);
 
   conversion_ = left_chunk.conversion_ + conversion_;
   raw_ = left_chunk.raw_ + raw_;
@@ -627,8 +632,11 @@ absl::StatusOr<CharChunk> CharChunk::SplitChunk(
     conversion_.assign(converted_rhs, 0, pending_pos);
     // pending_ = pending_;
   }
+  const Transliterators::Transliterator actual_t12r = GetTransliterator(t12r);
   if (!orig_atomic_spans.empty() &&
-      GetTransliterator(t12r) != Transliterators::HALF_KATAKANA) {
+      (actual_t12r == Transliterators::HIRAGANA ||
+       actual_t12r == Transliterators::FULL_KATAKANA ||
+       actual_t12r == Transliterators::CONVERSION_STRING)) {
     for (const auto& [start, len] : orig_atomic_spans) {
       if (start + len <= position) {
         left_new_chunk.atomic_spans_.emplace_back(start, len);

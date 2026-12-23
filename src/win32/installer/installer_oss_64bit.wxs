@@ -47,6 +47,15 @@
 <?ifndef MozcUniversalInstaller ?>
   <?define MozcUniversalInstaller="" ?>
 <?endif?>
+<?ifndef HasZenzaiSmall ?>
+  <?define HasZenzaiSmall="No" ?>
+<?endif?>
+<?ifndef HasZenzaiXsmall ?>
+  <?define HasZenzaiXsmall="No" ?>
+<?endif?>
+<?ifndef HasZenzaiLicense ?>
+  <?define HasZenzaiLicense="No" ?>
+<?endif?>
 
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
 
@@ -174,13 +183,13 @@
       <ComponentRef Id="GruCharDataBin" />
       <ComponentRef Id="GruModelNewBin" />
       <ComponentRef Id="GruCharDataNewBin" />
-      <?if $(var.HasZenzaiSmall) = "Yes" ?>
+      <?if "$(var.HasZenzaiSmall)" = "Yes" ?>
         <ComponentRef Id="ZenzaiSmallGguf" />
       <?endif?>
-      <?if $(var.HasZenzaiXsmall) = "Yes" ?>
+      <?if "$(var.HasZenzaiXsmall)" = "Yes" ?>
         <ComponentRef Id="ZenzaiXsmallGguf" />
       <?endif?>
-      <?if $(var.HasZenzaiLicense) = "Yes" ?>
+      <?if "$(var.HasZenzaiLicense)" = "Yes" ?>
         <ComponentRef Id="ZenzaiLicenseTxt" />
       <?endif?>
     </Feature>
@@ -376,19 +385,19 @@
             <RemoveFile Id="chardata_new.bin" Name="chardata_new.bin" On="install" />
             <File Id="chardata_new.bin" Name="chardata_new.bin" DiskId="1" Checksum="yes" Vital="yes" Source="$(var.ModelsDir)/chardata_new.bin" />
           </Component>
-          <?if $(var.HasZenzaiSmall) = "Yes" ?>
+          <?if "$(var.HasZenzaiSmall)" = "Yes" ?>
             <Component Id="ZenzaiSmallGguf">
               <RemoveFile Id="zenz_v3_2_small_Q5_K_M.gguf" Name="zenz-v3.2-small-Q5_K_M.gguf" On="install" />
               <File Id="zenz_v3_2_small_Q5_K_M.gguf" Name="zenz-v3.2-small-Q5_K_M.gguf" DiskId="1" Checksum="yes" Vital="yes" Source="$(var.ModelsDir)/zenz-v3.2-small-Q5_K_M.gguf" />
             </Component>
           <?endif?>
-          <?if $(var.HasZenzaiXsmall) = "Yes" ?>
+          <?if "$(var.HasZenzaiXsmall)" = "Yes" ?>
             <Component Id="ZenzaiXsmallGguf">
               <RemoveFile Id="zenz_v3_2_xsmall_Q5_K_M.gguf" Name="zenz-v3.2-xsmall-Q5_K_M.gguf" On="install" />
               <File Id="zenz_v3_2_xsmall_Q5_K_M.gguf" Name="zenz-v3.2-xsmall-Q5_K_M.gguf" DiskId="1" Checksum="yes" Vital="yes" Source="$(var.ModelsDir)/zenz-v3.2-xsmall-Q5_K_M.gguf" />
             </Component>
           <?endif?>
-          <?if $(var.HasZenzaiLicense) = "Yes" ?>
+          <?if "$(var.HasZenzaiLicense)" = "Yes" ?>
             <Component Id="ZenzaiLicenseTxt">
               <RemoveFile Id="ZENZAI_LICENSE.txt" Name="ZENZAI_LICENSE.txt" On="install" />
               <File Id="ZENZAI_LICENSE.txt" Name="ZENZAI_LICENSE.txt" DiskId="1" Checksum="yes" Source="$(var.ModelsDir)/ZENZAI_LICENSE.txt" />

@@ -28,19 +28,67 @@ export function unwrapVariant(value) {
   return value;
 }
 
+const MARKUP_ESCAPE_RE = /[&<>"'\x00-\x08\x0B\x0C\x0E-\x1F]/g;
+const MARKUP_ESCAPE_MAP = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&apos;',
+};
+const CONTROL_CHAR_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g;
+const MAX_OVERLAY_SEGMENTS = 128;
+const MAX_OVERLAY_TOTAL_CHARS = 2048;
+const MAX_HINT_TEXT_CHARS = 256;
+const MAX_ALERT_DIFFS = 16;
+const MAX_DIFF_FIELD_CHARS = 256;
+const MAX_COORD = 100000;
+
+function toFiniteNumber(value, fallback) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function toFiniteClampedInt(value, fallback, min, max) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) {
+    return fallback;
+  }
+  const rounded = Math.trunc(n);
+  if (rounded < min) {
+    return min;
+  }
+  if (rounded > max) {
+    return max;
+  }
+  return rounded;
+}
+
+function toFiniteScale(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) {
+    return 1.0;
+  }
+  return Math.min(16.0, Math.max(0.1, n));
+}
+
+function sanitizeFieldText(value, maxChars) {
+  const cleaned = String(value ?? '').replace(CONTROL_CHAR_RE, '');
+  return cleaned.length > maxChars ? cleaned.slice(0, maxChars) : cleaned;
+}
+
 /**
- * Escapes special characters for Pango markup.
+ * Escapes special characters for Pango markup and strips XML 1.0 illegal
+ * control characters in a single pass.
  *
  * @param {string} text
  * @returns {string}
  */
 export function escapeMarkupText(text) {
-  return String(text ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&apos;');
+  return String(text ?? '').replace(
+    MARKUP_ESCAPE_RE,
+    (ch) => MARKUP_ESCAPE_MAP[ch] ?? ''
+  );
 }
 
 /**
@@ -53,12 +101,20 @@ export function escapeMarkupText(text) {
 export function normalizeOverlayPayload(rawSegments, rawMeta) {
   const segments = [];
   let hasHighlight = false;
+  let totalChars = 0;
   if (Array.isArray(rawSegments)) {
     for (const entry of rawSegments) {
+      if (
+        segments.length >= MAX_OVERLAY_SEGMENTS ||
+        totalChars >= MAX_OVERLAY_TOTAL_CHARS
+      ) {
+        break;
+      }
       if (!Array.isArray(entry) || entry.length < 2) {
         continue;
       }
-      const text = String(entry[0] ?? '');
+      const remaining = MAX_OVERLAY_TOTAL_CHARS - totalChars;
+      const text = sanitizeFieldText(entry[0], remaining);
       if (text.length === 0) {
         continue;
       }
@@ -66,6 +122,7 @@ export function normalizeOverlayPayload(rawSegments, rawMeta) {
       if ((flags & PREEDIT_FLAG_HIGHLIGHT) !== 0) {
         hasHighlight = true;
       }
+      totalChars += text.length;
       segments.push({text, flags});
     }
   }
@@ -90,22 +147,32 @@ export function normalizeOverlayPayload(rawSegments, rawMeta) {
   const alertDiffs = [];
   if (Array.isArray(meta.alert_diffs)) {
     if (meta.alert_diffs.length > 0 && Array.isArray(meta.alert_diffs[0])) {
-      for (let d = 0; d < meta.alert_diffs.length; d++) {
+      for (
+        let d = 0;
+        d < meta.alert_diffs.length && alertDiffs.length < MAX_ALERT_DIFFS;
+        d++
+      ) {
         const entry = meta.alert_diffs[d];
         if (!Array.isArray(entry) || entry.length < 3) {
           continue;
         }
-        const zenzai = String(entry[1] ?? '');
-        const gru = String(entry[2] ?? '');
+        const zenzai = sanitizeFieldText(entry[1], MAX_DIFF_FIELD_CHARS);
+        const gru = sanitizeFieldText(entry[2], MAX_DIFF_FIELD_CHARS);
         if (!zenzai && !gru) {
           continue;
         }
         alertDiffs.push({
-          reading: String(entry[0] ?? ''),
+          reading: sanitizeFieldText(entry[0], MAX_DIFF_FIELD_CHARS),
           zenzai,
           gru,
-          leftLabel: String(entry[3] ?? diffLabels[d * 2] ?? ''),
-          rightLabel: String(entry[4] ?? diffLabels[d * 2 + 1] ?? ''),
+          leftLabel: sanitizeFieldText(
+            entry[3] ?? diffLabels[d * 2],
+            MAX_DIFF_FIELD_CHARS
+          ),
+          rightLabel: sanitizeFieldText(
+            entry[4] ?? diffLabels[d * 2 + 1],
+            MAX_DIFF_FIELD_CHARS
+          ),
         });
       }
     } else if (
@@ -113,39 +180,73 @@ export function normalizeOverlayPayload(rawSegments, rawMeta) {
       typeof meta.alert_diffs[0] === 'object' &&
       meta.alert_diffs[0] !== null
     ) {
-      for (let d = 0; d < meta.alert_diffs.length; d++) {
+      for (
+        let d = 0;
+        d < meta.alert_diffs.length && alertDiffs.length < MAX_ALERT_DIFFS;
+        d++
+      ) {
         const entry = meta.alert_diffs[d];
-        const zenzai = String(entry.zenzai_value ?? entry.zenzai ?? '');
-        const gru = String(entry.gru_value ?? entry.gru ?? '');
+        if (!entry || typeof entry !== 'object') {
+          continue;
+        }
+        const zenzai = sanitizeFieldText(
+          entry.zenzai_value ?? entry.zenzai,
+          MAX_DIFF_FIELD_CHARS
+        );
+        const gru = sanitizeFieldText(
+          entry.gru_value ?? entry.gru,
+          MAX_DIFF_FIELD_CHARS
+        );
         if (!zenzai && !gru) {
           continue;
         }
         alertDiffs.push({
-          reading: String(entry.reading ?? ''),
+          reading: sanitizeFieldText(entry.reading, MAX_DIFF_FIELD_CHARS),
           zenzai,
           gru,
-          leftLabel: String(
-            entry.left_label ?? entry.leftLabel ?? diffLabels[d * 2] ?? ''
+          leftLabel: sanitizeFieldText(
+            entry.left_label ?? entry.leftLabel ?? diffLabels[d * 2],
+            MAX_DIFF_FIELD_CHARS
           ),
-          rightLabel: String(
-            entry.right_label ?? entry.rightLabel ?? diffLabels[d * 2 + 1] ?? ''
+          rightLabel: sanitizeFieldText(
+            entry.right_label ?? entry.rightLabel ?? diffLabels[d * 2 + 1],
+            MAX_DIFF_FIELD_CHARS
           ),
         });
       }
     } else {
-      for (let i = 0; i + 2 < meta.alert_diffs.length; i += 3) {
+      for (
+        let i = 0;
+        i + 2 < meta.alert_diffs.length && alertDiffs.length < MAX_ALERT_DIFFS;
+        i += 3
+      ) {
         const d = Math.floor(i / 3);
-        const zenzai = String(meta.alert_diffs[i + 1] ?? '');
-        const gru = String(meta.alert_diffs[i + 2] ?? '');
+        const zenzai = sanitizeFieldText(
+          meta.alert_diffs[i + 1],
+          MAX_DIFF_FIELD_CHARS
+        );
+        const gru = sanitizeFieldText(
+          meta.alert_diffs[i + 2],
+          MAX_DIFF_FIELD_CHARS
+        );
         if (!zenzai && !gru) {
           continue;
         }
         alertDiffs.push({
-          reading: String(meta.alert_diffs[i] ?? ''),
+          reading: sanitizeFieldText(
+            meta.alert_diffs[i],
+            MAX_DIFF_FIELD_CHARS
+          ),
           zenzai,
           gru,
-          leftLabel: String(diffLabels[d * 2] ?? ''),
-          rightLabel: String(diffLabels[d * 2 + 1] ?? ''),
+          leftLabel: sanitizeFieldText(
+            diffLabels[d * 2],
+            MAX_DIFF_FIELD_CHARS
+          ),
+          rightLabel: sanitizeFieldText(
+            diffLabels[d * 2 + 1],
+            MAX_DIFF_FIELD_CHARS
+          ),
         });
       }
     }
@@ -158,17 +259,17 @@ export function normalizeOverlayPayload(rawSegments, rawMeta) {
     hasHighlight,
     hasCandidateWindow,
     isLiveAlert,
-    hintText: typeof meta.hint_text === 'string' ? meta.hint_text : '',
-    cursorBytes: Number.isFinite(Number(meta.cursor_bytes))
-      ? Number(meta.cursor_bytes)
-      : -1,
-    cursorX: Number(meta.cursor_x ?? 0) || 0,
-    cursorY: Number(meta.cursor_y ?? 0) || 0,
-    cursorW: Number(meta.cursor_w ?? 0) || 0,
-    cursorH: Number(meta.cursor_h ?? 0) || 0,
+    hintText:
+      typeof meta.hint_text === 'string'
+        ? sanitizeFieldText(meta.hint_text, MAX_HINT_TEXT_CHARS)
+        : '',
+    cursorBytes: toFiniteClampedInt(meta.cursor_bytes, -1, -1, MAX_COORD),
+    cursorX: toFiniteClampedInt(meta.cursor_x ?? 0, 0, -MAX_COORD, MAX_COORD),
+    cursorY: toFiniteClampedInt(meta.cursor_y ?? 0, 0, -MAX_COORD, MAX_COORD),
+    cursorW: toFiniteClampedInt(meta.cursor_w ?? 0, 0, 0, MAX_COORD),
+    cursorH: toFiniteClampedInt(meta.cursor_h ?? 0, 0, 0, MAX_COORD),
     cursorRelative: Boolean(meta.cursor_relative),
-    cursorScale:
-      Number(meta.cursor_scale) > 0 ? Number(meta.cursor_scale) : 1.0,
+    cursorScale: toFiniteScale(meta.cursor_scale),
     useShellCursor: Boolean(meta.use_shell_cursor),
   };
 }
@@ -188,7 +289,11 @@ export function resolveIsDarkTheme({colorScheme, gtkTheme} = {}) {
     return false;
   }
   const gtk = String(gtkTheme ?? '').trim().toLowerCase();
-  if (gtk.includes('-dark') || gtk.endsWith(':dark')) {
+  if (
+    gtk.includes('-dark') ||
+    gtk.endsWith(':dark') ||
+    gtk === 'highcontrastinverse'
+  ) {
     return true;
   }
   return false;
@@ -256,10 +361,12 @@ export function buildPreeditPangoMarkup(segments, options = {}) {
   if (!Array.isArray(segments) || segments.length === 0) {
     return '';
   }
-  const palette = resolveOverlayPalette({
-    isDark: options.isDark ?? true,
-    isLiveAlert: Boolean(options.isLiveAlert),
-  });
+  const palette =
+    options.palette ??
+    resolveOverlayPalette({
+      isDark: options.isDark ?? true,
+      isLiveAlert: Boolean(options.isLiveAlert),
+    });
 
   const parts = [];
   for (const seg of segments) {
@@ -292,10 +399,12 @@ export function buildAlertDiffPangoMarkup(alertDiffs, options = {}) {
   if (!Array.isArray(alertDiffs) || alertDiffs.length === 0) {
     return '';
   }
-  const palette = resolveOverlayPalette({
-    isDark: options.isDark ?? true,
-    isLiveAlert: true,
-  });
+  const palette =
+    options.palette ??
+    resolveOverlayPalette({
+      isDark: options.isDark ?? true,
+      isLiveAlert: true,
+    });
   const formatVal = (val) =>
     val && val.length > 0
       ? `<span foreground="${palette.valueColor}" weight="bold">${escapeMarkupText(val)}</span>`
@@ -337,22 +446,22 @@ export function computeOverlayPosition(
   monitorRect,
   options = {}
 ) {
-  const gap = Number(options.gap ?? 6);
-  const edgePadding = Number(options.edgePadding ?? 4);
+  const gap = Math.max(0, toFiniteNumber(options.gap ?? 6, 6));
+  const edgePadding = Math.max(0, toFiniteNumber(options.edgePadding ?? 4, 4));
   const preferAbove = Boolean(options.preferAbove);
 
-  const monX = Number(monitorRect?.x ?? 0);
-  const monY = Number(monitorRect?.y ?? 0);
-  const monW = Math.max(1, Number(monitorRect?.width ?? 1920));
-  const monH = Math.max(1, Number(monitorRect?.height ?? 1080));
+  const monX = toFiniteNumber(monitorRect?.x ?? 0, 0);
+  const monY = toFiniteNumber(monitorRect?.y ?? 0, 0);
+  const monW = Math.max(1, toFiniteNumber(monitorRect?.width ?? 1920, 1920));
+  const monH = Math.max(1, toFiniteNumber(monitorRect?.height ?? 1080, 1080));
 
-  const ovW = Math.max(1, Number(overlaySize?.width ?? 120));
-  const ovH = Math.max(1, Number(overlaySize?.height ?? 32));
+  const ovW = Math.max(1, toFiniteNumber(overlaySize?.width ?? 120, 120));
+  const ovH = Math.max(1, toFiniteNumber(overlaySize?.height ?? 32, 32));
 
-  let curX = Number(cursorRect?.x ?? 0);
-  let curY = Number(cursorRect?.y ?? 0);
-  const curW = Math.max(0, Number(cursorRect?.width ?? 0));
-  let curH = Math.max(0, Number(cursorRect?.height ?? 0));
+  let curX = toFiniteNumber(cursorRect?.x ?? 0, 0);
+  let curY = toFiniteNumber(cursorRect?.y ?? 0, 0);
+  const curW = Math.max(0, toFiniteNumber(cursorRect?.width ?? 0, 0));
+  let curH = Math.max(0, toFiniteNumber(cursorRect?.height ?? 0, 0));
 
   const hasValidCursor =
     cursorRect !== null &&

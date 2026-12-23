@@ -144,6 +144,27 @@ TEST_F(PersonalNgramTest,
   EXPECT_GT(same_reading_logits1[40], 0.0f);
 }
 
+TEST_F(PersonalNgramTest, CollectLogitBiasesMatchesApplyLogitBias) {
+  PersonalNgramModel model;
+  const uint64_t rhash = PersonalNgramModel::ComputeReadingHash("キョウ");
+  PersonalNgramModel::TrainConfig cfg;
+  cfg.learning_rate = 0.7f;
+  model.TrainOnTokens({10, 20}, {30, 40}, rhash, cfg);
+
+  std::vector<float> dense(100, 0.0f);
+  model.ApplyLogitBias(10, 20, rhash, dense.data(), 100, 1.5f, false);
+
+  std::vector<std::pair<int32_t, float>> sparse;
+  model.CollectLogitBiases(10, 20, rhash, 100, 1.5f, false, &sparse);
+  std::vector<float> reconstructed(100, 0.0f);
+  for (const auto& [tok, bias] : sparse) {
+    reconstructed[tok] += bias;
+  }
+  for (size_t i = 0; i < dense.size(); ++i) {
+    EXPECT_FLOAT_EQ(reconstructed[i], dense[i]);
+  }
+}
+
 }  // namespace
 }  // namespace zenzai
 }  // namespace mozc

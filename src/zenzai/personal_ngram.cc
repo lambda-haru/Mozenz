@@ -30,6 +30,7 @@
 #include "zenzai/personal_ngram.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -152,6 +153,63 @@ void PersonalNgramModel::ApplyLogitBias(int32_t prev2, int32_t prev1,
   }
 }
 
+void PersonalNgramModel::CollectLogitBiases(
+    int32_t prev2, int32_t prev1, uint64_t reading_hash, int32_t vocab_size,
+    float scale, bool reading_only,
+    std::vector<std::pair<int32_t, float>>* out) const {
+  if (out == nullptr) {
+    return;
+  }
+  out->clear();
+  if (prev1 < 0 || vocab_size <= 0 || scale <= 0.0f) {
+    return;
+  }
+
+  absl::MutexLock l(mutex_);
+  auto add_vec = [&](const TokenWeights& vec, float table_weight) {
+    const float factor = scale * table_weight;
+    for (const auto& [tok, w] : vec) {
+      if (tok < 0 || tok >= vocab_size || w <= 0.0f) {
+        continue;
+      }
+      const float bias = factor * w;
+      bool merged = false;
+      for (auto& existing : *out) {
+        if (existing.first == tok) {
+          existing.second += bias;
+          merged = true;
+          break;
+        }
+      }
+      if (!merged) {
+        out->emplace_back(tok, bias);
+      }
+    }
+  };
+
+  if (!reading_only) {
+    if (auto it = bigram_.find(prev1); it != bigram_.end()) {
+      add_vec(it->second, kBigramScale);
+    }
+    if (prev2 >= 0) {
+      const PairKey tri_key{
+          static_cast<uint64_t>(static_cast<uint32_t>(prev2)),
+          static_cast<uint64_t>(static_cast<uint32_t>(prev1))};
+      if (auto it = trigram_.find(tri_key); it != trigram_.end()) {
+        add_vec(it->second, kTrigramScale);
+      }
+    }
+  }
+  if (reading_hash != 0) {
+    const PairKey read_key{
+        reading_hash, static_cast<uint64_t>(static_cast<uint32_t>(prev1))};
+    if (auto it = reading_bigram_.find(read_key);
+        it != reading_bigram_.end()) {
+      add_vec(it->second, kReadingBigramScale);
+    }
+  }
+}
+
 template <typename MapType, typename KeyType>
 void PersonalNgramModel::UpdateBucketLocked(MapType& map, TableKind kind,
                                             const KeyType& key, uint64_t key_a,
@@ -197,6 +255,18 @@ void PersonalNgramModel::TrainOnTokens(const std::vector<int32_t>& context_token
   if (output_tokens.empty()) {
     return;
   }
+  TrainSpan span;
+  span.context_tokens = context_tokens;
+  span.output_tokens = output_tokens;
+  span.reading_hash = reading_hash;
+  TrainOnSpans(std::vector<TrainSpan>{std::move(span)}, cfg);
+}
+
+void PersonalNgramModel::TrainOnSpans(const std::vector<TrainSpan>& spans,
+                                      const TrainConfig& cfg) {
+  if (spans.empty()) {
+    return;
+  }
 
   const float delta =
       cfg.instant_mode ? cfg.instant_boost : cfg.learning_rate;
@@ -209,45 +279,52 @@ void PersonalNgramModel::TrainOnTokens(const std::vector<int32_t>& context_token
   const float decay = cfg.instant_mode ? std::min(cfg.decay, 0.85f) : cfg.decay;
 
   absl::MutexLock l(mutex_);
+  // Prune before recording the 1-step rollback snapshot so RevertLastTrainStep
+  // always unwinds this training step cleanly without stale/partial decay.
+  PruneIfNeededLocked();
   snapshot_.clear();
   has_snapshot_ = false;
 
-  int32_t prev2 = -1;
-  int32_t prev1 = -1;
-  if (!context_tokens.empty()) {
-    prev1 = context_tokens.back();
-    if (context_tokens.size() >= 2) {
-      prev2 = context_tokens[context_tokens.size() - 2];
-    }
-  }
-
-  for (int32_t tok : output_tokens) {
-    if (tok < 0) {
+  for (const TrainSpan& span : spans) {
+    if (span.output_tokens.empty()) {
       continue;
     }
-    if (prev1 >= 0) {
-      UpdateBucketLocked(bigram_, TableKind::kBigram, prev1,
-                         static_cast<uint64_t>(static_cast<uint32_t>(prev1)), 0,
-                         tok, delta, max_w, decay);
-      if (prev2 >= 0) {
-        const uint64_t u2 = static_cast<uint32_t>(prev2);
-        const uint64_t u1 = static_cast<uint32_t>(prev1);
-        UpdateBucketLocked(trigram_, TableKind::kTrigram, PairKey{u2, u1}, u2,
-                           u1, tok, delta, max_w, decay);
-      }
-      if (reading_hash != 0) {
-        const uint64_t u1 = static_cast<uint32_t>(prev1);
-        UpdateBucketLocked(reading_bigram_, TableKind::kReadingBigram,
-                           PairKey{reading_hash, u1}, reading_hash, u1, tok,
-                           delta, max_w, decay);
+    int32_t prev2 = -1;
+    int32_t prev1 = -1;
+    if (!span.context_tokens.empty()) {
+      prev1 = span.context_tokens.back();
+      if (span.context_tokens.size() >= 2) {
+        prev2 = span.context_tokens[span.context_tokens.size() - 2];
       }
     }
-    prev2 = prev1;
-    prev1 = tok;
+
+    for (int32_t tok : span.output_tokens) {
+      if (tok < 0) {
+        continue;
+      }
+      if (prev1 >= 0) {
+        UpdateBucketLocked(bigram_, TableKind::kBigram, prev1,
+                           static_cast<uint64_t>(static_cast<uint32_t>(prev1)),
+                           0, tok, delta, max_w, decay);
+        if (prev2 >= 0) {
+          const uint64_t u2 = static_cast<uint32_t>(prev2);
+          const uint64_t u1 = static_cast<uint32_t>(prev1);
+          UpdateBucketLocked(trigram_, TableKind::kTrigram, PairKey{u2, u1}, u2,
+                             u1, tok, delta, max_w, decay);
+        }
+        if (span.reading_hash != 0) {
+          const uint64_t u1 = static_cast<uint32_t>(prev1);
+          UpdateBucketLocked(reading_bigram_, TableKind::kReadingBigram,
+                             PairKey{span.reading_hash, u1}, span.reading_hash,
+                             u1, tok, delta, max_w, decay);
+        }
+      }
+      prev2 = prev1;
+      prev1 = tok;
+    }
   }
 
   has_snapshot_ = !snapshot_.empty();
-  PruneIfNeededLocked();
 }
 
 bool PersonalNgramModel::RevertLastTrainStep() {
@@ -320,15 +397,47 @@ void PersonalNgramModel::PruneIfNeededLocked() {
     return;
   }
 
-  // Prune low-weight entries across tables to stay comfortably under budget.
-  auto prune_map = [](auto& map) {
+  // Compute the weight cutoff needed to reduce total entries to 80% of budget
+  // in a single pass, preventing repeated global decay loops when all weights
+  // are above a fixed floor.
+  constexpr size_t kTargetEntries = (kMaxTotalEntries * 8) / 10;
+  std::vector<float> all_weights;
+  all_weights.reserve(total);
+  for (const auto& [k, v] : bigram_) {
+    for (const auto& kv : v) all_weights.push_back(kv.second);
+  }
+  for (const auto& [k, v] : trigram_) {
+    for (const auto& kv : v) all_weights.push_back(kv.second);
+  }
+  for (const auto& [k, v] : reading_bigram_) {
+    for (const auto& kv : v) all_weights.push_back(kv.second);
+  }
+
+  const size_t drop_count = total - kTargetEntries;
+  std::nth_element(all_weights.begin(),
+                   all_weights.begin() + static_cast<ptrdiff_t>(drop_count),
+                   all_weights.end());
+  const float threshold = all_weights[drop_count];
+  size_t remaining_to_drop = drop_count;
+
+  auto prune_map = [&](auto& map) {
     for (auto it = map.begin(); it != map.end();) {
       auto& vec = it->second;
-      for (auto& kv : vec) {
-        kv.second *= 0.8f;
-      }
       vec.erase(std::remove_if(vec.begin(), vec.end(),
-                               [](const auto& kv) { return kv.second < 0.05f; }),
+                               [&](const auto& kv) {
+                                 if (kv.second < threshold) {
+                                   if (remaining_to_drop > 0) {
+                                     --remaining_to_drop;
+                                   }
+                                   return true;
+                                 }
+                                 if (kv.second == threshold &&
+                                     remaining_to_drop > 0) {
+                                   --remaining_to_drop;
+                                   return true;
+                                 }
+                                 return false;
+                               }),
                 vec.end());
       if (vec.empty()) {
         map.erase(it++);
@@ -370,53 +479,58 @@ bool PersonalNgramModel::Save(absl::string_view path) const {
   if (target_path.has_parent_path()) {
     std::filesystem::create_directories(target_path.parent_path(), ec);
   }
-  const std::string tmp_path = absl::StrCat(path, ".tmp");
+  static std::atomic<uint64_t> save_seq{0};
+  const std::string tmp_path =
+      absl::StrCat(path, ".tmp.", save_seq.fetch_add(1, std::memory_order_relaxed));
 
+  absl::MutexLock l(mutex_);
+  bool write_ok = false;
   {
-    absl::MutexLock l(mutex_);
     std::ofstream os(tmp_path, std::ios::binary | std::ios::trunc);
-    if (!os.is_open()) {
-      return false;
-    }
+    if (os.is_open()) {
+      os.write(kMagic, sizeof(kMagic));
+      bool ok = os.good() && WritePod(os, kFormatVersion) &&
+                WritePod(os, vocab_fingerprint_);
 
-    os.write(kMagic, sizeof(kMagic));
-    if (!WritePod(os, kFormatVersion) ||
-        !WritePod(os, vocab_fingerprint_)) {
-      return false;
-    }
-
-    const uint32_t bigram_count = static_cast<uint32_t>(bigram_.size());
-    if (!WritePod(os, bigram_count)) return false;
-    for (const auto& [k, vec] : bigram_) {
-      const uint32_t n = static_cast<uint32_t>(vec.size());
-      if (!WritePod(os, k) || !WritePod(os, n)) return false;
-      for (const auto& [tok, w] : vec) {
-        if (!WritePod(os, tok) || !WritePod(os, w)) return false;
-      }
-    }
-
-    auto write_pair_map = [&](const auto& map) -> bool {
-      const uint32_t count = static_cast<uint32_t>(map.size());
-      if (!WritePod(os, count)) return false;
-      for (const auto& [k, vec] : map) {
-        const uint32_t n = static_cast<uint32_t>(vec.size());
-        if (!WritePod(os, k.a) || !WritePod(os, k.b) || !WritePod(os, n)) {
-          return false;
-        }
-        for (const auto& [tok, w] : vec) {
-          if (!WritePod(os, tok) || !WritePod(os, w)) return false;
+      if (ok) {
+        const uint32_t bigram_count = static_cast<uint32_t>(bigram_.size());
+        ok = WritePod(os, bigram_count);
+        for (const auto& [k, vec] : bigram_) {
+          if (!ok) break;
+          const uint32_t n = static_cast<uint32_t>(vec.size());
+          ok = WritePod(os, k) && WritePod(os, n);
+          for (const auto& [tok, w] : vec) {
+            if (!ok) break;
+            ok = WritePod(os, tok) && WritePod(os, w);
+          }
         }
       }
-      return true;
-    };
 
-    if (!write_pair_map(trigram_) || !write_pair_map(reading_bigram_)) {
-      return false;
+      auto write_pair_map = [&](const auto& map) -> bool {
+        const uint32_t count = static_cast<uint32_t>(map.size());
+        if (!WritePod(os, count)) return false;
+        for (const auto& [k, vec] : map) {
+          const uint32_t n = static_cast<uint32_t>(vec.size());
+          if (!WritePod(os, k.a) || !WritePod(os, k.b) || !WritePod(os, n)) {
+            return false;
+          }
+          for (const auto& [tok, w] : vec) {
+            if (!WritePod(os, tok) || !WritePod(os, w)) return false;
+          }
+        }
+        return true;
+      };
+
+      if (ok && write_pair_map(trigram_) && write_pair_map(reading_bigram_)) {
+        os.flush();
+        write_ok = os.good();
+      }
     }
-    os.flush();
-    if (!os.good()) {
-      return false;
-    }
+  }
+
+  if (!write_ok) {
+    std::filesystem::remove(tmp_path, ec);
+    return false;
   }
 
   if (auto st = FileUtil::AtomicRename(tmp_path, path); !st.ok()) {

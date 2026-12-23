@@ -346,7 +346,7 @@ bool ConverterMain::ExecCommand(absl::string_view line, Segments* segments) {
     options.create_partial_candidates = false;
     CHECK_FIELDS_LENGTH(2);
     composer_.Reset();
-    for (char c : fields[1]) {
+    for (unsigned char c : fields[1]) {
       commands::KeyEvent key;
       key.set_key_code(c);
       composer_.InsertCharacterKeyEvent(key);

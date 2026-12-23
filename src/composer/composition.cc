@@ -513,7 +513,9 @@ bool Composition::SeparateChunksAtRawBoundaries(
     const size_t chunk_end = raw_offset + chunk_raw.size();
     raw_offset = chunk_end;
 
-    while (b_idx < boundaries.size() && boundaries[b_idx] < chunk_start) {
+    while (b_idx < boundaries.size() &&
+           (replay_subsequent ? boundaries[b_idx] < chunk_start
+                              : boundaries[b_idx] <= chunk_start)) {
       ++b_idx;
     }
     const bool has_boundary_inside =
@@ -542,6 +544,7 @@ bool Composition::SeparateChunksAtRawBoundaries(
     new_comp.SetInputMode(chunk_t12r);
     bool split_happened_in_chunk = false;
     bool need_new_input = false;
+    size_t insert_pos = new_comp.GetLength();
     size_t pos = 0;
     while (pos < chunk_raw.size()) {
       while (b_idx < boundaries.size() &&
@@ -552,6 +555,7 @@ bool Composition::SeparateChunksAtRawBoundaries(
           boundaries[b_idx] == chunk_start + pos) {
         if (!new_comp.chunks_.empty()) {
           new_comp.chunks_.back().FlushPending();
+          insert_pos = new_comp.GetLength();
         }
         need_new_input = true;
         split_happened_in_chunk = true;
@@ -563,7 +567,7 @@ bool Composition::SeparateChunksAtRawBoundaries(
       CompositionInput input;
       input.InitFromRaw(chunk_raw.substr(pos, char_len), need_new_input);
       need_new_input = false;
-      new_comp.InsertInput(new_comp.GetLength(), std::move(input));
+      insert_pos = new_comp.InsertInput(insert_pos, std::move(input));
       pos += char_len;
     }
 

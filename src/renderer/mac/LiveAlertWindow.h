@@ -6,6 +6,8 @@
 
 #import <Carbon/Carbon.h>
 
+#include <string>
+
 #include "base/coordinates.h"
 #include "renderer/mac/RendererBaseWindow.h"
 
@@ -35,6 +37,7 @@ class LiveAlertWindow : public RendererBaseWindow {
   void ResetView() override;
 
   NSSize preferred_size_;
+  std::string last_serialized_preedit_;
 };
 
 }  // namespace mac

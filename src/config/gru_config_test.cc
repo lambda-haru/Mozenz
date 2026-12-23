@@ -642,6 +642,59 @@ TEST_F(GruConfigModeIndicatorTest, TypoCorrectionConfigRoundTripAndProfiles) {
   EXPECT_EQ(eff_casual.typo_custom_yoon_keys, "yh");
 }
 
+TEST_F(GruConfigModeIndicatorTest,
+       PerProfileZenzaiRoundTripPartialBuiltinAndNanGuard) {
+  GruPenaltyConfig cfg;
+  GruPenaltyConfig coding =
+      GruConfigManager::GetEffectiveProfileConfig(cfg, "coding");
+  coding.live_conversion_auto_commit_priority = "zenzai";
+  coding.zenzai_model_path = "/tmp/coding_zenz.gguf";
+  coding.zenzai_prompt_version = "v2";
+  coding.zenzai_live_latency_budget_ms = 55;
+  coding.zenzai_live_timeout_ms = 180;
+  coding.zenzai_conversion_timeout_ms = 650;
+  coding.zenzai_live_escalation_min_chars = 6;
+  coding.zenzai_live_low_confidence_margin = 330.0;
+  cfg.profiles["coding"] = coding;
+
+  ASSERT_TRUE(GruConfigManager::SaveConfig(cfg, config_file_));
+  const GruPenaltyConfig loaded = GruConfigManager::LoadConfig(config_file_);
+  const GruPenaltyConfig eff =
+      GruConfigManager::GetEffectiveProfileConfig(loaded, "coding");
+  EXPECT_EQ(eff.live_conversion_auto_commit_priority, "zenzai");
+  EXPECT_EQ(eff.zenzai_model_path, "/tmp/coding_zenz.gguf");
+  EXPECT_EQ(eff.zenzai_prompt_version, "v2");
+  EXPECT_EQ(eff.zenzai_live_latency_budget_ms, 55);
+  EXPECT_EQ(eff.zenzai_live_timeout_ms, 180);
+  EXPECT_EQ(eff.zenzai_conversion_timeout_ms, 650);
+  EXPECT_EQ(eff.zenzai_live_escalation_min_chars, 6);
+  EXPECT_DOUBLE_EQ(eff.zenzai_live_low_confidence_margin, 330.0);
+
+  // Partial [profile.coding] INI must preserve builtin coding defaults and
+  // reject non-finite NaN/Inf numeric overrides.
+  {
+    std::ofstream ofs(config_file_, std::ios::trunc);
+    ASSERT_TRUE(ofs.is_open());
+    ofs << "gru_score_weight = nan\n"
+        << "[profile.coding]\n"
+        << "zenzai_live_timeout_ms = 210\n";
+  }
+  GruConfigManager::InvalidateConfigCache();
+  const GruPenaltyConfig partial = GruConfigManager::LoadConfig(config_file_);
+  EXPECT_DOUBLE_EQ(partial.gru_score_weight, GruPenaltyConfig().gru_score_weight);
+  const GruPenaltyConfig partial_coding =
+      GruConfigManager::GetEffectiveProfileConfig(partial, "coding");
+  EXPECT_EQ(partial_coding.zenzai_live_timeout_ms, 210);
+  EXPECT_DOUBLE_EQ(partial_coding.english_fallback_cost_threshold, 10000.0);
+  EXPECT_EQ(partial_coding.zenzai_topic, "プログラミング・技術");
+
+  // Path traversal profile names must be sanitized.
+  const std::string resolved =
+      GruConfigManager::ResolveProfileUserModelFilePath(
+          "../evil", "/tmp/mozenz/grumodel_user.bin");
+  EXPECT_EQ(resolved.find(".."), std::string::npos);
+}
+
 }  // namespace
 }  // namespace config
 }  // namespace mozc

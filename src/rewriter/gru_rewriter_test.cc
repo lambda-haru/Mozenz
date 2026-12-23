@@ -3359,6 +3359,98 @@ TEST_F(GruRewriterTest,
   absl::SetFlag(&FLAGS_gru_config_path, "");
 }
 
+TEST_F(GruRewriterTest, FocusPreservesHistorySegmentsAndPrecedingTypes) {
+  class CapturingResegmentConverter : public ImmutableConverterInterface {
+   public:
+    bool Convert(const ConversionOptions& options,
+                 Segments* segments) const override {
+      if (segments == nullptr || segments->conversion_segments_size() == 0) {
+        return false;
+      }
+      if (options.request_type == RequestType::PREDICTION) {
+        // Return a much lower-cost alternative segmentation (2+3 vs 3+2) so
+        // Focus() triggers segments->Resize() + CONVERSION re-evaluation.
+        Segment* sim_seg = segments->mutable_segment(segments->segments_size() - 1);
+        Segment::Candidate* c = sim_seg->add_candidate();
+        c->key = sim_seg->key();
+        c->value = "渡る人";
+        c->content_key = c->key;
+        c->content_value = c->value;
+        c->cost = 100;
+        c->wcost = 100;
+        converter::InnerSegmentBoundaryBuilder b;
+        b.Add(absl::string_view("わた").size(), absl::string_view("渡").size(),
+              absl::string_view("わた").size(), absl::string_view("渡").size());
+        b.Add(absl::string_view("るひと").size(),
+              absl::string_view("る人").size(),
+              absl::string_view("るひと").size(),
+              absl::string_view("る人").size());
+        c->inner_segment_boundary = b.Build(c->key, c->value);
+        return true;
+      }
+      // Second call: Focus() re-converting trailing segments after Resize().
+      saw_conversion_call = true;
+      captured_history_count = segments->history_segments_size();
+      captured_focused_top_value = segments->segment(2).candidate(0).value;
+      for (size_t i = 3; i < segments->segments_size(); ++i) {
+        Segment* s = segments->mutable_segment(i);
+        if (s->candidates_size() == 0) {
+          AddCandidate(s->key(), s->key(), 500, s);
+        }
+      }
+      return true;
+    }
+    mutable bool saw_conversion_call = false;
+    mutable size_t captured_history_count = 0;
+    mutable std::string captured_focused_top_value;
+  };
+
+  CapturingResegmentConverter capturing_conv;
+  GruRewriter rewriter(&capturing_conv);
+
+  Segments segs;
+  Segment* h0 = segs.add_segment();
+  h0->set_key("きのう");
+  h0->set_segment_type(Segment::HISTORY);
+  AddCandidate("きのう", "昨日", 500, h0);
+
+  Segment* p0 = segs.add_segment();
+  p0->set_key("ぼくは");
+  p0->set_segment_type(Segment::FIXED_BOUNDARY);
+  AddCandidate("ぼくは", "僕は", 500, p0);
+
+  Segment* f0 = segs.add_segment();
+  f0->set_key("はしを");
+  f0->set_segment_type(Segment::FREE);
+  AddCandidate("はしを", "端を", 1000, f0);
+  AddCandidate("はしを", "橋を", 1100, f0);
+
+  Segment* t0 = segs.add_segment();
+  t0->set_key("わたる");
+  t0->set_segment_type(Segment::FREE);
+  AddCandidate("わたる", "亘る", 5000, t0);
+
+  Segment* t1 = segs.add_segment();
+  t1->set_key("ひと");
+  t1->set_segment_type(Segment::FREE);
+  AddCandidate("ひと", "人", 5000, t1);
+
+  rewriter.Focus(&segs, /*segment_index=*/2, /*candidate_index=*/1);
+
+  EXPECT_TRUE(capturing_conv.saw_conversion_call);
+  // Segment 0 must remain Segment::HISTORY during Convert and after Focus().
+  EXPECT_EQ(capturing_conv.captured_history_count, 1);
+  // Focused candidate (index 1: "橋を") must be placed at candidate(0) during Convert.
+  EXPECT_EQ(capturing_conv.captured_focused_top_value, "橋を");
+  EXPECT_EQ(segs.history_segments_size(), 1);
+  EXPECT_EQ(segs.segment(0).segment_type(), Segment::HISTORY);
+  EXPECT_EQ(segs.segment(0).candidate(0).value, "昨日");
+  // Preceding conversion segment type (FIXED_BOUNDARY) must be restored.
+  EXPECT_EQ(segs.segment(1).segment_type(), Segment::FIXED_BOUNDARY);
+  // Focused segment type (FREE) must be restored.
+  EXPECT_EQ(segs.segment(2).segment_type(), Segment::FREE);
+}
+
 }  // namespace
 }  // namespace mozc
 

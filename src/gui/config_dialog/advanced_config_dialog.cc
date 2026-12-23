@@ -310,8 +310,6 @@ AdvancedConfigDialog::AdvancedConfigDialog(ConfigDialogState* shared_state,
 
   LoadFromSharedState();
 
-  ConnectAll(findChildren<QPushButton*>(), SIGNAL(clicked()), this,
-             SLOT(EnableApplyButton()));
   ConnectAll(findChildren<QCheckBox*>(), SIGNAL(clicked()), this,
              SLOT(EnableApplyButton()));
   ConnectAll(findChildren<QComboBox*>(), SIGNAL(activated(int)), this,
@@ -343,8 +341,12 @@ AdvancedConfigDialog::AdvancedConfigDialog(ConfigDialogState* shared_state,
 }
 
 void AdvancedConfigDialog::LoadFromSharedState() {
+  const bool was_loading = is_loading_ui_;
+  is_loading_ui_ = true;
   if (shared_state_ != nullptr) {
     local_state_ = *shared_state_;
+  } else {
+    ReloadAllStateFromDisk(client_, &local_state_);
   }
   LoadProtoToUi(local_state_.proto_config);
 
@@ -352,19 +354,15 @@ void AdvancedConfigDialog::LoadFromSharedState() {
     gruConfigFilePathLabel->setText(
         QString::fromUtf8(local_state_.gru_config_path.c_str()));
   }
-  const GruPenaltyConfig root_snapshot = FinalizeRootGruConfig(local_state_);
-  LoadGruConfigToUi(root_snapshot);
-  // Restore exact working_profiles & deleted_profiles (including unapplied edits)
-  local_state_.working_profiles = shared_state_->working_profiles;
-  local_state_.working_deleted_profiles =
-      shared_state_->working_deleted_profiles;
-  local_state_.current_profile = shared_state_->current_profile;
+  PopulateRootWidgetsFromGruConfig(local_state_.root_gru_config);
   PopulateProfileComboBox(local_state_.current_profile);
   PopulateWidgetsFromProfile(ActiveProfile(local_state_));
+  RefreshConversionStatsUi();
 
   SelectAutoConversionSetting(
       static_cast<int>(local_state_.proto_config.use_auto_conversion()));
   SelectInputModeSetting(inputModeComboBox->currentIndex());
+  SelectSuggestionSetting(0);
 
 #ifndef _WIN32
   usageStatsCheckBox->setChecked(local_state_.usage_stats_enabled);
@@ -375,9 +373,10 @@ void AdvancedConfigDialog::LoadFromSharedState() {
 #ifdef __APPLE__
   startupCheckBox->setChecked(local_state_.startup_enabled);
 #endif  // __APPLE__
+  is_loading_ui_ = was_loading;
 }
 
-void AdvancedConfigDialog::SaveToSharedState() {
+void AdvancedConfigDialog::SaveUiToLocalState() {
   SaveUiToProto(&local_state_.proto_config);
 
   // Sync global fields onto local_state_.root_gru_config and current profile
@@ -473,7 +472,10 @@ void AdvancedConfigDialog::SaveToSharedState() {
 #ifdef __APPLE__
   local_state_.startup_enabled = startupCheckBox->isChecked();
 #endif  // __APPLE__
+}
 
+void AdvancedConfigDialog::SaveToSharedState() {
+  SaveUiToLocalState();
   if (shared_state_ != nullptr) {
     const bool disk_mod = shared_state_->disk_artifacts_modified ||
                           local_state_.disk_artifacts_modified;
@@ -500,10 +502,14 @@ bool AdvancedConfigDialog::ApplyToDisk() {
     return false;
   }
   SaveToSharedState();
-  if (!PersistConfigDialogState(this, client_, shared_state_)) {
+  ConfigDialogState* target_state =
+      (shared_state_ != nullptr) ? shared_state_ : &local_state_;
+  if (!PersistConfigDialogState(this, client_, target_state)) {
     return false;
   }
-  local_state_ = *shared_state_;
+  if (shared_state_ != nullptr) {
+    local_state_ = *shared_state_;
+  }
   if (!local_state_.gru_config_path.empty()) {
     gruConfigFilePathLabel->setText(
         QString::fromUtf8(local_state_.gru_config_path.c_str()));
@@ -704,7 +710,7 @@ void AdvancedConfigDialog::SaveUiToProto(config::Config* config) const {
 #undef GET_CHECKBOX
 
 void AdvancedConfigDialog::ClearUserHistory() {
-  SaveToSharedState();
+  SaveUiToLocalState();
   if (ClearPersonalizationDataInteractive(this, client_, local_state_)) {
     if (shared_state_ != nullptr) {
       shared_state_->disk_artifacts_modified = true;
@@ -741,7 +747,7 @@ void AdvancedConfigDialog::EditRomanTable() {
 }
 
 void AdvancedConfigDialog::SelectInputModeSetting(int index) {
-  editRomanTableButton->setEnabled((index == 0));
+  editRomanTableButton->setEnabled((index == 0) || (index == 2));
 }
 
 void AdvancedConfigDialog::SelectAutoConversionSetting(int state) {
@@ -776,12 +782,16 @@ void AdvancedConfigDialog::ResetToDefaults() {
     return;
   }
 
+  const bool was_loading = is_loading_ui_;
+  is_loading_ui_ = true;
   ResetStateToDefaults(&local_state_, DetectLocalComputeTierModelAvailability());
   LoadProtoToUi(local_state_.proto_config);
   LoadGruConfigToUi(local_state_.root_gru_config);
   SelectAutoConversionSetting(
       static_cast<int>(local_state_.proto_config.use_auto_conversion()));
   SelectInputModeSetting(inputModeComboBox->currentIndex());
+  SelectSuggestionSetting(0);
+  is_loading_ui_ = was_loading;
   EnableApplyButton();
 }
 
@@ -1313,19 +1323,25 @@ void AdvancedConfigDialog::PopulateProfileComboBox(
   const bool is_ja = IsJaUi();
   gruProfileComboBox->blockSignals(true);
   gruProfileComboBox->clear();
-  int selected_idx = 0;
-  int idx = 0;
+  if (local_state_.working_profiles.find("default") !=
+      local_state_.working_profiles.end()) {
+    gruProfileComboBox->addItem(
+        QString::fromUtf8(FormatProfileDisplayName("default", is_ja).c_str()),
+        QStringLiteral("default"));
+  }
   for (const auto& kv : local_state_.working_profiles) {
+    if (kv.first == "default") continue;
     gruProfileComboBox->addItem(
         QString::fromUtf8(
             FormatProfileDisplayName(kv.first, is_ja).c_str()),
         QString::fromUtf8(kv.first.c_str()));
-    if (kv.first == active_prof) {
-      selected_idx = idx;
-    }
-    ++idx;
   }
-  gruProfileComboBox->setCurrentIndex(selected_idx);
+  int selected_idx =
+      gruProfileComboBox->findData(QString::fromUtf8(active_prof.c_str()));
+  if (selected_idx < 0) {
+    selected_idx = gruProfileComboBox->findData(QStringLiteral("default"));
+  }
+  gruProfileComboBox->setCurrentIndex(selected_idx >= 0 ? selected_idx : 0);
   gruProfileComboBox->blockSignals(false);
   deleteGruProfileButton->setEnabled(active_prof != "default");
 }
@@ -1375,9 +1391,6 @@ void AdvancedConfigDialog::DeleteGruProfile() {
 
   if (!DeleteProfileInteractive(this, target_prof, &local_state_)) {
     return;
-  }
-  if (shared_state_ != nullptr) {
-    shared_state_->disk_artifacts_modified = true;
   }
   appProfileMapLineEdit->setText(
       QString::fromUtf8(local_state_.root_gru_config.app_profile_map.c_str()));
@@ -1704,10 +1717,10 @@ void AdvancedConfigDialog::PopulateWidgetsFromProfile(
   UpdateZenzaiAndLiveUiStates();
 }
 
-void AdvancedConfigDialog::LoadGruConfigToUi(
+void AdvancedConfigDialog::PopulateRootWidgetsFromGruConfig(
     const GruPenaltyConfig& gru_config) {
-  LoadGruConfigIntoState(gru_config, &local_state_);
-  PopulateProfileComboBox(local_state_.current_profile);
+  const bool was_loading = is_loading_ui_;
+  is_loading_ui_ = true;
 
   enableZenzaiRewriterCheckBox->setChecked(gru_config.enable_zenzai_rewriter);
   {
@@ -1786,8 +1799,19 @@ void AdvancedConfigDialog::LoadGruConfigToUi(
   enableWindowProfileMemoryCheckBox->setChecked(
       gru_config.enable_window_profile_memory);
 
+  is_loading_ui_ = was_loading;
+}
+
+void AdvancedConfigDialog::LoadGruConfigToUi(
+    const GruPenaltyConfig& gru_config) {
+  const bool was_loading = is_loading_ui_;
+  is_loading_ui_ = true;
+  LoadGruConfigIntoState(gru_config, &local_state_);
+  PopulateProfileComboBox(local_state_.current_profile);
+  PopulateRootWidgetsFromGruConfig(gru_config);
   PopulateWidgetsFromProfile(ActiveProfile(local_state_));
   RefreshConversionStatsUi();
+  is_loading_ui_ = was_loading;
 }
 
 void AdvancedConfigDialog::ReloadGruConfigFromDisk() {
@@ -1800,15 +1824,13 @@ void AdvancedConfigDialog::ReloadGruConfigFromDisk() {
 }
 
 void AdvancedConfigDialog::CheckGruConfigFileModified() {
-  if (!local_state_.gru_config_path.empty()) {
+  if (!has_unapplied_edits_ && !local_state_.gru_config_path.empty()) {
     const int64_t current_mtime =
         config::GruConfigManager::GetFileMtime(local_state_.gru_config_path);
     if (current_mtime > 0 && current_mtime != local_state_.gru_config_mtime) {
-      const bool apply_was_enabled =
-          configDialogButtonBox->button(QDialogButtonBox::Apply)->isEnabled();
       ReloadGruConfigFromDisk();
-      configDialogButtonBox->button(QDialogButtonBox::Apply)
-          ->setEnabled(apply_was_enabled);
+      configDialogButtonBox->button(QDialogButtonBox::Apply)->setEnabled(false);
+      has_unapplied_edits_ = false;
     }
   }
   const std::string alpha_path =
@@ -2081,6 +2103,9 @@ void AdvancedConfigDialog::ResetAutoAlpha() {
 }
 
 void AdvancedConfigDialog::EnableApplyButton() {
+  if (is_loading_ui_) {
+    return;
+  }
   configDialogButtonBox->button(QDialogButtonBox::Apply)->setEnabled(true);
   has_unapplied_edits_ = true;
 }

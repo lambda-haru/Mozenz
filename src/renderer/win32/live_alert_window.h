@@ -37,6 +37,8 @@ class LiveAlertWindow
     MESSAGE_HANDLER(WM_DESTROY, OnDestroy)
     MESSAGE_HANDLER(WM_ERASEBKGND, OnEraseBkgnd)
     MESSAGE_HANDLER(WM_PAINT, OnPaint)
+    MESSAGE_HANDLER(WM_SETTINGCHANGE, OnThemeChange)
+    MESSAGE_HANDLER(WM_THEMECHANGED, OnThemeChange)
   END_MSG_MAP()
 
   LiveAlertWindow();
@@ -56,10 +58,16 @@ class LiveAlertWindow
   LRESULT OnDestroy(UINT msg, WPARAM wparam, LPARAM lparam, BOOL& handled);
   LRESULT OnEraseBkgnd(UINT msg, WPARAM wparam, LPARAM lparam, BOOL& handled);
   LRESULT OnPaint(UINT msg, WPARAM wparam, LPARAM lparam, BOOL& handled);
+  LRESULT OnThemeChange(UINT msg, WPARAM wparam, LPARAM lparam, BOOL& handled);
 
   bool EnsureResources();
+  bool EnsureTextFormats(uint32_t dpi, float scale);
+  bool EnsureBrushes(bool is_dark);
+  bool IsDarkThemeCached();
 
   uint32_t dpi_;
+  bool is_dark_theme_ = false;
+  bool theme_dirty_ = true;
   std::unique_ptr<RenderState> render_state_;
 };
 

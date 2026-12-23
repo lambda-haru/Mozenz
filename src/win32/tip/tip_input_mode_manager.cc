@@ -117,6 +117,8 @@ TipInputModeManagerImpl::StatePair TipInputModeManagerImpl::GetOverriddenState(
 
 // For Mode Indicator.
 TipInputModeManager::Action TipInputModeManager::OnDissociateContext() {
+  last_active_profile_.clear();
+  pending_profile_change_.clear();
   const IndicatorVisibilityTracker::Action action =
       indicator_visibility_tracker_.OnDissociateContext();
   switch (action) {
@@ -220,6 +222,7 @@ void TipInputModeManager::OnInitialize(bool system_open_close_mode,
                                        DWORD system_conversion_mode) {
   last_active_profile_.clear();
   pending_profile_change_.clear();
+  show_profile_in_mode_indicator_.reset();
   mozc_state_.open_close = system_open_close_mode;
   tsf_state_.open_close = system_open_close_mode;
   if (use_global_mode_) {

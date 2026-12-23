@@ -43,6 +43,7 @@ void MozcIPCClient::set_client_capability(
   return client_->set_client_capability(capability);
 }
 bool MozcIPCClient::SyncData() { return client_->SyncData(); }
+bool MozcIPCClient::ReloadConfig() { return client_->Reload(); }
 bool MozcIPCClient::LaunchTool(const std::string& mode, std::string_view arg) {
   return client_->LaunchTool(mode, arg);
 }

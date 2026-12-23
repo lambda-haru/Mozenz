@@ -90,9 +90,15 @@ class MacUtil {
   static bool GetFrontmostWindowNameAndOwner(std::string *name,
                                              std::string *owner);
 
-  // Gets the CGWindowID of the frontmost normal-level window (preferring
+  // Gets the CGWindowID of the frontmost normal-level window (matching
   // `preferred_pid` when > 0), or 0 if unavailable.
   static uint32_t GetFrontmostWindowId(pid_t preferred_pid = 0);
+
+  // Gets the frontmost window's name/owner and CGWindowID (matching
+  // `preferred_pid` when > 0) in a single CGWindowListCopyWindowInfo call.
+  // Returns true if name and owner were populated.
+  static bool GetFrontmostWindowInfo(pid_t preferred_pid, uint32_t *window_id,
+                                     std::string *name, std::string *owner);
 
   // Returns true when Mozc's suggestion UI is expected to be suppressed on
   // the window specified by |name| and |owner|.

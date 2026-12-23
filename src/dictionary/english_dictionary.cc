@@ -29,8 +29,7 @@
 
 #include "dictionary/english_dictionary.h"
 
-#include <algorithm>
-#include <cctype>
+#include <cstdint>
 #include <fstream>
 #include <istream>
 #include <string>
@@ -40,55 +39,83 @@
 #include "absl/strings/ascii.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
-#include "base/util.h"
 
 namespace mozc::dictionary {
 
-void EnglishDictionary::AddWord(absl::string_view word) {
-  std::string original = std::string(absl::StripAsciiWhitespace(word));
-  if (original.empty()) {
-    return;
+EnglishDictionary::EnglishDictionary() {
+  nodes_.emplace_back();
+}
+
+bool EnglishDictionary::AddWordInternal(absl::string_view word) {
+  const absl::string_view trimmed = absl::StripAsciiWhitespace(word);
+  if (trimmed.empty()) {
+    return false;
   }
-  // Verify that all characters are alphabetical or valid punctuation (hyphen/apostrophe).
-  for (char c : original) {
-    if (!std::isalpha(static_cast<unsigned char>(c)) && c != '-' && c != '\'') {
-      return;
+  for (char c : trimmed) {
+    if (CharToSlot(c) < 0) {
+      return false;
     }
   }
-  std::string lower = original;
-  Util::LowerString(&lower);
-  trie_.AddEntry(lower, std::move(original));
-  ++word_count_;
+  if (nodes_.empty()) {
+    nodes_.emplace_back();
+  }
+  int32_t cur = 0;
+  for (char c : trimmed) {
+    const int slot = CharToSlot(c);
+    int32_t next = nodes_[cur].next[slot];
+    if (next < 0) {
+      next = static_cast<int32_t>(nodes_.size());
+      nodes_[cur].next[slot] = next;
+      nodes_.emplace_back();
+    }
+    cur = next;
+  }
+  if (nodes_[cur].word_idx >= 0) {
+    words_[nodes_[cur].word_idx] = std::string(trimmed);
+  } else {
+    nodes_[cur].word_idx = static_cast<int32_t>(words_.size());
+    words_.emplace_back(trimmed);
+    ++word_count_;
+  }
+  return true;
+}
+
+void EnglishDictionary::AddWord(absl::string_view word) {
+  AddWordInternal(word);
 }
 
 void EnglishDictionary::Clear() {
-  trie_ = mozc::Trie<std::string>();
+  nodes_.clear();
+  nodes_.emplace_back();
+  words_.clear();
   word_count_ = 0;
 }
 
 bool EnglishDictionary::LoadFromStream(std::istream &is) {
   std::string line;
-  size_t count = 0;
+  size_t added = 0;
   while (std::getline(is, line)) {
     absl::string_view trimmed = absl::StripAsciiWhitespace(line);
     if (!trimmed.empty() && !trimmed.starts_with('#')) {
-      AddWord(trimmed);
-      ++count;
+      if (AddWordInternal(trimmed)) {
+        ++added;
+      }
     }
   }
-  return count > 0;
+  return added > 0;
 }
 
 bool EnglishDictionary::LoadFromString(absl::string_view data) {
-  size_t count = 0;
+  size_t added = 0;
   for (absl::string_view line : absl::StrSplit(data, '\n')) {
     absl::string_view trimmed = absl::StripAsciiWhitespace(line);
     if (!trimmed.empty() && !trimmed.starts_with('#')) {
-      AddWord(trimmed);
-      ++count;
+      if (AddWordInternal(trimmed)) {
+        ++added;
+      }
     }
   }
-  return count > 0;
+  return added > 0;
 }
 
 bool EnglishDictionary::LoadFromFile(absl::string_view filepath) {
@@ -101,43 +128,97 @@ bool EnglishDictionary::LoadFromFile(absl::string_view filepath) {
 }
 
 bool EnglishDictionary::HasWord(absl::string_view word) const {
-  std::string lower(word);
-  Util::LowerString(&lower);
-  std::string dummy;
-  return trie_.LookUp(lower, &dummy);
+  if (word.empty() || nodes_.empty() || word_count_ == 0) {
+    return false;
+  }
+  int32_t cur = 0;
+  for (char c : word) {
+    const int slot = CharToSlot(c);
+    if (slot < 0) {
+      return false;
+    }
+    cur = nodes_[cur].next[slot];
+    if (cur < 0) {
+      return false;
+    }
+  }
+  return nodes_[cur].word_idx >= 0;
 }
 
 size_t EnglishDictionary::LongestPrefixMatch(
     absl::string_view text, size_t min_len,
     std::string* matched_original_word) const {
-  if (text.size() < min_len) {
+  if (text.size() < min_len || nodes_.empty() || word_count_ == 0) {
     return 0;
   }
-  std::string lower(text);
-  Util::LowerString(&lower);
-  std::string matched_value;
-  size_t matched_len = 0;
-  if (trie_.LongestMatch(lower, &matched_value, &matched_len)) {
-    if (matched_len >= min_len) {
-      if (matched_original_word != nullptr) {
-        *matched_original_word = matched_value;
-      }
-      return matched_len;
+  int32_t cur = 0;
+  size_t best_len = 0;
+  int32_t best_word_idx = -1;
+  for (size_t i = 0; i < text.size(); ++i) {
+    const int slot = CharToSlot(text[i]);
+    if (slot < 0) {
+      break;
     }
+    cur = nodes_[cur].next[slot];
+    if (cur < 0) {
+      break;
+    }
+    if (nodes_[cur].word_idx >= 0) {
+      best_len = i + 1;
+      best_word_idx = nodes_[cur].word_idx;
+    }
+  }
+  if (best_len >= min_len && best_word_idx >= 0) {
+    if (matched_original_word != nullptr) {
+      *matched_original_word = words_[best_word_idx];
+    }
+    return best_len;
   }
   return 0;
 }
 
+void EnglishDictionary::CollectPredictive(
+    int32_t node_idx, size_t limit, std::vector<std::string>* out) const {
+  if (node_idx < 0 || out->size() >= limit) {
+    return;
+  }
+  const Node& node = nodes_[node_idx];
+  if (node.word_idx >= 0) {
+    out->push_back(words_[node.word_idx]);
+    if (out->size() >= limit) {
+      return;
+    }
+  }
+  for (int slot = 0; slot < kAlphabetSize; ++slot) {
+    if (node.next[slot] >= 0) {
+      CollectPredictive(node.next[slot], limit, out);
+      if (out->size() >= limit) {
+        return;
+      }
+    }
+  }
+}
+
 std::vector<std::string> EnglishDictionary::PredictWords(
     absl::string_view prefix, size_t limit) const {
-  std::string lower(prefix);
-  Util::LowerString(&lower);
-  std::vector<std::string> all_words;
-  trie_.LookUpPredictiveAll(lower, &all_words);
-  if (all_words.size() > limit) {
-    all_words.resize(limit);
+  std::vector<std::string> results;
+  if (limit == 0 || nodes_.empty() || word_count_ == 0) {
+    return results;
   }
-  return all_words;
+  int32_t cur = 0;
+  for (char c : prefix) {
+    const int slot = CharToSlot(c);
+    if (slot < 0) {
+      return results;
+    }
+    cur = nodes_[cur].next[slot];
+    if (cur < 0) {
+      return results;
+    }
+  }
+  results.reserve(limit);
+  CollectPredictive(cur, limit, &results);
+  return results;
 }
 
 }  // namespace mozc::dictionary

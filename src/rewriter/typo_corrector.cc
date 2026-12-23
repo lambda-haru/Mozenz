@@ -52,6 +52,7 @@
 #include "absl/synchronization/mutex.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
+#include "absl/types/span.h"
 #include "base/japanese_util.h"
 #include "base/strings/unicode.h"
 #include "base/util.h"
@@ -298,6 +299,7 @@ struct TableProfile {
   bool case_sensitive = false;
   std::array<bool, 128> kana_input_chars{};
   std::array<bool, 128> symbol_kana_chars{};
+  std::array<bool, 128> editable_symbol_kana_chars{};
   std::array<bool, 128> is_vowel_char{};
   std::vector<char> vowel_chars;
   std::array<bool, 128> sokuon_chars{};
@@ -323,7 +325,8 @@ struct TableProfile {
     const unsigned char u = static_cast<unsigned char>(ch);
     if (u >= 128) return false;
     if (!kana_input_chars[u]) return false;
-    return absl::ascii_isalpha(u) || symbol_kana_chars[u] || is_vowel_char[u] ||
+    return absl::ascii_isalpha(u) || symbol_kana_chars[u] ||
+           editable_symbol_kana_chars[u] || is_vowel_char[u] ||
            is_custom_yoon_char[u];
   }
 };
@@ -333,6 +336,8 @@ TableProfile BuildTableProfile(const composer::Table& table,
                                absl::string_view custom_yoon_keys) {
   TableProfile profile;
   profile.case_sensitive = table.case_sensitive();
+  profile.fingerprint ^= profile.case_sensitive ? 0x9E3779B97F4A7C15ULL : 0ULL;
+  profile.fingerprint *= 1099511628211ULL;
 
   std::vector<const composer::Entry*> entries;
   table.LookUpPredictiveAll("", &entries);
@@ -396,6 +401,12 @@ TableProfile BuildTableProfile(const composer::Table& table,
     const unsigned char c0 = static_cast<unsigned char>(norm_inp[0]);
     if (!absl::ascii_isalpha(c0)) {
       profile.symbol_kana_chars[c0] = true;
+    }
+    for (char c : norm_inp) {
+      const unsigned char cu = static_cast<unsigned char>(c);
+      if (!absl::ascii_isalpha(cu)) {
+        profile.editable_symbol_kana_chars[cu] = true;
+      }
     }
 
     if (norm_inp.size() == 1 && pend.empty() &&
@@ -516,32 +527,54 @@ TableProfile BuildTableProfile(const composer::Table& table,
   return profile;
 }
 
-std::shared_ptr<const TableProfile> GetCachedTableProfile(
-    const std::shared_ptr<const composer::Table>& table,
-    absl::string_view custom_vowel_keys, absl::string_view custom_yoon_keys) {
-  if (!table) {
-    return std::make_shared<TableProfile>();
-  }
+struct TableProfileCacheStore {
   struct CachedEntry {
     std::weak_ptr<const composer::Table> table_weak;
     std::string custom_vowel_keys;
     std::string custom_yoon_keys;
     std::shared_ptr<const TableProfile> profile;
   };
-  static absl::NoDestructor<absl::Mutex> kCacheMutex;
-  static absl::NoDestructor<std::vector<CachedEntry>> kCache;
+  absl::Mutex mutex;
+  std::vector<CachedEntry> entries ABSL_GUARDED_BY(mutex);
+};
+
+TableProfileCacheStore* GetTableProfileCacheStore() {
+  static absl::NoDestructor<TableProfileCacheStore> kStore;
+  return kStore.get();
+}
+
+void ClearTableProfileCache() {
+  TableProfileCacheStore* store = GetTableProfileCacheStore();
+  absl::MutexLock lock(store->mutex);
+  store->entries.clear();
+}
+
+std::shared_ptr<const TableProfile> GetCachedTableProfile(
+    const std::shared_ptr<const composer::Table>& table,
+    absl::string_view custom_vowel_keys, absl::string_view custom_yoon_keys) {
+  if (!table) {
+    return std::make_shared<TableProfile>();
+  }
+  TableProfileCacheStore* store = GetTableProfileCacheStore();
 
   {
-    absl::MutexLock lock(*kCacheMutex);
-    for (auto it = kCache->begin(); it != kCache->end();) {
+    absl::MutexLock lock(store->mutex);
+    for (auto it = store->entries.begin(); it != store->entries.end();) {
       auto locked = it->table_weak.lock();
       if (!locked) {
-        it = kCache->erase(it);
+        it = store->entries.erase(it);
         continue;
       }
       if (locked == table && it->custom_vowel_keys == custom_vowel_keys &&
           it->custom_yoon_keys == custom_yoon_keys) {
-        return it->profile;
+        auto prof = it->profile;
+        // Promote hit to back (LRU) so hot tables are not evicted by FIFO.
+        if (std::next(it) != store->entries.end()) {
+          auto entry = std::move(*it);
+          store->entries.erase(it);
+          store->entries.push_back(std::move(entry));
+        }
+        return prof;
       }
       ++it;
     }
@@ -551,11 +584,11 @@ std::shared_ptr<const TableProfile> GetCachedTableProfile(
       BuildTableProfile(*table, custom_vowel_keys, custom_yoon_keys));
 
   {
-    absl::MutexLock lock(*kCacheMutex);
-    for (auto it = kCache->begin(); it != kCache->end();) {
+    absl::MutexLock lock(store->mutex);
+    for (auto it = store->entries.begin(); it != store->entries.end();) {
       auto locked = it->table_weak.lock();
       if (!locked) {
-        it = kCache->erase(it);
+        it = store->entries.erase(it);
         continue;
       }
       if (locked == table && it->custom_vowel_keys == custom_vowel_keys &&
@@ -564,11 +597,12 @@ std::shared_ptr<const TableProfile> GetCachedTableProfile(
       }
       ++it;
     }
-    if (kCache->size() >= 16) {
-      kCache->erase(kCache->begin());
+    if (store->entries.size() >= 16) {
+      store->entries.erase(store->entries.begin());
     }
-    kCache->push_back(CachedEntry{table, std::string(custom_vowel_keys),
-                                  std::string(custom_yoon_keys), built});
+    store->entries.push_back(TableProfileCacheStore::CachedEntry{
+        table, std::string(custom_vowel_keys), std::string(custom_yoon_keys),
+        built});
   }
   return built;
 }
@@ -616,10 +650,8 @@ bool IsKnownEnglishWord(absl::string_view raw_ascii) {
 // file path, email, code identifier (snake_case / camelCase / ALL_CAPS),
 // dotted host/filename (e.g. config.ini, example.com), or alphanumeric token.
 // Respects custom Romaji tables that assign '.' or '/' as kana input keys.
-bool IsCodeOrUrlSessionRaw(const ConversionRequest& request,
-                           const TableProfile& profile) {
-  const std::vector<composer::ChunkSpan> spans =
-      request.composer().GetChunkSpans();
+bool IsCodeOrUrlSessionRawFromSpans(
+    absl::Span<const composer::ChunkSpan> spans, const TableProfile& profile) {
   if (spans.empty()) {
     return false;
   }
@@ -778,6 +810,75 @@ bool ContainsUnconvertedInputKey(absl::string_view text,
   return false;
 }
 
+bool IsKanaLetterCodepoint(char32_t cp) {
+  return (cp >= 0x3041 && cp <= 0x3096) || (cp >= 0x30A1 && cp <= 0x30FA);
+}
+
+// Strict Top-1 promotion predicate:
+// Requires at least one hiragana/katakana letter in `text` AND at least one
+// isolated lowercase Latin run of length 1 (e.g. "てsと", "hれ", "tんき") or
+// length 2 with no vowel keys (e.g. "きょうはshれ", "tsくえ", "twんき").
+// Rejects any uppercase Latin letter ("C言語", "PR作成", "AI技術", "X投稿"),
+// any 3+ consecutive Latin letters ("tokyo", "docker"), pure-ASCII spans with
+// no kana ("pr", "cd", "js"), custom-table symbols ("．"), and "っっ".
+bool HasObviousIsolatedAlphabetTypoForProfile(absl::string_view text,
+                                              const TableProfile& profile) {
+  bool has_kana = false;
+  bool has_obvious_run = false;
+  size_t run_len = 0;
+  bool run_has_vowel = false;
+
+  auto flush_run = [&]() -> bool {
+    if (run_len == 0) {
+      return true;
+    }
+    if (run_len >= 3) {
+      return false;
+    }
+    if (run_len == 1 || (run_len == 2 && !run_has_vowel)) {
+      has_obvious_run = true;
+    }
+    run_len = 0;
+    run_has_vowel = false;
+    return true;
+  };
+
+  for (ConstChar32Iterator iter(text); !iter.Done(); iter.Next()) {
+    const char32_t cp = iter.Get();
+    if ((cp >= U'A' && cp <= U'Z') || (cp >= U'Ａ' && cp <= U'Ｚ')) {
+      return false;
+    }
+    char lower_ascii = '\0';
+    if (cp >= U'a' && cp <= U'z') {
+      lower_ascii = static_cast<char>(cp);
+    } else if (cp >= U'ａ' && cp <= U'ｚ') {
+      lower_ascii = static_cast<char>('a' + (cp - U'ａ'));
+    }
+    if (lower_ascii != '\0') {
+      ++run_len;
+      if (run_len >= 3) {
+        return false;
+      }
+      const unsigned char u =
+          static_cast<unsigned char>(profile.NormalizeChar(lower_ascii));
+      if (u < 128 && profile.is_vowel_char[u]) {
+        run_has_vowel = true;
+      }
+      continue;
+    }
+    if (!flush_run()) {
+      return false;
+    }
+    if (IsKanaLetterCodepoint(cp)) {
+      has_kana = true;
+    }
+  }
+  if (!flush_run()) {
+    return false;
+  }
+  return has_kana && has_obvious_run;
+}
+
 bool IsPunctuationChar(char32_t cp) {
   switch (cp) {
     case U'、':
@@ -889,7 +990,12 @@ std::optional<int64_t> ComputeDictionaryReachabilityCost(
 
   class PrefixCostCallback final : public dictionary::DictionaryInterface::Callback {
    public:
-    explicit PrefixCostCallback(size_t max_len) : max_len_(max_len) {}
+    PrefixCostCallback(std::vector<int64_t>* dp, size_t start_pos, size_t n)
+        : dp_(dp),
+          start_pos_(start_pos),
+          max_len_(n - start_pos),
+          base_cost_((*dp)[start_pos] +
+                     (start_pos == 0 ? 0 : kDictTokenBoundaryPenalty)) {}
 
     ResultType OnKey(absl::string_view key) override {
       if (key.size() > max_len_) {
@@ -901,9 +1007,10 @@ std::optional<int64_t> ComputeDictionaryReachabilityCost(
 
     ResultType OnToken(absl::string_view key, absl::string_view /*expanded_key*/,
                        dictionary::Token token_info) override {
-      auto it = min_cost_by_len.find(key.size());
-      if (it == min_cost_by_len.end() || token_info.cost < it->second) {
-        min_cost_by_len[key.size()] = token_info.cost;
+      const size_t target = start_pos_ + key.size();
+      const int64_t cand = base_cost_ + static_cast<int64_t>(token_info.cost);
+      if (cand < (*dp_)[target]) {
+        (*dp_)[target] = cand;
       }
       if (++tokens_seen_for_key_ >= kMaxTokensPerDictKey) {
         return TRAVERSE_NEXT_KEY;
@@ -911,10 +1018,11 @@ std::optional<int64_t> ComputeDictionaryReachabilityCost(
       return TRAVERSE_CONTINUE;
     }
 
-    absl::flat_hash_map<size_t, int32_t> min_cost_by_len;
-
    private:
+    std::vector<int64_t>* dp_;
+    size_t start_pos_ = 0;
     size_t max_len_ = 0;
+    int64_t base_cost_ = 0;
     size_t tokens_seen_for_key_ = 0;
   };
 
@@ -925,17 +1033,8 @@ std::optional<int64_t> ComputeDictionaryReachabilityCost(
       return std::nullopt;
     }
     if (dp[i] < kInf) {
-      PrefixCostCallback cb(n - i);
+      PrefixCostCallback cb(&dp, i, n);
       dictionary.LookupPrefix(reading.substr(i), conv_options, &cb);
-      for (const auto& [len, tok_cost] : cb.min_cost_by_len) {
-        if (i + len <= n) {
-          const int64_t cand = dp[i] + static_cast<int64_t>(tok_cost) +
-                               (i == 0 ? 0 : kDictTokenBoundaryPenalty);
-          if (cand < dp[i + len]) {
-            dp[i + len] = cand;
-          }
-        }
-      }
     }
     i += mblen;
   }
@@ -1079,7 +1178,8 @@ struct WindowSlice {
 
 WindowSlice ExtractWindowSlice(const ConversionRequest& request,
                                const Segments& segments, size_t seg_start,
-                               size_t seg_end, const TableProfile& profile) {
+                               size_t seg_end, const TableProfile& profile,
+                               absl::Span<const composer::ChunkSpan> spans) {
   WindowSlice slice;
   for (size_t i = seg_start; i < seg_end; ++i) {
     slice.orig_key.append(segments.segment(i).key());
@@ -1099,8 +1199,6 @@ WindowSlice ExtractWindowSlice(const ConversionRequest& request,
   }
   const size_t win_preedit_end = win_preedit_start + win_preedit_chars;
 
-  const std::vector<composer::ChunkSpan> spans =
-      request.composer().GetChunkSpans();
   if (spans.empty()) {
     // Fallback when segments were created directly without Composer history.
     // Only safe when the active Romaji table uses standard vowels/rules.
@@ -1157,7 +1255,11 @@ WindowSlice ExtractWindowSlice(const ConversionRequest& request,
       for (char ch : sp->raw) {
         const unsigned char u =
             static_cast<unsigned char>(profile.NormalizeChar(ch));
-        if (u >= 128 || (!profile.kana_input_chars[u] && ch != '-' && ch != '\'')) {
+        const bool unused_lower_ascii =
+            !profile.case_sensitive &&
+            absl::ascii_islower(static_cast<unsigned char>(ch));
+        if (u >= 128 || (!profile.kana_input_chars[u] && !unused_lower_ascii &&
+                         ch != '-' && ch != '\'')) {
           return false;
         }
       }
@@ -1278,22 +1380,19 @@ std::vector<TypoSurfaceOption> ExtractSurfaceOptions(
     }
   } else {
     // Multi-segment conversion: construct consolidated result (with
-    // inner_segment_boundary) for top path, plus top-2 variations on the first
-    // content segment if distinct.
-    std::vector<Segment> conv_slice;
-    conv_slice.reserve(conv_count);
-    for (size_t i = start_seg_idx; i < converted.segments_size(); ++i) {
-      conv_slice.push_back(converted.segment(i));
-    }
-    auto build_from_slice = [&](const std::vector<Segment>& slice)
+    // inner_segment_boundary) directly from `converted` without copying
+    // Segment objects.
+    auto build_from_converted = [&](size_t override_seg, size_t override_ci)
         -> std::optional<TypoSurfaceOption> {
       converter::InnerSegmentBoundaryBuilder builder;
       TypoSurfaceOption opt;
-      for (size_t k = 0; k < slice.size(); ++k) {
-        if (slice[k].candidates_size() == 0) return std::nullopt;
-        const converter::Candidate& c = slice[k].candidate(0);
+      for (size_t k = 0; k < conv_count; ++k) {
+        const Segment& seg = converted.segment(start_seg_idx + k);
+        const size_t ci = (k == override_seg) ? override_ci : 0;
+        if (ci >= seg.candidates_size()) return std::nullopt;
+        const converter::Candidate& c = seg.candidate(ci);
         const std::string seg_k =
-            c.key.empty() ? std::string(slice[k].key()) : c.key;
+            c.key.empty() ? std::string(seg.key()) : c.key;
         const std::string ck = c.content_key.empty() ? seg_k : c.content_key;
         const std::string cv =
             c.content_value.empty() ? c.value : c.content_value;
@@ -1310,26 +1409,26 @@ std::vector<TypoSurfaceOption> ExtractSurfaceOptions(
         builder.Add(seg_k.size(), c.value.size(), ck.size(), cv.size());
       }
       opt.inner_segment_boundary = builder.Build(opt.key, opt.value);
-      opt.segment_count = slice.size();
+      opt.segment_count = conv_count;
       score_option(&opt);
       return opt;
     };
 
     absl::flat_hash_set<std::string> seen_values;
-    if (auto top_opt = build_from_slice(conv_slice); top_opt.has_value()) {
+    if (auto top_opt = build_from_converted(conv_count, 0);
+        top_opt.has_value()) {
       seen_values.insert(top_opt->value);
       out.push_back(std::move(*top_opt));
     }
     // Explore top alternatives on the segment with multiple candidates (first
     // segment with >1 candidate) so homophones in compound phrases are covered.
-    for (size_t s = 0; s < conv_slice.size(); ++s) {
-      if (conv_slice[s].candidates_size() <= 1) continue;
-      const size_t alt_limit = std::min<size_t>(conv_slice[s].candidates_size(), 4);
-      for (size_t ci = 1; ci < alt_limit && out.size() < kMaxSurfaceOptionsPerReading;
-           ++ci) {
-        std::vector<Segment> mod_slice = conv_slice;
-        mod_slice[s].move_candidate(static_cast<int>(ci), 0);
-        if (auto alt = build_from_slice(mod_slice); alt.has_value()) {
+    for (size_t s = 0; s < conv_count; ++s) {
+      const Segment& seg = converted.segment(start_seg_idx + s);
+      if (seg.candidates_size() <= 1) continue;
+      const size_t alt_limit = std::min<size_t>(seg.candidates_size(), 4);
+      for (size_t ci = 1;
+           ci < alt_limit && out.size() < kMaxSurfaceOptionsPerReading; ++ci) {
+        if (auto alt = build_from_converted(s, ci); alt.has_value()) {
           if (seen_values.insert(alt->value).second) {
             out.push_back(std::move(*alt));
           }
@@ -1538,7 +1637,8 @@ std::vector<RomajiEditCandidate> GenerateRomajiCandidatesInternal(
     absl::string_view raw_romaji, const composer::Table& table,
     const TableProfile& profile, const PhysicalKeyboardMap& phys_map,
     int max_edits, size_t max_beam, bool allow_leading_uppercase_fold,
-    bool allow_vowel_subs) {
+    bool allow_vowel_subs, absl::Time deadline = absl::InfiniteFuture(),
+    bool* out_timed_out = nullptr) {
   std::vector<RomajiEditCandidate> results;
   if (raw_romaji.empty() || raw_romaji.size() > kMaxWindowRawChars ||
       max_edits < 0 || max_beam == 0) {
@@ -1608,11 +1708,21 @@ std::vector<RomajiEditCandidate> GenerateRomajiCandidatesInternal(
               });
     std::vector<BeamState> deduped;
     deduped.reserve(std::min(layer.size(), max_beam));
-    absl::flat_hash_set<std::string> seen;
+    absl::flat_hash_map<std::string, int> best_edits_seen;
+    auto is_dominated = [&](const BeamState& st) -> bool {
+      const std::string key = absl::StrCat(st.hiragana, "\t", st.pending);
+      auto [it, inserted] = best_edits_seen.try_emplace(key, st.edits_used);
+      if (!inserted) {
+        if (it->second <= st.edits_used) {
+          return true;
+        }
+        it->second = st.edits_used;
+      }
+      return false;
+    };
     if (max_edits <= 1) {
       for (auto& st : layer) {
-        const std::string key = absl::StrCat(st.hiragana, "\t", st.pending);
-        if (!seen.insert(key).second) {
+        if (is_dominated(st)) {
           continue;
         }
         deduped.push_back(std::move(st));
@@ -1631,8 +1741,7 @@ std::vector<RomajiEditCandidate> GenerateRomajiCandidatesInternal(
       std::vector<BeamState> overflow_tier01;
       size_t count_tier01 = 0;
       for (auto& st : layer) {
-        const std::string key = absl::StrCat(st.hiragana, "\t", st.pending);
-        if (!seen.insert(key).second) {
+        if (is_dominated(st)) {
           continue;
         }
         if (st.edits_used <= 1) {
@@ -1657,7 +1766,8 @@ std::vector<RomajiEditCandidate> GenerateRomajiCandidatesInternal(
     layer = std::move(deduped);
   };
 
-  auto get_yoon_chars = [&](absl::string_view pending) -> std::vector<char> {
+  auto get_yoon_chars =
+      [&](absl::string_view pending) -> absl::Span<const char> {
     if (profile.has_custom_yoon_override) {
       return profile.custom_yoon_chars;
     }
@@ -1698,6 +1808,12 @@ std::vector<RomajiEditCandidate> GenerateRomajiCandidatesInternal(
   };
 
   for (size_t pos = 0; pos < n; ++pos) {
+    if (deadline != absl::InfiniteFuture() && absl::Now() >= deadline) {
+      if (out_timed_out != nullptr) {
+        *out_timed_out = true;
+      }
+      return results;
+    }
     prune_layer(layers[pos]);
     const char ch = raw_norm[pos];
     const unsigned char uch = static_cast<unsigned char>(ch);
@@ -1706,14 +1822,14 @@ std::vector<RomajiEditCandidate> GenerateRomajiCandidatesInternal(
 
     for (const BeamState& st : layers[pos]) {
       // 1. No-edit transition.
-      std::string next_h = st.hiragana;
+      std::string emitted;
       std::string next_p;
       const bool no_edit_ok =
-          AdvanceTableState(table, st.pending, ch, &next_h, &next_p);
+          AdvanceTableState(table, st.pending, ch, &emitted, &next_p);
       if (no_edit_ok) {
         add_state(pos + 1,
-                  {std::move(next_h), std::move(next_p), st.edit_cost,
-                   st.edits_used});
+                  {absl::StrCat(st.hiragana, emitted), std::move(next_p),
+                   st.edit_cost, st.edits_used});
       }
 
       const bool can_edit_source =
@@ -1738,12 +1854,15 @@ std::vector<RomajiEditCandidate> GenerateRomajiCandidatesInternal(
             }
             tried[sub_u] = true;
             ++nb_tried;
-            std::string sub_h = st.hiragana;
+            std::string sub_emitted;
             std::string sub_p;
-            if (AdvanceTableState(table, st.pending, sub_c, &sub_h, &sub_p)) {
+            if (AdvanceTableState(table, st.pending, sub_c, &sub_emitted,
+                                  &sub_p)) {
               const double sub_cost = 0.50 + 0.30 * nb.dist;
-              add_state(pos + 1, {std::move(sub_h), std::move(sub_p),
-                                  st.edit_cost + sub_cost, st.edits_used + 1});
+              add_state(pos + 1,
+                        {absl::StrCat(st.hiragana, sub_emitted),
+                         std::move(sub_p), st.edit_cost + sub_cost,
+                         st.edits_used + 1});
             }
             if (nb_tried >= 6) {
               break;
@@ -1758,9 +1877,9 @@ std::vector<RomajiEditCandidate> GenerateRomajiCandidatesInternal(
             if (v == ch || tried[vu]) {
               continue;
             }
-            std::string sub_h = st.hiragana;
+            std::string sub_emitted;
             std::string sub_p;
-            if (AdvanceTableState(table, st.pending, v, &sub_h, &sub_p)) {
+            if (AdvanceTableState(table, st.pending, v, &sub_emitted, &sub_p)) {
               const unsigned char v_phys =
                   static_cast<unsigned char>(absl::ascii_tolower(vu));
               const KeyCoord cb =
@@ -1768,8 +1887,10 @@ std::vector<RomajiEditCandidate> GenerateRomajiCandidatesInternal(
               const bool same_hand =
                   ca.valid && cb.valid && ((ca.x < 5.0f) == (cb.x < 5.0f));
               const double v_cost = same_hand ? 1.10 : 1.20;
-              add_state(pos + 1, {std::move(sub_h), std::move(sub_p),
-                                  st.edit_cost + v_cost, st.edits_used + 1});
+              add_state(pos + 1,
+                        {absl::StrCat(st.hiragana, sub_emitted),
+                         std::move(sub_p), st.edit_cost + v_cost,
+                         st.edits_used + 1});
             }
           }
         }
@@ -1778,14 +1899,15 @@ std::vector<RomajiEditCandidate> GenerateRomajiCandidatesInternal(
       // 3. Adjacent transposition of `raw_norm[pos]` and `raw_norm[pos + 1]`.
       if (pos + 1 < n && raw_norm[pos + 1] != ch &&
           profile.IsEditableChar(raw_norm[pos + 1])) {
-        std::string tr_h = st.hiragana;
+        std::string tr_emitted;
         std::string tr_p1;
-        if (AdvanceTableState(table, st.pending, raw_norm[pos + 1], &tr_h,
+        if (AdvanceTableState(table, st.pending, raw_norm[pos + 1], &tr_emitted,
                               &tr_p1)) {
           std::string tr_p2;
-          if (AdvanceTableState(table, tr_p1, ch, &tr_h, &tr_p2)) {
-            add_state(pos + 2, {std::move(tr_h), std::move(tr_p2),
-                                st.edit_cost + 0.85, st.edits_used + 1});
+          if (AdvanceTableState(table, tr_p1, ch, &tr_emitted, &tr_p2)) {
+            add_state(pos + 2,
+                      {absl::StrCat(st.hiragana, tr_emitted), std::move(tr_p2),
+                       st.edit_cost + 0.85, st.edits_used + 1});
           }
         }
       }
@@ -1954,8 +2076,8 @@ std::vector<RomajiEditCandidate> GenerateRomajiCandidatesInternal(
               record_final(h, st.edit_cost + 0.85, st.edits_used + 1);
             }
             if (next_p.empty() && n >= 4 && st.pending.size() == 1 &&
-                ((st.edits_used == 0 && max_edits >= 2 &&
-                  !skip_rare_std_consonant) ||
+                !skip_rare_std_consonant &&
+                ((st.edits_used == 0 && max_edits >= 2) ||
                  st.edits_used + 1 < beam_max_edits)) {
               const double comp_cost =
                   (st.edits_used == 0) ? 1.40 : (st.edit_cost + 1.70);
@@ -2014,6 +2136,14 @@ bool TypoCorrector::IsEligibleInputText(absl::string_view key,
   return IsEligibleInputTextForProfile(key, raw_romaji, *kDefaultProfile);
 }
 
+bool TypoCorrector::HasObviousIsolatedAlphabetTypo(
+    absl::string_view text, const composer::Table& table,
+    absl::string_view custom_vowel_keys, absl::string_view custom_yoon_keys) {
+  const TableProfile profile =
+      BuildTableProfile(table, custom_vowel_keys, custom_yoon_keys);
+  return HasObviousIsolatedAlphabetTypoForProfile(text, profile);
+}
+
 std::vector<RomajiEditCandidate> TypoCorrector::GenerateRomajiCandidates(
     absl::string_view raw_romaji, const composer::Table& table, int max_edits,
     size_t max_beam, bool allow_leading_uppercase_fold, bool allow_vowel_subs,
@@ -2028,11 +2158,10 @@ std::vector<RomajiEditCandidate> TypoCorrector::GenerateRomajiCandidates(
       allow_leading_uppercase_fold, allow_vowel_subs);
 }
 
-bool IsSubsliceOfKnownEnglishToken(const ConversionRequest& request,
-                                   const Segments& segments, size_t seg_start,
-                                   size_t seg_end) {
-  const std::vector<composer::ChunkSpan> spans =
-      request.composer().GetChunkSpans();
+bool IsSubsliceOfKnownEnglishTokenFromSpans(
+    const ConversionRequest& request, const Segments& segments,
+    size_t seg_start, size_t seg_end,
+    absl::Span<const composer::ChunkSpan> spans) {
   if (spans.empty()) {
     return false;
   }
@@ -2100,25 +2229,53 @@ TypoCorrectSpanResult TypoCorrector::CorrectSegmentSpan(
     size_t seg_start, size_t seg_end, const TypoCorrectionOptions& opts,
     absl::string_view active_profile, const gruscorer::GruModel* gru_model,
     const charindex::CharIndex* indexer, bool force_stage2_trigger) const {
+  if (!opts.enable || seg_start >= seg_end ||
+      seg_end > segments.segments_size()) {
+    return {};
+  }
+  std::shared_ptr<const composer::Table> table = request.composer().table();
+  if (!table) {
+    table = composer::Table::GetSharedDefaultTable();
+  }
+  const std::vector<composer::ChunkSpan> spans =
+      request.composer().GetChunkSpans();
+  const absl::Time deadline =
+      (opts.time_bounded && opts.budget_ms > 0)
+          ? (absl::Now() + absl::Milliseconds(opts.budget_ms))
+          : absl::InfiniteFuture();
+  return CorrectSegmentSpanInternal(
+      request, segments, seg_start, seg_end, opts, active_profile, gru_model,
+      indexer, force_stage2_trigger, spans, *table, deadline,
+      /*skip_code_url_check=*/false);
+}
+
+TypoCorrectSpanResult TypoCorrector::CorrectSegmentSpanInternal(
+    const ConversionRequest& request, const Segments& segments,
+    size_t seg_start, size_t seg_end, const TypoCorrectionOptions& opts,
+    absl::string_view active_profile, const gruscorer::GruModel* gru_model,
+    const charindex::CharIndex* indexer, bool force_stage2_trigger,
+    absl::Span<const composer::ChunkSpan> spans,
+    const composer::Table& table, absl::Time deadline,
+    bool skip_code_url_check) const {
   TypoCorrectSpanResult res;
   if (!opts.enable || seg_start >= seg_end ||
       seg_end > segments.segments_size()) {
     return res;
   }
 
-  std::shared_ptr<const composer::Table> table = request.composer().table();
-  if (!table) {
-    table = composer::Table::GetSharedDefaultTable();
+  std::shared_ptr<const composer::Table> table_ptr = request.composer().table();
+  if (!table_ptr) {
+    table_ptr = composer::Table::GetSharedDefaultTable();
   }
   const std::shared_ptr<const TableProfile> profile_ptr = GetCachedTableProfile(
-      table, opts.custom_vowel_keys, opts.custom_yoon_keys);
+      table_ptr, opts.custom_vowel_keys, opts.custom_yoon_keys);
   const TableProfile& profile = *profile_ptr;
-  if (IsCodeOrUrlSessionRaw(request, profile)) {
+  if (!skip_code_url_check && IsCodeOrUrlSessionRawFromSpans(spans, profile)) {
     return res;
   }
 
   const WindowSlice slice =
-      ExtractWindowSlice(request, segments, seg_start, seg_end, profile);
+      ExtractWindowSlice(request, segments, seg_start, seg_end, profile, spans);
   if (!IsEligibleInputTextForProfile(slice.orig_key, slice.mutable_raw,
                                      profile)) {
     return res;
@@ -2127,11 +2284,12 @@ TypoCorrectSpanResult TypoCorrector::CorrectSegmentSpan(
       slice.leading_fixed.empty() && slice.trailing_fixed.empty() &&
       IsKnownEnglishWord(slice.mutable_raw);
   if ((is_known_english && active_profile == "coding") ||
-      IsSubsliceOfKnownEnglishToken(request, segments, seg_start, seg_end)) {
+      IsSubsliceOfKnownEnglishTokenFromSpans(request, segments, seg_start,
+                                             seg_end, spans)) {
     return res;
   }
 
-  // Compute baseline (original) Viterbi + GRU cost on `[seg_start, seg_end)`.
+  // Compute baseline (original) Viterbi cost on `[seg_start, seg_end)`.
   int32_t orig_viterbi_cost = 0;
   int32_t max_orig_wcost = 0;
   int32_t max_min_seg_wcost = 0;
@@ -2159,13 +2317,56 @@ TypoCorrectSpanResult TypoCorrector::CorrectSegmentSpan(
     return res;
   }
 
+  const bool has_gru = (gru_model != nullptr && gru_model->is_loaded() &&
+                        indexer != nullptr);
+  const bool has_ascii_in_key =
+      ContainsUnconvertedInputKey(slice.orig_key, profile);
+  const bool has_double_sokuon = absl::StrContains(slice.orig_key, "っっ");
+  const bool has_structural_typo = has_ascii_in_key || has_double_sokuon;
+  const bool obvious_alphabet_typo =
+      HasObviousIsolatedAlphabetTypoForProfile(slice.orig_key, profile);
+  res.has_structural_typo = has_structural_typo;
+  res.promote_top1 = obvious_alphabet_typo;
+  // In Live Conversion, strictly require an obvious isolated lowercase
+  // alphabet typo (single letter or 2-letter consonant cluster mixed with
+  // kana); never auto-rewrite pure-hiragana, "っっ", symbols, uppercase
+  // abbreviations, or 3+ letter ASCII runs.
+  if (opts.live_mode && !obvious_alphabet_typo) {
+    return res;
+  }
+  const bool high_viterbi =
+      !opts.live_mode && (max_orig_wcost >= opts.trigger_viterbi_cost);
+  res.stage1_triggered = has_structural_typo || high_viterbi;
+
+  const double effective_ctx_threshold =
+      opts.live_mode
+          ? std::min(opts.context_trigger_log_prob_per_char,
+                     kLiveStage2LogProbCap)
+          : opts.context_trigger_log_prob_per_char;
+
+  // Fast exit in live mode (or when Stage 2 cannot trigger) BEFORE any GRU
+  // forward passes or cache locking.
+  if (!res.stage1_triggered &&
+      (opts.live_mode ||
+       (!force_stage2_trigger && (!opts.enable_context_detection || !has_gru)))) {
+    return res;
+  }
+
   const std::string left_context =
       BuildWindowLeftContext(&request, segments, seg_start);
+  if (!res.stage1_triggered && !force_stage2_trigger && left_context.empty()) {
+    return res;
+  }
+
+  // Compute GRU baseline lazily: only upfront when needed to decide Stage 2.
   gruscorer::GruContext gru_ctx;
   float orig_gru_lp = 0.0f;
-  bool has_gru = (gru_model != nullptr && gru_model->is_loaded() &&
-                  indexer != nullptr);
-  if (has_gru) {
+  bool gru_baseline_computed = false;
+  auto ensure_gru_baseline = [&]() {
+    if (gru_baseline_computed || !has_gru) {
+      return;
+    }
+    gru_baseline_computed = true;
     if (!left_context.empty()) {
       gru_ctx = gru_model->ComputeContext(*indexer, left_context);
     }
@@ -2173,30 +2374,19 @@ TypoCorrectSpanResult TypoCorrector::CorrectSegmentSpan(
       orig_gru_lp = gru_model->ScoreStringWithContext(
           *indexer, orig_top_value, gru_ctx, /*normalize=*/true);
     }
-  }
+  };
 
-  const bool has_ascii_in_key =
-      ContainsUnconvertedInputKey(slice.orig_key, profile);
-  const bool has_double_sokuon = absl::StrContains(slice.orig_key, "っっ");
-  const bool has_structural_typo = has_ascii_in_key || has_double_sokuon;
-  res.has_structural_typo = has_structural_typo;
-  // In Live Conversion, strictly require an explicit structural typo
-  // (unconverted ASCII or "っっ"); never rewrite normal pure-hiragana words.
-  const bool high_viterbi =
-      !opts.live_mode && (max_orig_wcost >= opts.trigger_viterbi_cost);
-  res.stage1_triggered = has_structural_typo || high_viterbi;
-  // Context-based Stage 2 requires non-empty left context and Normal Conversion
-  // mode so live typing never silently rewrites valid hiragana phrases.
-  const double effective_ctx_threshold =
-      opts.live_mode
-          ? std::min(opts.context_trigger_log_prob_per_char,
-                     kLiveStage2LogProbCap)
-          : opts.context_trigger_log_prob_per_char;
-  const bool allow_stage2_context =
-      !opts.live_mode &&
-      (force_stage2_trigger ||
-       (opts.enable_context_detection && has_gru && !left_context.empty() &&
-        static_cast<double>(orig_gru_lp) <= effective_ctx_threshold));
+  bool allow_stage2_context = false;
+  if (!opts.live_mode) {
+    if (force_stage2_trigger) {
+      allow_stage2_context = true;
+    } else if (!res.stage1_triggered && opts.enable_context_detection &&
+               has_gru && !left_context.empty()) {
+      ensure_gru_baseline();
+      allow_stage2_context =
+          (static_cast<double>(orig_gru_lp) <= effective_ctx_threshold);
+    }
+  }
   res.stage2_triggered = allow_stage2_context;
   if (!res.stage1_triggered && !res.stage2_triggered) {
     return res;
@@ -2208,22 +2398,39 @@ TypoCorrectSpanResult TypoCorrector::CorrectSegmentSpan(
     const uint64_t sup_epoch = suppression_cache_.epoch();
     absl::MutexLock cache_lock(span_cache_mutex_);
     cache_key = absl::StrFormat(
-        "%d|%d|%d|%d|%d|%d|%d|%.2f|%.2f|%.2f|%.2f|%.2f|%llu|%llu|%llu|%s|%s|"
-        "%s|%s|%s|%s|%s|%s|%s|%s|%d|%d|%s|%d",
-        opts.live_mode ? 1 : 0, opts.max_edit_distance,
-        opts.max_viterbi_candidates, opts.trigger_viterbi_cost,
-        opts.enable_context_detection ? 1 : 0,
-        slice.leading_uppercase_fold ? 1 : 0, has_gru ? 1 : 0,
-        effective_ctx_threshold, opts.edit_cost_weight, opts.suggest_margin,
-        opts.auto_fix_margin, opts.gru_score_weight,
-        static_cast<unsigned long long>(span_cache_epoch_),
-        static_cast<unsigned long long>(sup_epoch),
-        static_cast<unsigned long long>(profile.fingerprint),
-        opts.keyboard_layout, opts.custom_keyboard_rows,
-        opts.custom_vowel_keys, opts.custom_yoon_keys, active_profile,
-        left_context, slice.orig_key, slice.leading_fixed, slice.mutable_raw,
-        slice.trailing_fixed, orig_viterbi_cost, max_orig_wcost, orig_top_value,
-        force_stage2_trigger ? 1 : 0);
+        "%d%c%d%c%d%c%d%c%d%c%d%c%d%c%d%c%d%c%zu%c%.2f%c%.2f%c%.2f%c%.2f%c"
+        "%.2f%c%.2f%c%.2f%c%.2f%c%.2f%c%.2f%c%llu%c%llu%c%llu%c",
+        opts.live_mode ? 1 : 0, '\0', opts.max_edit_distance, '\0',
+        opts.max_viterbi_candidates, '\0', opts.trigger_viterbi_cost, '\0',
+        opts.enable_context_detection ? 1 : 0, '\0',
+        slice.leading_uppercase_fold ? 1 : 0, '\0', has_gru ? 1 : 0, '\0',
+        any_english_fallback ? 1 : 0, '\0',
+        segments.conversion_segments_size() == 1 ? 1 : 0, '\0',
+        opts.max_romaji_beam, '\0', effective_ctx_threshold, '\0',
+        opts.edit_cost_weight, '\0', opts.suggest_margin, '\0',
+        opts.auto_fix_margin, '\0', opts.gru_score_weight, '\0',
+        opts.katakana_multiplier, '\0', opts.hiragana_multiplier, '\0',
+        opts.hiragana_length_power, '\0', opts.alphabet_multiplier, '\0',
+        opts.english_priority_bonus, '\0',
+        static_cast<unsigned long long>(span_cache_epoch_), '\0',
+        static_cast<unsigned long long>(sup_epoch), '\0',
+        static_cast<unsigned long long>(profile.fingerprint), '\0');
+    auto append_lp = [&cache_key](absl::string_view s) {
+      absl::StrAppend(&cache_key, s.size(), ":", s, "\0");
+    };
+    append_lp(opts.keyboard_layout);
+    append_lp(opts.custom_keyboard_rows);
+    append_lp(opts.custom_vowel_keys);
+    append_lp(opts.custom_yoon_keys);
+    append_lp(active_profile);
+    append_lp(left_context);
+    append_lp(slice.orig_key);
+    append_lp(slice.leading_fixed);
+    append_lp(slice.mutable_raw);
+    append_lp(slice.trailing_fixed);
+    append_lp(orig_top_value);
+    absl::StrAppend(&cache_key, orig_viterbi_cost, "\0", max_orig_wcost, "\0",
+                    force_stage2_trigger ? 1 : 0);
     if (auto it = span_cache_map_.find(cache_key);
         it != span_cache_map_.end()) {
       span_cache_lru_.splice(span_cache_lru_.begin(), span_cache_lru_,
@@ -2231,6 +2438,30 @@ TypoCorrectSpanResult TypoCorrector::CorrectSegmentSpan(
       return it->second.first;
     }
   }
+
+  auto store_span_cache = [&](const TypoCorrectSpanResult& to_store) {
+    if (to_store.timed_out || cache_key.empty()) {
+      return;
+    }
+    absl::MutexLock cache_lock(span_cache_mutex_);
+    auto it = span_cache_map_.find(cache_key);
+    if (it != span_cache_map_.end()) {
+      span_cache_lru_.splice(span_cache_lru_.begin(), span_cache_lru_,
+                             it->second.second);
+      it->second.first = to_store;
+    } else {
+      while (span_cache_map_.size() >= kMaxSpanCacheEntries &&
+             !span_cache_lru_.empty()) {
+        span_cache_map_.erase(span_cache_lru_.back());
+        span_cache_lru_.pop_back();
+      }
+      span_cache_lru_.push_front(cache_key);
+      span_cache_map_.emplace(
+          cache_key, std::make_pair(to_store, span_cache_lru_.begin()));
+    }
+  };
+
+  ensure_gru_baseline();
 
   const bool is_stage2 = !res.stage1_triggered;
   const bool all_hira_contextual =
@@ -2253,10 +2484,13 @@ TypoCorrectSpanResult TypoCorrector::CorrectSegmentSpan(
   }
   res.orig_total_cost = orig_total_cost;
 
-  const auto deadline =
-      opts.time_bounded && opts.budget_ms > 0
-          ? absl::Now() + absl::Milliseconds(opts.budget_ms)
-          : absl::InfiniteFuture();
+  const dictionary::DictionaryInterface* dict = nullptr;
+  const ImmutableConverterInterface* imm = nullptr;
+  {
+    absl::MutexLock l(deps_mutex_);
+    dict = dictionary_;
+    imm = immutable_converter_;
+  }
 
   const bool structural_normal = has_structural_typo && !opts.live_mode;
   // Stage A: Trie-guided physical-layout beam generation.
@@ -2267,22 +2501,22 @@ TypoCorrectSpanResult TypoCorrector::CorrectSegmentSpan(
                                : opts.max_romaji_beam);
   const auto phys_map = GetPhysicalKeyboardMap(opts.keyboard_layout,
                                                opts.custom_keyboard_rows);
+  bool beam_timed_out = false;
   std::vector<RomajiEditCandidate> romaji_cands =
       GenerateRomajiCandidatesInternal(
-          slice.mutable_raw, *table, profile, *phys_map, opts.max_edit_distance,
+          slice.mutable_raw, table, profile, *phys_map, opts.max_edit_distance,
           beam_limit, slice.leading_uppercase_fold,
-          /*allow_vowel_subs=*/all_hira_contextual);
-  res.generated_readings = romaji_cands.size();
-  if (romaji_cands.empty()) {
+          /*allow_vowel_subs=*/all_hira_contextual, deadline, &beam_timed_out);
+  if (beam_timed_out) {
+    res.timed_out = true;
     return res;
   }
-
-  const dictionary::DictionaryInterface* dict = nullptr;
-  const ImmutableConverterInterface* imm = nullptr;
-  {
-    absl::MutexLock l(deps_mutex_);
-    dict = dictionary_;
-    imm = immutable_converter_;
+  res.generated_readings = romaji_cands.size();
+  if (romaji_cands.empty()) {
+    if (imm != nullptr) {
+      store_span_cache(res);
+    }
+    return res;
   }
 
   struct RankedReading {
@@ -2352,6 +2586,9 @@ TypoCorrectSpanResult TypoCorrector::CorrectSegmentSpan(
   res.dict_filtered_readings = filtered_readings.size();
 
   if (filtered_readings.empty() || imm == nullptr) {
+    if (imm != nullptr) {
+      store_span_cache(res);
+    }
     return res;
   }
 
@@ -2365,23 +2602,38 @@ TypoCorrectSpanResult TypoCorrector::CorrectSegmentSpan(
   }
 
   // Stage B2: Budget-bounded local ImmutableConverter::Convert evaluation.
+  // Copy only candidate(0) for preceding HISTORY/FIXED_VALUE segments (or
+  // synthesize a fallback candidate if empty) to prevent both OOB crashes in
+  // ImmutableConverter and deep copying 50-200 candidates per Viterbi trial.
   Segments base_segments;
   const size_t hist_size = segments.history_segments_size();
   for (size_t i = 0; i < seg_start;) {
     const Segment& src = segments.segment(i);
-    Segment* copy_seg = base_segments.add_segment();
-    *copy_seg = src;
-    copy_seg->set_segment_type(i < hist_size ? Segment::HISTORY
-                                             : Segment::FIXED_VALUE);
     const size_t span =
         src.candidates_size() > 0
             ? std::max<size_t>(
                   1, src.candidate(0).effective_converted_segment_count())
             : 1;
-    if (span > 1 && copy_seg->candidates_size() > 0 &&
-        !copy_seg->candidate(0).key.empty()) {
-      copy_seg->set_key(copy_seg->candidate(0).key);
-      copy_seg->mutable_candidate(0)->converted_segment_count = 1;
+    if (src.candidates_size() > 0 || !src.key().empty()) {
+      Segment* copy_seg = base_segments.add_segment();
+      copy_seg->set_segment_type(i < hist_size ? Segment::HISTORY
+                                               : Segment::FIXED_VALUE);
+      if (src.candidates_size() > 0) {
+        const converter::Candidate& c0 = src.candidate(0);
+        copy_seg->set_key(span > 1 && !c0.key.empty() ? c0.key : src.key());
+        converter::Candidate* dst_c0 = copy_seg->add_candidate();
+        *dst_c0 = c0;
+        if (span > 1) {
+          dst_c0->converted_segment_count = 1;
+        }
+      } else {
+        copy_seg->set_key(src.key());
+        converter::Candidate* dummy = copy_seg->add_candidate();
+        dummy->key = std::string(src.key());
+        dummy->content_key = dummy->key;
+        dummy->value = dummy->key;
+        dummy->content_value = dummy->key;
+      }
     }
     i += std::min(span, seg_start - i);
   }
@@ -2521,24 +2773,18 @@ TypoCorrectSpanResult TypoCorrector::CorrectSegmentSpan(
             [](const TypoCandidate& a, const TypoCandidate& b) {
               return a.reading_total_cost < b.reading_total_cost;
             });
-  if (!res.timed_out && !cache_key.empty()) {
-    absl::MutexLock cache_lock(span_cache_mutex_);
-    auto it = span_cache_map_.find(cache_key);
-    if (it != span_cache_map_.end()) {
-      span_cache_lru_.splice(span_cache_lru_.begin(), span_cache_lru_,
-                             it->second.second);
-      it->second.first = res;
-    } else {
-      while (span_cache_map_.size() >= kMaxSpanCacheEntries &&
-             !span_cache_lru_.empty()) {
-        span_cache_map_.erase(span_cache_lru_.back());
-        span_cache_lru_.pop_back();
+  if (!res.candidates.empty() && !slice.orig_key.empty()) {
+    absl::MutexLock rlock(revert_mutex_);
+    if (offered_orig_keys_.size() > 128) {
+      offered_orig_keys_.clear();
+    }
+    for (const TypoCandidate& tc : res.candidates) {
+      if (!tc.reading.empty() && tc.reading != slice.orig_key) {
+        offered_orig_keys_[tc.reading] = slice.orig_key;
       }
-      span_cache_lru_.push_front(cache_key);
-      span_cache_map_.emplace(cache_key,
-                              std::make_pair(res, span_cache_lru_.begin()));
     }
   }
+  store_span_cache(res);
   return res;
 }
 
@@ -2587,7 +2833,30 @@ bool TypoCorrector::ApplyConversionCorrections(
   const std::shared_ptr<const TableProfile> profile_ptr = GetCachedTableProfile(
       table, opts.custom_vowel_keys, opts.custom_yoon_keys);
   const TableProfile& profile = *profile_ptr;
-  if (IsCodeOrUrlSessionRaw(request, profile)) {
+
+  const size_t hist_size = segments->history_segments_size();
+  const size_t total_segs = segments->segments_size();
+
+  // In live mode, only structural typos (unconverted ASCII / "っっ") can ever
+  // trigger. Fast-scan segments before allocating GetChunkSpans().
+  if (is_live_conversion) {
+    bool any_live_structural = false;
+    for (size_t k = hist_size; k < total_segs; ++k) {
+      const absl::string_view key = segments->segment(k).key();
+      if (ContainsUnconvertedInputKey(key, profile) ||
+          absl::StrContains(key, "っっ")) {
+        any_live_structural = true;
+        break;
+      }
+    }
+    if (!any_live_structural) {
+      return false;
+    }
+  }
+
+  const std::vector<composer::ChunkSpan> spans =
+      request.composer().GetChunkSpans();
+  if (IsCodeOrUrlSessionRawFromSpans(spans, profile)) {
     return false;
   }
 
@@ -2600,28 +2869,6 @@ bool TypoCorrector::ApplyConversionCorrections(
           ? (pass_deadline - absl::Microseconds(1500))
           : absl::InfiniteFuture();
 
-  const size_t hist_size = segments->history_segments_size();
-  const size_t total_segs = segments->segments_size();
-  bool has_pending_romaji_tail = false;
-  if (is_live_conversion) {
-    size_t conv_preedit_end = request.options().base_preedit_offset;
-    for (size_t k = hist_size; k < total_segs; ++k) {
-      conv_preedit_end += Util::CharsLen(segments->segment(k).key());
-    }
-    for (const composer::ChunkSpan& sp : request.composer().GetChunkSpans()) {
-      if (sp.preedit_start + sp.preedit_len > conv_preedit_end &&
-          !sp.raw.empty()) {
-        const unsigned char c0 = static_cast<unsigned char>(sp.raw[0]);
-        const unsigned char n0 =
-            static_cast<unsigned char>(profile.NormalizeChar(sp.raw[0]));
-        if (absl::ascii_isalpha(c0) ||
-            (n0 < 128 && profile.symbol_kana_chars[n0])) {
-          has_pending_romaji_tail = true;
-          break;
-        }
-      }
-    }
-  }
   const bool has_gru =
       (gru_model != nullptr && gru_model->is_loaded() && indexer != nullptr);
   const bool is_manual_resize = request.options().is_manual_segment_resize;
@@ -2863,23 +3110,22 @@ bool TypoCorrector::ApplyConversionCorrections(
     }
 
     auto window_blocked_in_live = [&](size_t ws, size_t we) -> bool {
-      if (!is_live_conversion || we < total_segs || we <= ws) {
+      if (!is_live_conversion || we <= ws) {
         return false;
       }
-      // On the active typing frontier (reaching the end of live preedit), only
-      // rewrite when there is an explicit structural typo (ASCII / "っっ")
-      // whose final broken syllable has already closed into valid kana.
-      bool has_structural = false;
+      // In Live Conversion, strictly require an obvious isolated lowercase
+      // alphabet typo across the window. Additionally, on the active typing
+      // frontier (reaching the end of live preedit), wait until the final
+      // broken syllable has closed into valid kana.
+      std::string window_key;
       for (size_t k = ws; k < we; ++k) {
-        const absl::string_view key = segments->segment(k).key();
-        if (ContainsUnconvertedInputKey(key, profile) ||
-            absl::StrContains(key, "っっ")) {
-          has_structural = true;
-          break;
-        }
+        window_key.append(segments->segment(k).key());
       }
-      if (!has_structural) {
+      if (!HasObviousIsolatedAlphabetTypoForProfile(window_key, profile)) {
         return true;
+      }
+      if (we < total_segs) {
+        return false;
       }
       return EndsWithIncompleteRomajiFrontier(segments->segment(we - 1).key(),
                                               profile);
@@ -2893,33 +3139,23 @@ bool TypoCorrector::ApplyConversionCorrections(
 
     bool any_live_eval_done = false;
     auto evaluate_window = [&](size_t ws, size_t we,
-                               bool allow_override_budget = false) {
+                               bool force_stage2 = false) {
       if (window_blocked_in_live(ws, we)) {
         return TypoCorrectSpanResult{};
       }
-      const absl::Time effective_deadline =
-          allow_override_budget
-              ? (pass_deadline + absl::Milliseconds(4))
-              : pass_deadline;
       if (opts.time_bounded && opts.budget_ms > 0) {
         const absl::Time now = absl::Now();
-        if (now >= effective_deadline ||
-            (!allow_override_budget && any_live_eval_done &&
+        if (now >= pass_deadline ||
+            (any_live_eval_done &&
              now + absl::Microseconds(300) >= pass_deadline)) {
           return TypoCorrectSpanResult{};
         }
       }
       any_live_eval_done = true;
-      TypoCorrectionOptions win_opts = opts;
-      if (opts.time_bounded && opts.budget_ms > 0) {
-        const int64_t rem_ms = std::max<int64_t>(
-            1, absl::ToInt64Milliseconds(effective_deadline - absl::Now()));
-        win_opts.budget_ms = static_cast<int32_t>(
-            std::min<int64_t>(win_opts.budget_ms, rem_ms));
-      }
-      return CorrectSegmentSpan(request, *segments, ws, we, win_opts,
-                                active_profile, gru_model, indexer,
-                                /*force_stage2_trigger=*/seg_low_gru);
+      return CorrectSegmentSpanInternal(
+          request, *segments, ws, we, opts, active_profile, gru_model, indexer,
+          /*force_stage2_trigger=*/seg_low_gru || force_stage2, spans, *table,
+          pass_deadline, /*skip_code_url_check=*/true);
     };
 
     auto try_shrink_right = [&](TypoCorrectSpanResult& cur_res) {
@@ -2929,10 +3165,6 @@ bool TypoCorrector::ApplyConversionCorrections(
       size_t shrunk_end = win_end;
       size_t shrunk_chars = window_chars;
       while (shrunk_end > i + 1) {
-        if (is_live_conversion && has_pending_romaji_tail &&
-            shrunk_end == total_segs) {
-          break;
-        }
         const Segment& tail_seg = segments->segment(shrunk_end - 1);
         if (ContainsUnconvertedInputKey(tail_seg.key(), profile) ||
             absl::StrContains(tail_seg.key(), "っっ")) {
@@ -3094,10 +3326,6 @@ bool TypoCorrector::ApplyConversionCorrections(
         if (ws >= we || ws > i || we <= i) return;
         const size_t chars = span_chars_len(ws, we);
         if (chars == 0 || chars > max_chars) return;
-        if (is_live_conversion && has_pending_romaji_tail &&
-            we == total_segs && we < win_end) {
-          return;
-        }
         // Avoid slicing the middle of a contiguous ASCII/English token (e.g.,
         // "docker" split into "ど|ck|er" -> don't split right at an ASCII
         // character boundary, while still allowing two separate Japanese typo
@@ -3132,11 +3360,7 @@ bool TypoCorrector::ApplyConversionCorrections(
         if (eval_count >= max_eval_windows) {
           break;
         }
-        const bool allow_override =
-            is_live_conversion &&
-            (eval_count == 1 && (evaluated.empty() || ws < win_start));
-        TypoCorrectSpanResult cand_res =
-            evaluate_window(ws, we, allow_override);
+        TypoCorrectSpanResult cand_res = evaluate_window(ws, we);
         ++eval_count;
         if (cand_res.candidates.empty()) {
           continue;
@@ -3159,18 +3383,53 @@ bool TypoCorrector::ApplyConversionCorrections(
       }
 
       if (!evaluated.empty()) {
-        std::sort(evaluated.begin(), evaluated.end(),
-                  [](const EvaluatedWindow& a, const EvaluatedWindow& b) {
-                    if (std::abs(a.effective_gain - b.effective_gain) > 200.0) {
-                      return a.effective_gain > b.effective_gain;
-                    }
-                    // On near-ties, prefer fewer extra segments / tighter span
-                    // so unrelated healthy neighbors aren't pulled in.
-                    if (a.we - a.ws != b.we - b.ws) {
-                      return (a.we - a.ws) < (b.we - b.ws);
-                    }
-                    return a.chars < b.chars;
-                  });
+        // Pick the best window within 200.0 of max_gain preferring tighter
+        // spans (strictly avoiding non-transitive std::sort comparators).
+        double max_gain = evaluated[0].effective_gain;
+        for (size_t idx = 1; idx < evaluated.size(); ++idx) {
+          max_gain = std::max(max_gain, evaluated[idx].effective_gain);
+        }
+        size_t best_idx = 0;
+        bool has_best = false;
+        for (size_t idx = 0; idx < evaluated.size(); ++idx) {
+          const auto& cur = evaluated[idx];
+          if (cur.effective_gain < max_gain - 200.0) {
+            continue;
+          }
+          if (!has_best) {
+            best_idx = idx;
+            has_best = true;
+            continue;
+          }
+          const auto& best = evaluated[best_idx];
+          const size_t cur_span = cur.we - cur.ws;
+          const size_t best_span = best.we - best.ws;
+          if (cur_span != best_span) {
+            if (cur_span < best_span) best_idx = idx;
+          } else if (cur.chars != best.chars) {
+            if (cur.chars < best.chars) best_idx = idx;
+          } else if (cur.effective_gain > best.effective_gain) {
+            best_idx = idx;
+          }
+        }
+        if (best_idx != 0) {
+          std::swap(evaluated[0], evaluated[best_idx]);
+        }
+        if (evaluated.size() > 2) {
+          std::sort(evaluated.begin() + 1, evaluated.end(),
+                    [](const EvaluatedWindow& a, const EvaluatedWindow& b) {
+                      if (a.effective_gain != b.effective_gain) {
+                        return a.effective_gain > b.effective_gain;
+                      }
+                      if (a.we - a.ws != b.we - b.ws) {
+                        return (a.we - a.ws) < (b.we - b.ws);
+                      }
+                      if (a.chars != b.chars) {
+                        return a.chars < b.chars;
+                      }
+                      return a.ws < b.ws;
+                    });
+        }
         win_start = evaluated.front().ws;
         win_end = evaluated.front().we;
         window_chars = evaluated.front().chars;
@@ -3301,7 +3560,10 @@ bool TypoCorrector::ApplyConversionCorrections(
     // Normal Conversion so the user can directly pick a narrower/wider
     // segmentation without manually resizing.
     if (!is_live_conversion && !alt_windows.empty() && head_seg != nullptr) {
-      size_t insert_pos = 0;
+      size_t insert_pos =
+          result.promote_top1
+              ? 0
+              : std::min<size_t>(1, head_seg->candidates_size());
       while (insert_pos < head_seg->candidates_size() &&
              (head_seg->candidate(insert_pos).attributes &
               converter::Attribute::TYPING_CORRECTION) != 0) {
@@ -3366,7 +3628,7 @@ bool TypoCorrector::ApplyConversionCorrections(
     }
 
     protected_end = std::max(protected_end, max_covered_end);
-    i = win_end;
+    i = std::max(win_end, max_covered_end);
   }
 
   return modified;
@@ -3378,7 +3640,7 @@ bool TypoCorrector::InjectCandidatesToSegment(
   if (head_seg == nullptr || result.candidates.empty() || span_count == 0) {
     return false;
   }
-  const bool promote_top1 = result.has_structural_typo;
+  const bool promote_top1 = result.promote_top1;
   size_t insert_pos =
       promote_top1 ? 0 : std::min<size_t>(1, head_seg->candidates_size());
   size_t inserted_count = 0;
@@ -3500,14 +3762,15 @@ void TypoCorrector::OnFinish(const Segments& segments) {
     if ((top.attributes & converter::Attribute::TYPING_CORRECTION) != 0) {
       if (!top.key.empty()) {
         std::string orig_key(seg.key());
-        if (orig_key.empty() || orig_key == top.key) {
+        if (orig_key.empty() || orig_key == top.key ||
+            top.effective_converted_segment_count() > 1) {
           absl::MutexLock lock(revert_mutex_);
           if (auto it = offered_orig_keys_.find(top.key);
               it != offered_orig_keys_.end()) {
             orig_key = it->second;
           }
         }
-        if (!orig_key.empty()) {
+        if (!orig_key.empty() && orig_key != top.key) {
           accepted.push_back({std::move(orig_key), top.key});
         }
       }
@@ -3565,6 +3828,7 @@ void TypoCorrector::ClearSessionState() {
 }
 
 void TypoCorrector::InvalidateCache() {
+  ClearTableProfileCache();
   absl::MutexLock lock(span_cache_mutex_);
   ++span_cache_epoch_;
   span_cache_map_.clear();

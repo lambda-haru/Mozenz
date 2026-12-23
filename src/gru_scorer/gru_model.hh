@@ -228,21 +228,32 @@ public:
                                 bool normalize = false) const;
 
     /**
+     * @brief Advance an existing GRU context by feeding |text| without output
+     * log-probability computation.
+     */
+    GruContext AdvanceContext(const charindex::CharIndex &indexer,
+                              std::string_view text,
+                              const GruContext &context) const;
+
+    /**
      * @brief Score a UTF-8 string given a preceding GruContext.
      *
      * If context is empty, starts from <bos> and zeros hidden state (same as ScoreString).
      * Otherwise, continues from context.h and context.last_token.
+     * If out_next_context is non-null, writes the resulting post-string context.
      *
      * @param indexer CharIndex instance to map characters to IDs
      * @param utf8_str Input UTF-8 candidate string
      * @param context Preceding GRU context (hidden state and last token)
      * @param normalize If true, returns average log probability per character (total / token count).
+     * @param out_next_context Optional output parameter receiving the post-string GruContext.
      * @return Sum of log probabilities (or average if normalize is true).
      */
     float ScoreStringWithContext(const charindex::CharIndex &indexer,
                                  std::string_view utf8_str,
                                  const GruContext &context,
-                                 bool normalize = false) const;
+                                 bool normalize = false,
+                                 GruContext *out_next_context = nullptr) const;
 
     /**
      * @brief Score a UTF-8 string by accumulating log P(c_t | c_{<t}).
@@ -300,6 +311,7 @@ private:
                                          bool allow_fp16) const;
 
     void RefreshDeltaFlags();
+    void ClearState() noexcept;
 
     /**
      * @brief Precomputes W_ih * e_v + b_ih for all tokens v in [0, vocab_size - 1].
@@ -320,6 +332,8 @@ private:
     uint32_t vocab_size_ = 0;
     uint32_t hidden_size_ = 0;
     size_t total_elements_ = 0;
+    size_t precomputed_gi_elements_ = 0;
+    size_t w_out_fp16_elements_ = 0;
     uint64_t base_model_hash_ = 0;
 
     std::unique_ptr<float[], AlignedDeleter> weights_buffer_;

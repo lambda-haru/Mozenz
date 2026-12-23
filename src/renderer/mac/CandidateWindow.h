@@ -32,6 +32,9 @@
 
 #import <Carbon/Carbon.h>
 
+#include <string>
+#include <vector>
+
 #include "renderer/mac/RendererBaseWindow.h"
 
 namespace mozc {
@@ -60,10 +63,12 @@ class CandidateWindow : public RendererBaseWindow {
   void Show() override;
 
  private:
-  void InitWindow();
-  void ResetView();
+  void InitWindow() override;
+  void ResetView() override;
   mozc::client::SendCommandInterface *command_sender_;
   NSSize preferred_size_;
+  std::vector<std::string> last_candidate_keys_;
+  bool last_had_sub_candidate_window_ = false;
 };
 
 }  // namespace mac

@@ -1562,9 +1562,39 @@ bool Session::InsertCharacter(commands::Command* command) {
 
   size_t auto_commit_key_chars = 0;
   std::vector<size_t> auto_commit_split_offsets;
+  commands::Context effective_context_storage;
+  const commands::Context* effective_context = &context_->client_context();
+  if (command->input().has_context()) {
+    const commands::Context& input_ctx = command->input().context();
+    const commands::Context& client_ctx = context_->client_context();
+    const bool need_app =
+        input_ctx.application_name().empty() &&
+        !client_ctx.application_name().empty();
+    const bool need_win =
+        input_ctx.window_id().empty() && !client_ctx.window_id().empty();
+    const bool need_prec =
+        !input_ctx.has_preceding_text() && client_ctx.has_preceding_text();
+    if (need_app || need_win || need_prec) {
+      effective_context_storage = input_ctx;
+      if (need_app) {
+        effective_context_storage.set_application_name(
+            client_ctx.application_name());
+      }
+      if (need_win) {
+        effective_context_storage.set_window_id(client_ctx.window_id());
+      }
+      if (need_prec) {
+        effective_context_storage.set_preceding_text(
+            client_ctx.preceding_text());
+      }
+      effective_context = &effective_context_storage;
+    } else {
+      effective_context = &input_ctx;
+    }
+  }
   const bool popped_auto_commit =
       context_->mutable_converter()->PopPendingAutoCommit(
-          context_->composer(), command->input().context(),
+          context_->composer(), *effective_context,
           &auto_commit_key_chars, &auto_commit_split_offsets);
   if (popped_auto_commit) {
     if (!auto_commit_split_offsets.empty()) {
@@ -2797,8 +2827,33 @@ void Session::OutputMode(commands::Command* command) const {
   status->set_mode(mode);
   status->set_comeback_mode(comeback_mode);
 
-  const commands::Context* context =
-      command->input().has_context() ? &command->input().context() : nullptr;
+  commands::Context effective_context_storage;
+  const commands::Context* context = nullptr;
+  const commands::Context& client_ctx = context_->client_context();
+  if (command->input().has_context()) {
+    const commands::Context& input_ctx = command->input().context();
+    const bool need_app =
+        input_ctx.application_name().empty() &&
+        !client_ctx.application_name().empty();
+    const bool need_win =
+        input_ctx.window_id().empty() && !client_ctx.window_id().empty();
+    if (need_app || need_win) {
+      effective_context_storage = input_ctx;
+      if (need_app) {
+        effective_context_storage.set_application_name(
+            client_ctx.application_name());
+      }
+      if (need_win) {
+        effective_context_storage.set_window_id(client_ctx.window_id());
+      }
+      context = &effective_context_storage;
+    } else {
+      context = &input_ctx;
+    }
+  } else if (!client_ctx.application_name().empty() ||
+             !client_ctx.window_id().empty()) {
+    context = &client_ctx;
+  }
   const auto profile_info =
       config::GruConfigManager::ResolveModeIndicatorProfileInfo(context);
   status->set_active_profile(profile_info.active_profile);

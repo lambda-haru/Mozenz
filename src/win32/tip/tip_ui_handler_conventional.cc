@@ -147,6 +147,8 @@ bool FillVisibility(ITfUIElementMgr* ui_element_manager,
 
   const bool live_alert_visible =
       !suggest_window_visible && !candidate_window_visible &&
+      !output.has_candidate_window() &&
+      (show_candidate_window || show_suggest_window) &&
       output.has_preedit() && output.preedit().is_live_alert();
 
   if (candidate_window_visible || suggest_window_visible ||
@@ -261,8 +263,7 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
                                       nullptr))) {
     return false;
   }
-  if (FAILED(target_range->ShiftEnd(read_cookie, target_pos + 1, &shifted,
-                                    nullptr))) {
+  if (FAILED(target_range->ShiftEnd(read_cookie, 1, &shifted, nullptr))) {
     return false;
   }
 
@@ -387,6 +388,10 @@ void UpdateCommand(TipTextService* text_service, ITfContext* context,
         info->set_profile_name(input_mode_manager->pending_profile_change());
       } else if (!input_mode_manager->last_active_profile().empty()) {
         info->set_profile_name(input_mode_manager->last_active_profile());
+      }
+      if (input_mode_manager->has_show_profile_in_mode_indicator()) {
+        info->set_show_profile_in_mode_indicator(
+            input_mode_manager->show_profile_in_mode_indicator());
       }
     }
   }

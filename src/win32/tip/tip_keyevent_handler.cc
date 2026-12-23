@@ -36,6 +36,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "absl/log/check.h"
 #include "absl/log/log.h"
@@ -133,21 +134,23 @@ bool GetOpenAndMode(TipTextService* text_service, ITfContext* context,
   return has_valid_logical_mode && has_valid_visible_mode;
 }
 
-void FillMozcContextCommon(TipTextService* text_service, ITfContext* context,
-                           Context* mozc_context) {
+void FillMozcContextCommon(
+    TipTextService* text_service, ITfContext* context, Context* mozc_context,
+    std::vector<std::string>* closed_windows = nullptr) {
   if (mozc_context == nullptr) {
     return;
   }
-  mozc_context->set_revision(
-      text_service->GetThreadContext()->GetFocusRevision());
+  TipThreadContext* thread_context = text_service->GetThreadContext();
+  mozc_context->set_revision(thread_context->GetFocusRevision());
   HWND attached_window = nullptr;
   wil::com_ptr_nothrow<ITfContextView> context_view;
   if (SUCCEEDED(context->GetActiveView(&context_view)) &&
       context_view != nullptr) {
     context_view->GetWnd(&attached_window);
   }
-  TipThreadContext::FillApplicationContext(
-      mozc_context, reinterpret_cast<uintptr_t>(attached_window));
+  thread_context->FillApplicationContext(
+      mozc_context, reinterpret_cast<uintptr_t>(attached_window),
+      closed_windows);
 }
 
 HRESULT OnTestKey(TipTextService* text_service, ITfContext* context,
@@ -274,9 +277,10 @@ HRESULT OnTestKey(TipTextService* text_service, ITfContext* context,
   return S_OK;
 }
 
-void FillMozcContextForOnKey(TipTextService* text_service, ITfContext* context,
-                             Context* mozc_context) {
-  FillMozcContextCommon(text_service, context, mozc_context);
+void FillMozcContextForOnKey(
+    TipTextService* text_service, ITfContext* context, Context* mozc_context,
+    std::vector<std::string>* closed_windows) {
+  FillMozcContextCommon(text_service, context, mozc_context, closed_windows);
   TipSurroundingTextInfo info;
   if (!TipSurroundingText::Get(text_service, context, &info)) {
     return;
@@ -388,12 +392,15 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
     SessionCommand command;
     command.set_type(SessionCommand::CONVERT_PREV_PAGE);
     Context mozc_context;
-    FillMozcContextCommon(text_service, context, &mozc_context);
+    std::vector<std::string> closed_windows;
+    FillMozcContextCommon(text_service, context, &mozc_context,
+                          &closed_windows);
     if (!private_context->GetClient()->SendCommandWithContext(
             command, mozc_context, &temporal_output)) {
       *eaten = FALSE;
       return E_FAIL;
     }
+    TipThreadContext::CommitClosedWindows(closed_windows);
     ignore_this_keyevent = false;
   } else if (open && is_key_down &&
              (vk.wide_char() == kTouchKeyboardNextPage)) {
@@ -401,12 +408,15 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
     SessionCommand command;
     command.set_type(SessionCommand::CONVERT_NEXT_PAGE);
     Context mozc_context;
-    FillMozcContextCommon(text_service, context, &mozc_context);
+    std::vector<std::string> closed_windows;
+    FillMozcContextCommon(text_service, context, &mozc_context,
+                          &closed_windows);
     if (!private_context->GetClient()->SendCommandWithContext(
             command, mozc_context, &temporal_output)) {
       *eaten = FALSE;
       return E_FAIL;
     }
+    TipThreadContext::CommitClosedWindows(closed_windows);
     ignore_this_keyevent = false;
   } else {
     InputBehavior behavior = private_context->input_behavior();
@@ -428,7 +438,9 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
         Win32KeyboardInterface::CreateDefault());
 
     Context mozc_context;
-    FillMozcContextForOnKey(text_service, context, &mozc_context);
+    std::vector<std::string> closed_windows;
+    FillMozcContextForOnKey(text_service, context, &mozc_context,
+                            &closed_windows);
 
     InputState next_state;
     const KeyEventHandlerResult result = KeyEventHandler::ImeToAsciiEx(
@@ -440,6 +452,9 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
       // no message generated.
       *eaten = FALSE;
       return S_OK;
+    }
+    if (result.should_be_sent_to_server) {
+      TipThreadContext::CommitClosedWindows(closed_windows);
     }
 
     *private_context->mutable_last_down_key() = next_state.last_down_key;

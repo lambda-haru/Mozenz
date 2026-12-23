@@ -38,6 +38,7 @@
 #include <string>
 #include <utility>
 
+#include "absl/base/no_destructor.h"
 #include "absl/log/check.h"
 #include "base/vlog.h"
 #include "protocol/commands.pb.h"
@@ -46,8 +47,8 @@
 namespace fcitx {
 using namespace mozc;
 namespace {
-const auto kSpecialKeyMap =
-    new std::map<uint32_t, commands::KeyEvent::SpecialKey>({
+const absl::NoDestructor<std::map<uint32_t, commands::KeyEvent::SpecialKey>>
+    kSpecialKeyMap({
         {FcitxKey_space, commands::KeyEvent::SPACE},
         {FcitxKey_Return, commands::KeyEvent::ENTER},
         {FcitxKey_Left, commands::KeyEvent::LEFT},
@@ -146,7 +147,7 @@ const auto kSpecialKeyMap =
         //   - FcitxKey_Kana_Lock? FcitxKey_KEY_Kana_Shift?
     });
 
-const auto kFcitxModifierMaskMap = new std::map<uint32_t, KeyState>({
+const absl::NoDestructor<std::map<uint32_t, KeyState>> kFcitxModifierMaskMap({
     {FcitxKey_Shift_L, KeyState::Shift},
     {FcitxKey_Shift_R, KeyState::Shift},
     {FcitxKey_Control_L, KeyState::Ctrl},
@@ -160,7 +161,7 @@ const auto kFcitxModifierMaskMap = new std::map<uint32_t, KeyState>({
 // 'Hiragana Letter Small U' (with Shift modifier).
 // TODO(team): Add kana_map_dv to support Dvoraklayout.
 using KanaMap = std::map<uint32_t, std::pair<const char*, const char*>>;
-const KanaMap* kKanaJpMap = new KanaMap({
+const absl::NoDestructor<KanaMap> kKanaJpMap({
     {'1', {"ぬ", "ぬ"}},
     {'!', {"ぬ", "ぬ"}},
     {'2', {"ふ", "ふ"}},
@@ -261,7 +262,7 @@ const KanaMap* kKanaJpMap = new KanaMap({
     {U'¥', {"ー", "ー"}},  // U+00A5
 });
 
-const KanaMap* kKanaUsMap = new KanaMap({
+const absl::NoDestructor<KanaMap> kKanaUsMap({
     {'`', {"ろ", "ろ"}},  {'~', {"ろ", "ろ"}},  {'1', {"ぬ", "ぬ"}},
     {'!', {"ぬ", "ぬ"}},  {'2', {"ふ", "ふ"}},  {'@', {"ふ", "ふ"}},
     {'3', {"あ", "ぁ"}},  {'#', {"あ", "ぁ"}},  {'4', {"う", "ぅ"}},

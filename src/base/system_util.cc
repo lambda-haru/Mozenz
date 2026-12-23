@@ -223,22 +223,26 @@ std::string UserProfileDirectoryImpl::GetUserProfileDirectory() const {
     // Legacy directories (~/.mozc, ~/.mogru, ~/.config/mogru) are strictly not
     // used as user profile directories and are migrated in the config module.
     // https://specifications.freedesktop.org/basedir-spec/basedir-spec-latest.html
-    std::string home = Environ::GetEnv("HOME");
-    if (home.empty()) {
-      char buf[1024];
-      struct passwd pw, *ppw;
-      const uid_t uid = geteuid();
-      if (getpwuid_r(uid, &pw, buf, sizeof(buf), &ppw) == 0 && pw.pw_dir != nullptr && strlen(pw.pw_dir) > 0) {
-        home = pw.pw_dir;
-      }
-    }
-    if (home.empty()) {
-      return "/tmp/mozenz";
-    }
-
     const std::string xdg_config_home = Environ::GetEnv("XDG_CONFIG_HOME");
     if (!xdg_config_home.empty()) {
       return FileUtil::JoinPath(xdg_config_home, "mozenz");
+    }
+
+    std::string home = Environ::GetEnv("HOME");
+    if (home.empty()) {
+      const long buf_size = sysconf(_SC_GETPW_R_SIZE_MAX);
+      absl::FixedArray<char> buf(buf_size > 0 ? static_cast<size_t>(buf_size)
+                                              : 4096);
+      struct passwd pw = {};
+      struct passwd* ppw = nullptr;
+      const uid_t uid = geteuid();
+      if (getpwuid_r(uid, &pw, buf.data(), buf.size(), &ppw) == 0 &&
+          ppw != nullptr && ppw->pw_dir != nullptr && ppw->pw_dir[0] != '\0') {
+        home = ppw->pw_dir;
+      }
+    }
+    if (home.empty()) {
+      return absl::StrCat("/tmp/mozenz-", geteuid());
     }
     return FileUtil::JoinPath(home, ".config/mozenz");
 
@@ -296,7 +300,7 @@ std::string GetMozcInstallDirFromRegistry() {
 
   DWORD type = 0;
   wchar_t buffer[MAX_PATH] = {};
-  DWORD buffer_size = sizeof(buffer);
+  DWORD buffer_size = sizeof(buffer) - sizeof(wchar_t);
   result = ::RegQueryValueExW(key, nullptr, nullptr, &type,
                               reinterpret_cast<LPBYTE>(buffer), &buffer_size);
   ::RegCloseKey(key);

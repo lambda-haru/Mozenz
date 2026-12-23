@@ -154,8 +154,10 @@ void LlamaZenzaiEngine::UnloadLocked() {
   n_vocab_ = 0;
   vocab_fingerprint_ = 0;
   eog_tokens_.clear();
+  stop_token_flags_.clear();
   loaded_path_.clear();
   cached_tokens_.clear();
+  bias_scratch_.clear();
   logits_scratch_.clear();
 }
 
@@ -257,20 +259,39 @@ bool LlamaZenzaiEngine::LoadModel(absl::string_view model_path,
   n_vocab_ = llama_vocab_n_tokens(new_vocab);
   vocab_fingerprint_ = ComputeVocabFingerprint(new_vocab);
   eog_tokens_.clear();
+  stop_token_flags_.assign(static_cast<size_t>(std::max(0, n_vocab_)), 0);
+  char piece_buf[64];
   for (int32_t t = 0; t < n_vocab_; ++t) {
-    if (llama_vocab_is_eog(new_vocab, t)) {
+    const bool is_eog = llama_vocab_is_eog(new_vocab, t);
+    if (is_eog) {
       eog_tokens_.push_back(t);
+    }
+    if (is_eog || llama_vocab_is_control(new_vocab, t)) {
+      stop_token_flags_[t] = 1;
+      continue;
+    }
+    const int32_t len = llama_token_to_piece(new_vocab, t, piece_buf,
+                                             sizeof(piece_buf), 0, false);
+    if (len > 0 && len <= static_cast<int32_t>(sizeof(piece_buf))) {
+      const absl::string_view piece(piece_buf, len);
+      if (ContainsZenzaiControlToken(piece) ||
+          piece.find('\n') != absl::string_view::npos ||
+          piece.find('\r') != absl::string_view::npos) {
+        stop_token_flags_[t] = 1;
+      }
     }
   }
   if (eog_tokens_.empty()) {
     const int32_t eos = llama_vocab_eos(new_vocab);
     if (eos >= 0 && eos < n_vocab_) {
       eog_tokens_.push_back(eos);
+      stop_token_flags_[eos] = 1;
     }
   }
   loaded_path_ = path_str;
   cached_tokens_.clear();
-  logits_scratch_.resize(static_cast<size_t>(std::max(1, n_vocab_)));
+  bias_scratch_.reserve(64);
+  logits_scratch_.clear();
   return true;
 }
 
@@ -333,27 +354,11 @@ std::string LlamaZenzaiEngine::DetokenizeLocked(
 }
 
 bool LlamaZenzaiEngine::IsStopTokenLocked(int32_t token) const {
-  if (vocab_ == nullptr || token < 0) {
+  if (vocab_ == nullptr || token < 0 ||
+      token >= static_cast<int32_t>(stop_token_flags_.size())) {
     return true;
   }
-  if (llama_vocab_is_eog(vocab_, token) ||
-      llama_vocab_is_control(vocab_, token)) {
-    return true;
-  }
-  char buf[64];
-  const int32_t len =
-      llama_token_to_piece(vocab_, token, buf, sizeof(buf), 0, false);
-  if (len > 0 && len <= static_cast<int32_t>(sizeof(buf))) {
-    const absl::string_view piece(buf, len);
-    if (ContainsZenzaiControlToken(piece)) {
-      return true;
-    }
-    if (piece.find('\n') != absl::string_view::npos ||
-        piece.find('\r') != absl::string_view::npos) {
-      return true;
-    }
-  }
-  return false;
+  return stop_token_flags_[token] != 0;
 }
 
 const float* LlamaZenzaiEngine::PrepareEvaluatedLogitsLocked(
@@ -361,15 +366,20 @@ const float* LlamaZenzaiEngine::PrepareEvaluatedLogitsLocked(
     uint64_t reading_hash, const PersonalNgramModel* personal_ngram,
     float personalization_scale, bool reading_only) {
   if (personal_ngram != nullptr && personalization_scale > 0.0f) {
-    if (static_cast<int32_t>(logits_scratch_.size()) != n_vocab_) {
-      logits_scratch_.resize(n_vocab_);
+    personal_ngram->CollectLogitBiases(prev2, prev1, reading_hash, n_vocab_,
+                                       personalization_scale, reading_only,
+                                       &bias_scratch_);
+    if (!bias_scratch_.empty()) {
+      if (static_cast<int32_t>(logits_scratch_.size()) != n_vocab_) {
+        logits_scratch_.resize(n_vocab_);
+      }
+      std::memcpy(logits_scratch_.data(), raw_logits,
+                  static_cast<size_t>(n_vocab_) * sizeof(float));
+      for (const auto& [tok, delta] : bias_scratch_) {
+        logits_scratch_[tok] += delta;
+      }
+      return logits_scratch_.data();
     }
-    std::memcpy(logits_scratch_.data(), raw_logits,
-                static_cast<size_t>(n_vocab_) * sizeof(float));
-    personal_ngram->ApplyLogitBias(prev2, prev1, reading_hash,
-                                   logits_scratch_.data(), n_vocab_,
-                                   personalization_scale, reading_only);
-    return logits_scratch_.data();
   }
   return raw_logits;
 }
@@ -377,36 +387,69 @@ const float* LlamaZenzaiEngine::PrepareEvaluatedLogitsLocked(
 int32_t LlamaZenzaiEngine::SelectBestTokenLocked(
     const float* raw_logits, int32_t prev2, int32_t prev1,
     uint64_t reading_hash, const PersonalNgramModel* personal_ngram,
-    float personalization_scale, float* out_log_prob) {
+    float personalization_scale, float* out_log_prob,
+    float* out_raw_log_denom) {
   if (raw_logits == nullptr || n_vocab_ <= 0) {
     return LLAMA_TOKEN_NULL;
   }
 
   // Unconstrained generation in Convert() only uses reading-scoped N-gram
   // entries so unrelated readings never get hijacked by un-scoped bigrams.
-  const float* eval_logits = PrepareEvaluatedLogitsLocked(
-      raw_logits, prev2, prev1, reading_hash, personal_ngram,
-      personalization_scale, /*reading_only=*/true);
+  bias_scratch_.clear();
+  if (personal_ngram != nullptr && personalization_scale > 0.0f) {
+    personal_ngram->CollectLogitBiases(prev2, prev1, reading_hash, n_vocab_,
+                                       personalization_scale,
+                                       /*reading_only=*/true, &bias_scratch_);
+  }
 
   int32_t best_tok = 0;
-  float best_val = eval_logits[0];
+  float best_val = raw_logits[0];
   for (int32_t t = 1; t < n_vocab_; ++t) {
-    if (eval_logits[t] > best_val) {
-      best_val = eval_logits[t];
+    if (raw_logits[t] > best_val) {
+      best_val = raw_logits[t];
       best_tok = t;
     }
   }
 
-  if (out_log_prob != nullptr) {
+  if (!bias_scratch_.empty()) {
+    for (const auto& [tok, delta] : bias_scratch_) {
+      const float biased = raw_logits[tok] + delta;
+      if (biased > best_val) {
+        best_val = biased;
+        best_tok = tok;
+      }
+    }
+  }
+
+  if (out_log_prob != nullptr || out_raw_log_denom != nullptr) {
     double sum_exp = 0.0;
     for (int32_t t = 0; t < n_vocab_; ++t) {
-      const float diff = eval_logits[t] - best_val;
+      const float diff = raw_logits[t] - best_val;
       if (diff > -30.0f) {
         sum_exp += std::exp(static_cast<double>(diff));
       }
     }
-    *out_log_prob =
-        sum_exp > 0.0 ? -static_cast<float>(std::log(sum_exp)) : 0.0f;
+    if (out_raw_log_denom != nullptr && bias_scratch_.empty()) {
+      *out_raw_log_denom =
+          sum_exp > 0.0 ? best_val + static_cast<float>(std::log(sum_exp))
+                        : best_val;
+    }
+    if (!bias_scratch_.empty()) {
+      for (const auto& [tok, delta] : bias_scratch_) {
+        const float raw_diff = raw_logits[tok] - best_val;
+        if (raw_diff > -30.0f) {
+          sum_exp -= std::exp(static_cast<double>(raw_diff));
+        }
+        const float biased_diff = (raw_logits[tok] + delta) - best_val;
+        if (biased_diff > -30.0f) {
+          sum_exp += std::exp(static_cast<double>(biased_diff));
+        }
+      }
+    }
+    if (out_log_prob != nullptr) {
+      *out_log_prob =
+          sum_exp > 0.0 ? -static_cast<float>(std::log(sum_exp)) : 0.0f;
+    }
   }
   return best_tok;
 }
@@ -421,47 +464,31 @@ float LlamaZenzaiEngine::ComputeTokenLogProbLocked(
     return -30.0f;
   }
 
-  const float* eval_logits = PrepareEvaluatedLogitsLocked(
-      raw_logits, prev2, prev1, reading_hash,
-      apply_personal_bias ? personal_ngram : nullptr, personalization_scale,
-      reading_only);
-
-  float max_val = eval_logits[0];
-  for (int32_t t = 1; t < n_vocab_; ++t) {
-    if (eval_logits[t] > max_val) {
-      max_val = eval_logits[t];
-    }
-  }
-
-  double sum_exp = 0.0;
-  for (int32_t t = 0; t < n_vocab_; ++t) {
-    const float diff = eval_logits[t] - max_val;
-    if (diff > -30.0f) {
-      sum_exp += std::exp(static_cast<double>(diff));
-    }
-  }
-  if (sum_exp <= 0.0) {
-    return 0.0f;
-  }
-  return (eval_logits[target_token] - max_val) -
-         static_cast<float>(std::log(sum_exp));
-}
-
-float LlamaZenzaiEngine::ComputeTokensLogSumProbLocked(
-    const float* raw_logits, const std::vector<int32_t>& target_tokens) {
-  if (raw_logits == nullptr || n_vocab_ <= 0 || target_tokens.empty()) {
-    return 0.0f;
-  }
-  if (target_tokens.size() == 1) {
-    return ComputeTokenLogProbLocked(raw_logits, target_tokens[0], -1, -1, 0,
-                                     nullptr, 0.0f,
-                                     /*apply_personal_bias=*/false);
+  bias_scratch_.clear();
+  if (apply_personal_bias && personal_ngram != nullptr &&
+      personalization_scale > 0.0f) {
+    personal_ngram->CollectLogitBiases(prev2, prev1, reading_hash, n_vocab_,
+                                       personalization_scale, reading_only,
+                                       &bias_scratch_);
   }
 
   float max_val = raw_logits[0];
   for (int32_t t = 1; t < n_vocab_; ++t) {
     if (raw_logits[t] > max_val) {
       max_val = raw_logits[t];
+    }
+  }
+
+  float target_val = raw_logits[target_token];
+  if (!bias_scratch_.empty()) {
+    for (const auto& [tok, delta] : bias_scratch_) {
+      const float biased = raw_logits[tok] + delta;
+      if (biased > max_val) {
+        max_val = biased;
+      }
+      if (tok == target_token) {
+        target_val = biased;
+      }
     }
   }
 
@@ -472,8 +499,66 @@ float LlamaZenzaiEngine::ComputeTokensLogSumProbLocked(
       sum_exp += std::exp(static_cast<double>(diff));
     }
   }
+  if (!bias_scratch_.empty()) {
+    for (const auto& [tok, delta] : bias_scratch_) {
+      const float raw_diff = raw_logits[tok] - max_val;
+      if (raw_diff > -30.0f) {
+        sum_exp -= std::exp(static_cast<double>(raw_diff));
+      }
+      const float biased_diff = (raw_logits[tok] + delta) - max_val;
+      if (biased_diff > -30.0f) {
+        sum_exp += std::exp(static_cast<double>(biased_diff));
+      }
+    }
+  }
   if (sum_exp <= 0.0) {
     return 0.0f;
+  }
+  return (target_val - max_val) - static_cast<float>(std::log(sum_exp));
+}
+
+float LlamaZenzaiEngine::ComputeTokensLogSumProbLocked(
+    const float* raw_logits, const std::vector<int32_t>& target_tokens,
+    std::optional<float> precomputed_log_denom) {
+  if (raw_logits == nullptr || n_vocab_ <= 0 || target_tokens.empty()) {
+    return 0.0f;
+  }
+  if (target_tokens.size() == 1 && !precomputed_log_denom.has_value()) {
+    return ComputeTokenLogProbLocked(raw_logits, target_tokens[0], -1, -1, 0,
+                                     nullptr, 0.0f,
+                                     /*apply_personal_bias=*/false);
+  }
+
+  float log_denom = 0.0f;
+  if (precomputed_log_denom.has_value()) {
+    log_denom = *precomputed_log_denom;
+  } else {
+    float max_val = raw_logits[0];
+    for (int32_t t = 1; t < n_vocab_; ++t) {
+      if (raw_logits[t] > max_val) {
+        max_val = raw_logits[t];
+      }
+    }
+
+    double sum_exp = 0.0;
+    for (int32_t t = 0; t < n_vocab_; ++t) {
+      const float diff = raw_logits[t] - max_val;
+      if (diff > -30.0f) {
+        sum_exp += std::exp(static_cast<double>(diff));
+      }
+    }
+    if (sum_exp <= 0.0) {
+      return 0.0f;
+    }
+    log_denom = max_val + static_cast<float>(std::log(sum_exp));
+  }
+
+  if (target_tokens.size() == 1) {
+    const int32_t tok = target_tokens[0];
+    if (tok < 0 || tok >= n_vocab_) {
+      return -30.0f;
+    }
+    return raw_logits[tok] - log_denom;
   }
 
   double target_sum_exp = 0.0;
@@ -499,7 +584,6 @@ float LlamaZenzaiEngine::ComputeTokensLogSumProbLocked(
   }
   const float target_log_num =
       max_target + static_cast<float>(std::log(target_sum_exp));
-  const float log_denom = max_val + static_cast<float>(std::log(sum_exp));
   return target_log_num - log_denom;
 }
 
@@ -649,18 +733,23 @@ ZenzaiResult LlamaZenzaiEngine::Convert(const ZenzaiRequest& req) {
       }
 
       float lp = 0.0f;
+      float raw_log_denom = std::numeric_limits<float>::quiet_NaN();
       const int32_t best_tok = SelectBestTokenLocked(
           raw_logits, prev2, prev1, reading_hash, req.personal_ngram,
-          req.personalization_scale, &lp);
+          req.personalization_scale, &lp, &raw_log_denom);
+      const std::optional<float> cached_denom =
+          std::isfinite(raw_log_denom) ? std::optional<float>(raw_log_denom)
+                                       : std::nullopt;
 
       if (i < draft_tokens.size()) {
-        if (best_tok == draft_tokens[i]) {
+        if (best_tok == draft_tokens[i] && !IsStopTokenLocked(best_tok)) {
           generated_tokens.push_back(best_tok);
           total_log_prob += lp;
           ++log_prob_count;
           continue;
         }
-        // Mismatch at draft_tokens[i]: discard KV states from prompt_len + i.
+        // Mismatch (or stop token) at draft_tokens[i]: discard KV states from
+        // prompt_len + i.
         all_accepted = false;
         const size_t keep_pos = prompt_len + i;
         if (!llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(keep_pos),
@@ -674,7 +763,8 @@ ZenzaiResult LlamaZenzaiEngine::Convert(const ZenzaiRequest& req) {
           if (!generated_tokens.empty()) {
             const float eog_lp =
                 !eog_tokens_.empty()
-                    ? ComputeTokensLogSumProbLocked(raw_logits, eog_tokens_)
+                    ? ComputeTokensLogSumProbLocked(raw_logits, eog_tokens_,
+                                                    cached_denom)
                     : lp;
             total_log_prob += eog_lp;
             ++log_prob_count;
@@ -692,7 +782,8 @@ ZenzaiResult LlamaZenzaiEngine::Convert(const ZenzaiRequest& req) {
         if (IsStopTokenLocked(best_tok)) {
           const float eog_lp =
               !eog_tokens_.empty()
-                  ? ComputeTokensLogSumProbLocked(raw_logits, eog_tokens_)
+                  ? ComputeTokensLogSumProbLocked(raw_logits, eog_tokens_,
+                                                  cached_denom)
                   : lp;
           total_log_prob += eog_lp;
           ++log_prob_count;
@@ -716,6 +807,13 @@ ZenzaiResult LlamaZenzaiEngine::Convert(const ZenzaiRequest& req) {
       const auto end_tp = Clock::now();
       result.elapsed_ms =
           std::chrono::duration<double, std::milli>(end_tp - start_tp).count();
+      const size_t reading_chars = Util::CharsLen(req.prompt.reading_hiragana);
+      const size_t out_chars = Util::CharsLen(req.draft_text);
+      if (req.draft_text.empty() || !strings::IsValidUtf8(req.draft_text) ||
+          ContainsZenzaiControlToken(req.draft_text) ||
+          out_chars > std::max<size_t>(reading_chars * 2 + 8, 16)) {
+        return result;
+      }
       result.ok = true;
       result.speculative_hit = true;
       result.output_text = req.draft_text;
@@ -790,6 +888,7 @@ ZenzaiResult LlamaZenzaiEngine::Convert(const ZenzaiRequest& req) {
   // Autoregressive decoding loop for any remaining tokens.
   const int32_t max_tokens = std::max<int32_t>(1, req.max_new_tokens);
   bool looped = false;
+  bool decode_failed = false;
   while (!finished && pending_tok != LLAMA_TOKEN_NULL &&
          static_cast<int32_t>(generated_tokens.size()) < max_tokens &&
          cur_pos + 1 < static_cast<size_t>(n_ctx_)) {
@@ -805,6 +904,7 @@ ZenzaiResult LlamaZenzaiEngine::Convert(const ZenzaiRequest& req) {
     llama_batch_ext_clear(batch_);
     const int32_t idx = llama_batch_ext_add_token(batch_, 0, pending_tok);
     if (idx < 0) {
+      decode_failed = true;
       break;
     }
     const llama_pos p = static_cast<llama_pos>(cur_pos);
@@ -824,13 +924,18 @@ ZenzaiResult LlamaZenzaiEngine::Convert(const ZenzaiRequest& req) {
                               : prompt_tokens.back();
     const float* raw_logits = llama_get_logits_ith(ctx_, idx);
     float lp = 0.0f;
+    float raw_log_denom = std::numeric_limits<float>::quiet_NaN();
     const int32_t next_tok = SelectBestTokenLocked(
         raw_logits, prev2, prev1, reading_hash, req.personal_ngram,
-        req.personalization_scale, &lp);
+        req.personalization_scale, &lp, &raw_log_denom);
     if (IsStopTokenLocked(next_tok)) {
+      const std::optional<float> cached_denom =
+          std::isfinite(raw_log_denom) ? std::optional<float>(raw_log_denom)
+                                       : std::nullopt;
       const float eog_lp =
           !eog_tokens_.empty()
-              ? ComputeTokensLogSumProbLocked(raw_logits, eog_tokens_)
+              ? ComputeTokensLogSumProbLocked(raw_logits, eog_tokens_,
+                                              cached_denom)
               : lp;
       total_log_prob += eog_lp;
       ++log_prob_count;
@@ -854,7 +959,8 @@ ZenzaiResult LlamaZenzaiEngine::Convert(const ZenzaiRequest& req) {
   result.elapsed_ms =
       std::chrono::duration<double, std::milli>(Clock::now() - start_tp)
           .count();
-  if (result.timed_out || looped || generated_tokens.empty()) {
+  if (!finished || decode_failed || result.timed_out || looped ||
+      generated_tokens.empty()) {
     return result;
   }
 

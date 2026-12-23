@@ -29,6 +29,7 @@
 
 #include "gui/config_dialog/config_dialog_common.h"
 
+#include <QCoreApplication>
 #include <QInputDialog>
 #include <QLineEdit>
 #include <QLocale>
@@ -98,12 +99,13 @@ bool SaveProtoConfig(client::ClientInterface* client,
   config::ConfigHandler::SetConfig(config);
   return true;
 #else
-  if (client == nullptr || !client->CheckVersionOrRestartServer() ||
-      !client->SetConfig(config)) {
-    LOG(WARNING) << "client_->SetConfig failed; falling back to "
-                    "direct ConfigHandler::SetConfig";
-    config::ConfigHandler::SetConfig(config);
+  if (client != nullptr && client->CheckVersionOrRestartServer() &&
+      client->SetConfig(config)) {
+    return true;
   }
+  LOG(WARNING) << "client_->SetConfig failed; falling back to "
+                  "direct ConfigHandler::SetConfig";
+  config::ConfigHandler::SetConfig(config);
   return true;
 #endif
 }
@@ -154,9 +156,11 @@ bool PersistConfigDialogState(QWidget* parent, client::ClientInterface* client,
       state->proto_config.custom_keymap_table().empty()) {
     QMessageBox::warning(
         parent, title,
-        QObject::tr("The current custom keymap table is empty. "
-                    "When custom keymap is selected, "
-                    "you must customize it."));
+        QCoreApplication::translate(
+            "mozc::gui::ConfigDialog",
+            "The current custom keymap table is empty. "
+            "When custom keymap is selected, "
+            "you must customize it."));
     return false;
   }
 
@@ -167,7 +171,9 @@ bool PersistConfigDialogState(QWidget* parent, client::ClientInterface* client,
        state->proto_config.use_keyboard_to_change_preedit_method())) {
     QMessageBox::information(
         parent, title,
-        QObject::tr("Romaji/Kana setting is enabled from new applications."));
+        QCoreApplication::translate(
+            "mozc::gui::ConfigDialog",
+            "Romaji/Kana setting is enabled from new applications."));
     state->initial_preedit_method =
         static_cast<int>(state->proto_config.preedit_method());
     state->initial_use_keyboard_to_change_preedit_method =
@@ -177,8 +183,10 @@ bool PersistConfigDialogState(QWidget* parent, client::ClientInterface* client,
       state->proto_config.use_mode_indicator()) {
     QMessageBox::information(
         parent, title,
-        QObject::tr("Input mode indicator setting is enabled from"
-                    " new applications."));
+        QCoreApplication::translate(
+            "mozc::gui::ConfigDialog",
+            "Input mode indicator setting is enabled from"
+            " new applications."));
     state->initial_use_mode_indicator =
         state->proto_config.use_mode_indicator();
   }
@@ -188,15 +196,28 @@ bool PersistConfigDialogState(QWidget* parent, client::ClientInterface* client,
   StatsConfigUtil::SetEnabled(state->usage_stats_enabled);
 #endif  // !_WIN32
 
-  if (!SaveProtoConfig(client, state->proto_config)) {
-    QMessageBox::critical(parent, title,
-                          QObject::tr("Failed to update config"));
+  const bool proto_saved = SaveProtoConfig(client, state->proto_config);
+  if (!proto_saved) {
+    QMessageBox::critical(
+        parent, title,
+        QCoreApplication::translate("mozc::gui::ConfigDialog",
+                                    "Failed to update config"));
   }
 
   const GruPenaltyConfig old_root = state->root_gru_config;
   const GruPenaltyConfig new_root = FinalizeRootGruConfig(*state);
   const bool gru_saved = config::GruConfigManager::SaveConfig(new_root, "");
   if (gru_saved) {
+    // Delete on-disk data files for profiles newly staged for deletion only
+    // once the user commits via OK/Apply.
+    for (const auto& deleted_prof : state->working_deleted_profiles) {
+      if (old_root.deleted_profiles.find(deleted_prof) ==
+          old_root.deleted_profiles.end()) {
+        GruPenaltyConfig cleanup_cfg = old_root;
+        config::GruConfigManager::DeleteProfile(&cleanup_cfg, deleted_prof,
+                                                /*remove_data_files=*/true);
+      }
+    }
     for (const auto& prof :
          config::GruConfigManager::GetAvailableProfiles(new_root)) {
       const double old_anchor =
@@ -213,8 +234,9 @@ bool PersistConfigDialogState(QWidget* parent, client::ClientInterface* client,
   } else {
     QMessageBox::warning(
         parent, title,
-        QObject::tr("Failed to save Mozenz configuration to "
-                    "mozenz_config.ini."));
+        QCoreApplication::translate(
+            "mozc::gui::ConfigDialog",
+            "Failed to save Mozenz configuration to mozenz_config.ini."));
   }
 
   const std::string saved_path =
@@ -250,7 +272,7 @@ bool PersistConfigDialogState(QWidget* parent, client::ClientInterface* client,
   }
 #endif  // __APPLE__
 
-  return true;
+  return proto_saved && gru_saved;
 }
 
 bool EditKeymapInteractive(QWidget* parent, config::Config* proto_config) {
@@ -327,15 +349,34 @@ bool ClearPersonalizationDataInteractive(QWidget* parent,
     FileUtil::UnlinkIfExists(zenzai_ngram_path).IgnoreError();
   }
 
-  if (client != nullptr && client->CheckVersionOrRestartServer()) {
+#ifdef __linux__
+  // On Linux in-process fcitx5-mozenz, mozc_server is usually not running;
+  // only invoke IPC clearing if a server is actively listening.
+  if (client != nullptr && client->PingServer()) {
     if (!client->ClearUserHistory() || !client->ClearUserPrediction()) {
       QMessageBox::critical(
           parent, title,
-          QObject::tr("%1 Converter is not running. "
-                      "History data could not be cleared.")
+          QCoreApplication::translate(
+              "mozc::gui::ConfigDialog",
+              "%1 Converter is not running. "
+              "History data could not be cleared.")
               .arg(GuiUtil::ProductName()));
     }
   }
+#else
+  if (client != nullptr) {
+    if (!client->CheckVersionOrRestartServer() || !client->ClearUserHistory() ||
+        !client->ClearUserPrediction()) {
+      QMessageBox::critical(
+          parent, title,
+          QCoreApplication::translate(
+              "mozc::gui::ConfigDialog",
+              "%1 Converter is not running. "
+              "History data could not be cleared.")
+              .arg(GuiUtil::ProductName()));
+    }
+  }
+#endif
   return true;
 }
 
@@ -416,13 +457,14 @@ bool DeleteProfileInteractive(QWidget* parent, const std::string& target_profile
   }
 
   GruPenaltyConfig temp_cfg = state->root_gru_config;
+  // Stage deletion in memory only; disk files are removed in
+  // PersistConfigDialogState() so Cancel remains non-destructive.
   config::GruConfigManager::DeleteProfile(&temp_cfg, target_profile,
-                                          /*remove_data_files=*/true);
+                                          /*remove_data_files=*/false);
   state->root_gru_config.app_profile_map = temp_cfg.app_profile_map;
   state->working_profiles.erase(target_profile);
   state->working_deleted_profiles.insert(target_profile);
   state->current_profile = "default";
-  state->disk_artifacts_modified = true;
   return true;
 }
 

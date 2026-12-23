@@ -74,11 +74,28 @@ class PersonalNgramModel {
                       float* logits, int32_t vocab_size, float scale,
                       bool reading_only = false) const;
 
+  // Collects deduplicated (token_id, total_bias) pairs for the given context
+  // into |out| without copying the full logits vector.
+  void CollectLogitBiases(int32_t prev2, int32_t prev1, uint64_t reading_hash,
+                          int32_t vocab_size, float scale, bool reading_only,
+                          std::vector<std::pair<int32_t, float>>* out) const;
+
+  struct TrainSpan {
+    std::vector<int32_t> context_tokens;
+    std::vector<int32_t> output_tokens;
+    uint64_t reading_hash = 0;
+  };
+
   // Updates personal N-gram weights from |output_tokens| preceded by
   // |context_tokens| under |reading_hash|, recording an exact 1-step snapshot.
   void TrainOnTokens(const std::vector<int32_t>& context_tokens,
                      const std::vector<int32_t>& output_tokens,
                      uint64_t reading_hash, const TrainConfig& cfg);
+
+  // Updates personal N-gram weights across multiple spans as a single atomic
+  // training step so RevertLastTrainStep() rolls back all spans together.
+  void TrainOnSpans(const std::vector<TrainSpan>& spans,
+                    const TrainConfig& cfg);
 
   // Reverts the most recent TrainOnTokens() call exactly.
   bool RevertLastTrainStep();

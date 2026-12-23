@@ -8,7 +8,7 @@ on:
     inputs:
       tag_name:
         description: 'Release tag name (e.g. v1.0.0)'
-        required: false
+        required: true
         type: string
 
 concurrency:
@@ -26,7 +26,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          submodules: false
+          persist-credentials: false
 
       - name: Setup
         run: |
@@ -34,9 +37,17 @@ jobs:
           sudo apt-get install -y zip libibus-1.0-dev qt6-base-dev fcitx5 libfcitx5core-dev libfcitx5config-dev libfcitx5utils-dev fcitx5-modules-dev
           echo "ANDROID_NDK_HOME=" >> $GITHUB_ENV
 
+      - name: Restore Bazel repository cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.cache/bazel-repo
+          key: bazel-repo-${{ runner.os }}-${{ hashFiles('src/MODULE.bazel', 'src/MODULE.bazel.lock') }}
+          restore-keys: |
+            bazel-repo-${{ runner.os }}-
+
       - name: Restore Zenzai GGUF models cache
         id: zenzai-cache-linux
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: |
             models/zenz-v3.2-small-Q5_K_M.gguf
@@ -44,15 +55,13 @@ jobs:
             models/ZENZAI_LICENSE.txt
           key: zenzai-models-v1-${{ hashFiles('scripts/download_zenzai_models.py') }}
 
-      - name: Download Zenzai GGUF models
-        if: steps.zenzai-cache-linux.outputs.cache-hit != 'true'
+      - name: Verify / Download Zenzai GGUF models
         run: python3 scripts/download_zenzai_models.py --models small,xsmall
 
       - name: bazel build
         working-directory: ./src
         run: |
-          bazelisk build package --config release_build
-          bazelisk build -c opt //unix/fcitx5:fcitx5-mozenz.so //gui/tool:mozc_tool --//unix/fcitx5:use_server=False
+          bazelisk build --repository_cache=${HOME}/.cache/bazel-repo --config release_build //unix/fcitx5:fcitx5-mozenz.so //gui/tool:mozc_tool --//unix/fcitx5:use_server=False
 
       - name: Prepare Mozenz Linux Package
         run: |
@@ -62,33 +71,16 @@ jobs:
           mkdir -p package_linux/icons/mozenz
           mkdir -p package_linux/models
 
-          # 既存 package (旧 mozc.zip) の全成果物を展開
-          unzip -q src/bazel-bin/unix/mozc.zip -d package_linux/
-          # 不要な IBus / Emacs / 旧 mozc ディレクトリを削除しスリム化
-          rm -rf package_linux/usr/share/ibus* package_linux/usr/lib/ibus* package_linux/usr/share/icons/mozc package_linux/tmp package_linux/usr/bin/mozc_emacs_helper package_linux/usr/share/emacs package_linux/mozc_tool
-          if [ -d package_linux/usr/lib/mozc ]; then
-            mkdir -p package_linux/usr/lib/mozenz
-            mv -f package_linux/usr/lib/mozc/* package_linux/usr/lib/mozenz/ 2>/dev/null || true
-            rm -rf package_linux/usr/lib/mozc
-          fi
-
-          # fcitx5-mozenz.so を追加（ルート直下および usr/lib/fcitx5 配下）
-          cp -f src/bazel-bin/unix/fcitx5/fcitx5-mozenz.so package_linux/
-          mkdir -p package_linux/usr/lib/fcitx5
-          cp -f src/bazel-bin/unix/fcitx5/fcitx5-mozenz.so package_linux/usr/lib/fcitx5/
-
-          # GUI ツールをルート直下にコピー (mozenz_tool のみ配置し、mozc_tool は排除)
+          # fcitx5-mozenz.so および GUI 設定ツール (mozenz_tool) を直接配置
+          cp -f src/bazel-bin/unix/fcitx5/fcitx5-mozenz.so package_linux/fcitx5-mozenz.so
           cp -f src/bazel-bin/gui/tool/mozc_tool package_linux/mozenz_tool
-          rm -f package_linux/mozc_tool
-          if [ -f package_linux/usr/lib/mozenz/mozc_tool ]; then
-            mv -f package_linux/usr/lib/mozenz/mozc_tool package_linux/usr/lib/mozenz/mozenz_tool
-          fi
+          chmod 755 package_linux/fcitx5-mozenz.so package_linux/mozenz_tool
 
-          # モデルファイル (GRU + Zenzai GGUF + ライセンス)
-          cp -f models/*.bin package_linux/models/ 2>/dev/null || true
-          cp -f models/*.gguf package_linux/models/ 2>/dev/null || true
-          cp -f models/ZENZAI_LICENSE.txt package_linux/models/ 2>/dev/null || true
-          cp -f models/*.ini package_linux/models/ 2>/dev/null || true
+          # モデルファイル (GRU + Zenzai GGUF + ライセンス + 英語辞書 + 初期設定)
+          cp -f models/grumodel.bin models/chardata.bin models/grumodel_new.bin models/chardata_new.bin package_linux/models/
+          cp -f models/zenz-v3.2-small-Q5_K_M.gguf models/zenz-v3.2-xsmall-Q5_K_M.gguf models/ZENZAI_LICENSE.txt package_linux/models/
+          cp -f models/mozenz_config.ini package_linux/models/
+          cp -f src/data/english/google-10000-english.txt package_linux/models/
 
           # アイコンアセット（128x128）
           cp -f src/data/images/product_icon_32bpp-128.png package_linux/icons/hicolor/128x128/apps/fcitx_mozenz.png
@@ -112,7 +104,7 @@ jobs:
           cp -f src/data/images/unix/ui-tool.png package_linux/icons/hicolor/48x48/apps/fcitx_mozenz_tool.png
           cp -f src/data/images/unix/ui-properties.png package_linux/icons/hicolor/48x48/apps/fcitx_mozenz_properties.png
           cp -f src/data/images/unix/ui-dictionary.png package_linux/icons/hicolor/48x48/apps/fcitx_mozenz_dictionary.png
-          cp -f src/data/images/unix/ui-*.png package_linux/icons/mozenz/ 2>/dev/null || true
+          cp -f src/data/images/unix/ui-*.png package_linux/icons/mozenz/
 
           # スタンドアロンインストーラスクリプトの同梱
           cp -f scripts/install_linux.sh package_linux/install.sh
@@ -131,7 +123,7 @@ jobs:
           cp -f src/bazel-bin/unix/fcitx5/fcitx5-mozenz.so fcitx5-mozenz.so
 
       - name: Upload Linux Release Artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: release-linux
           path: |
@@ -146,10 +138,13 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          submodules: false
+          persist-credentials: false
 
       - name: Try to restore update_deps cache
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: src/third_party_cache
           key: update_deps-${{ runner.os }}-${{ hashFiles('src/build_tools/update_deps.py') }}
@@ -168,7 +163,7 @@ jobs:
 
       - name: Restore Qt build cache
         id: qt-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: src/third_party/qt
           key: qt-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.qt-env.outputs.macos }}-${{ steps.qt-env.outputs.xcode }}-arm64-release-${{ hashFiles('src/build_tools/build_qt.py', 'src/build_tools/update_deps.py') }}
@@ -181,14 +176,23 @@ jobs:
 
       - name: Save Qt build cache
         if: steps.qt-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: src/third_party/qt
           key: ${{ steps.qt-cache.outputs.cache-primary-key }}
 
+      - name: Restore Bazel repository cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.cache/bazel-repo
+          key: bazel-repo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/MODULE.bazel', 'src/MODULE.bazel.lock') }}
+          restore-keys: |
+            bazel-repo-${{ runner.os }}-${{ runner.arch }}-
+
       - name: Restore Zenzai GGUF models cache
         id: zenzai-cache-macos
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: |
             models/zenz-v3.2-small-Q5_K_M.gguf
@@ -196,28 +200,27 @@ jobs:
             models/ZENZAI_LICENSE.txt
           key: zenzai-models-v1-${{ hashFiles('scripts/download_zenzai_models.py') }}
 
-      - name: Download Zenzai GGUF models
-        if: steps.zenzai-cache-macos.outputs.cache-hit != 'true'
+      - name: Verify / Download Zenzai GGUF models
         run: python3 scripts/download_zenzai_models.py --models small,xsmall
 
       - name: bazel build
         working-directory: ./src
         run: |
-          bazelisk build package --macos_cpus=arm64 --config release_build
+          bazelisk build --repository_cache=${HOME}/.cache/bazel-repo package --macos_cpus=arm64 --config release_build
 
       - name: Prepare Mozenz macOS Package
         run: |
           mkdir -p package_mac
-          cp -f src/bazel-bin/mac/*.pkg package_mac/
+          cp -f src/bazel-bin/mac/Mozenz.pkg package_mac/
           cp -f scripts/install_macos.sh package_mac/install.sh
           chmod 755 package_mac/install.sh
 
           mv package_mac Mozenz-macOS-arm64
           zip -r Mozenz-macOS-arm64.zip Mozenz-macOS-arm64
-          cp -f src/bazel-bin/mac/*.pkg Mozenz-macOS-arm64.pkg
+          cp -f src/bazel-bin/mac/Mozenz.pkg Mozenz-macOS-arm64.pkg
 
       - name: Upload macOS ARM64 Release Artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: release-macos-arm64
           path: |
@@ -232,10 +235,13 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          submodules: false
+          persist-credentials: false
 
       - name: Try to restore update_deps cache
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: src/third_party_cache
           key: update_deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/build_tools/update_deps.py') }}
@@ -259,7 +265,7 @@ jobs:
 
       - name: Restore Qt build cache
         id: qt-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: src/third_party/qt
           key: qt-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.qt-env.outputs.os }}-${{ steps.qt-env.outputs.vs }}-x64-release-${{ hashFiles('src/build_tools/build_qt.py', 'src/build_tools/update_deps.py') }}
@@ -281,14 +287,23 @@ jobs:
 
       - name: Save Qt build cache
         if: steps.qt-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: src/third_party/qt
           key: ${{ steps.qt-cache.outputs.cache-primary-key }}
 
+      - name: Restore Bazel repository cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.cache/bazel-repo
+          key: bazel-repo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/MODULE.bazel', 'src/MODULE.bazel.lock') }}
+          restore-keys: |
+            bazel-repo-${{ runner.os }}-${{ runner.arch }}-
+
       - name: Restore Zenzai GGUF models cache
         id: zenzai-cache-win-x64
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: |
             models/zenz-v3.2-small-Q5_K_M.gguf
@@ -296,8 +311,7 @@ jobs:
             models/ZENZAI_LICENSE.txt
           key: zenzai-models-v1-${{ hashFiles('scripts/download_zenzai_models.py') }}
 
-      - name: Download Zenzai GGUF models
-        if: steps.zenzai-cache-win-x64.outputs.cache-hit != 'true'
+      - name: Verify / Download Zenzai GGUF models
         shell: cmd
         run: python scripts\download_zenzai_models.py --models small,xsmall
 
@@ -307,21 +321,21 @@ jobs:
         env:
           ANDROID_NDK_HOME: ""
         run: |
-          bazelisk build package --config release_build
+          bazelisk build --repository_cache=%USERPROFILE%\.cache\bazel-repo package --config release_build
 
       - name: Prepare Mozenz Windows Package
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path package_win -Force | Out-Null
-          Copy-Item src\bazel-bin\win32\installer\*.msi package_win\ -Force
+          Copy-Item src\bazel-bin\win32\installer\Mozenz64.msi package_win\ -Force
           Copy-Item scripts\install_windows.ps1 package_win\install.ps1 -Force
 
           Rename-Item package_win Mozenz-windows-x64
           Compress-Archive -Path Mozenz-windows-x64 -DestinationPath Mozenz-windows-x64.zip -Force
-          Copy-Item src\bazel-bin\win32\installer\*.msi Mozenz-windows-x64.msi -Force
+          Copy-Item src\bazel-bin\win32\installer\Mozenz64.msi Mozenz-windows-x64.msi -Force
 
       - name: Upload Windows Release Artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: release-windows-x64
           path: |
@@ -336,10 +350,13 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          submodules: false
+          persist-credentials: false
 
       - name: Try to restore update_deps cache
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: src/third_party_cache
           key: update_deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/build_tools/update_deps.py') }}
@@ -363,7 +380,7 @@ jobs:
 
       - name: Restore Qt build cache
         id: qt-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: src/third_party/qt
           key: qt-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.qt-env.outputs.os }}-${{ steps.qt-env.outputs.vs }}-arm64-release-${{ hashFiles('src/build_tools/build_qt.py', 'src/build_tools/update_deps.py') }}
@@ -385,14 +402,23 @@ jobs:
 
       - name: Save Qt build cache
         if: steps.qt-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: src/third_party/qt
           key: ${{ steps.qt-cache.outputs.cache-primary-key }}
 
+      - name: Restore Bazel repository cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.cache/bazel-repo
+          key: bazel-repo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/MODULE.bazel', 'src/MODULE.bazel.lock') }}
+          restore-keys: |
+            bazel-repo-${{ runner.os }}-${{ runner.arch }}-
+
       - name: Restore Zenzai GGUF models cache
         id: zenzai-cache-win-arm64
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: |
             models/zenz-v3.2-small-Q5_K_M.gguf
@@ -400,8 +426,7 @@ jobs:
             models/ZENZAI_LICENSE.txt
           key: zenzai-models-v1-${{ hashFiles('scripts/download_zenzai_models.py') }}
 
-      - name: Download Zenzai GGUF models
-        if: steps.zenzai-cache-win-arm64.outputs.cache-hit != 'true'
+      - name: Verify / Download Zenzai GGUF models
         shell: cmd
         run: python scripts\download_zenzai_models.py --models small,xsmall
 
@@ -411,21 +436,21 @@ jobs:
         env:
           ANDROID_NDK_HOME: ""
         run: |
-          bazelisk build package --config release_build
+          bazelisk build --repository_cache=%USERPROFILE%\.cache\bazel-repo package --config release_build
 
       - name: Prepare Mozenz Windows ARM64 Package
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path package_win_arm64 -Force | Out-Null
-          Copy-Item src\bazel-bin\win32\installer\*.msi package_win_arm64\ -Force
+          Copy-Item src\bazel-bin\win32\installer\Mozenz64.msi package_win_arm64\ -Force
           Copy-Item scripts\install_windows.ps1 package_win_arm64\install.ps1 -Force
 
           Rename-Item package_win_arm64 Mozenz-windows-arm64
           Compress-Archive -Path Mozenz-windows-arm64 -DestinationPath Mozenz-windows-arm64.zip -Force
-          Copy-Item src\bazel-bin\win32\installer\*.msi Mozenz-windows-arm64.msi -Force
+          Copy-Item src\bazel-bin\win32\installer\Mozenz64.msi Mozenz-windows-arm64.msi -Force
 
       - name: Upload Windows ARM64 Release Artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: release-windows-arm64
           path: |
@@ -445,35 +470,40 @@ jobs:
       contents: write
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
       - name: Download all release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0
         with:
           pattern: release-*
           path: dist
           merge-multiple: true
 
-      - name: Display release assets
+      - name: Generate checksums and display release assets
         run: |
+          (cd dist && sha256sum -- * > SHA256SUMS.txt)
           echo "=== Release assets to publish ==="
           ls -lh dist/
+          cat dist/SHA256SUMS.txt
 
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ inputs.tag_name || github.ref_name }}
         run: |
-          TAG="${{ inputs.tag_name || github.ref_name }}"
-          echo "Target Release Tag: $TAG"
+          if [[ ! "$TAG_NAME" =~ ^v[0-9A-Za-z._+-]+$ ]]; then
+            echo "Error: Invalid release tag '$TAG_NAME' (must match ^v[0-9A-Za-z._+-]+$)." >&2
+            exit 1
+          fi
+          echo "Target Release Tag: $TAG_NAME"
 
           # 既存の Release が存在するか確認
-          if gh release view "$TAG" &>/dev/null; then
-            echo "Release $TAG already exists. Uploading assets to existing release..."
-            gh release upload "$TAG" dist/* --clobber
+          if gh release view "$TAG_NAME" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG_NAME already exists. Uploading assets to existing release..."
+            gh release upload "$TAG_NAME" dist/* -R "$GITHUB_REPOSITORY" --clobber
           else
-            echo "Creating new release for $TAG..."
-            gh release create "$TAG" dist/* \
-              --title "Mozenz $TAG" \
+            echo "Creating new release for $TAG_NAME..."
+            gh release create "$TAG_NAME" dist/* \
+              -R "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Mozenz $TAG_NAME" \
               --generate-notes
           fi

@@ -138,15 +138,10 @@ def run_wix4(args) -> None:
   elif branding == 'Mozc':
     upgrade_code = 'DD94B570-B5E2-4100-9D42-61930C611D8A'
 
-  gru_model_dir = pathlib.Path(args.gru_model_file).parent
-
   def has_model(filename: str) -> str:
-    if (
-        models_dir.joinpath(filename).is_file()
-        or gru_model_dir.joinpath(filename).is_file()
-    ):
+    if models_dir.joinpath(filename).is_file():
       return 'Yes'
-    return ''
+    return 'No'
 
   has_zenzai_small = has_model('zenz-v3.2-small-Q5_K_M.gguf')
   has_zenzai_xsmall = has_model('zenz-v3.2-xsmall-Q5_K_M.gguf')

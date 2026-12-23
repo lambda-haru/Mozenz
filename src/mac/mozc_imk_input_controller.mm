@@ -229,6 +229,9 @@ bool CanSurroundingText(absl::string_view bundle_id) {
   lastKeyDownTime_ = 0;
   lastKeyCode_ = 0;
   clientPid_ = 0;
+  windowIdAttempted_ = NO;
+  lastRendererWasLiveAlert_ = NO;
+  lastLiveAlertPosition_ = -1;
 
   // We don't check the return value of NSBundle because it fails during tests.
   [[NSBundle mainBundle] loadNibNamed:@"Config" owner:self topLevelObjects:nil];
@@ -255,6 +258,9 @@ bool CanSurroundingText(absl::string_view bundle_id) {
 }
 
 - (void)dealloc {
+  [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                           selector:@selector(delayedUpdateCandidates)
+                                             object:nil];
   keyCodeMap_ = nil;
   originalString_ = nil;
   composedString_ = nil;
@@ -287,7 +293,18 @@ bool CanSurroundingText(absl::string_view bundle_id) {
   }
   [super activateServer:sender];
   [self setupClientBundle:sender];
-  [self refreshWindowId];
+
+  uint32_t cg_win_id = 0;
+  std::string window_name, window_owner;
+  const bool has_window_name_owner = mozc::MacUtil::GetFrontmostWindowInfo(
+      clientPid_, &cg_win_id, &window_name, &window_owner);
+  windowIdAttempted_ = YES;
+  if (cg_win_id > 0) {
+    windowId_ = absl::StrCat("mac:", cg_win_id);
+  } else {
+    windowId_.clear();
+  }
+
   if (rendererCommand_.visible() && mozcRenderer_) {
     mozcRenderer_->ExecCommand(rendererCommand_);
   }
@@ -296,8 +313,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
   // Sets this controller as the active controller to receive messages from the renderer process.
   [gRendererReceiver setCurrentController:self];
 
-  std::string window_name, window_owner;
-  if (mozc::MacUtil::GetFrontmostWindowNameAndOwner(&window_name, &window_owner)) {
+  if (has_window_name_owner) {
     DLOG(INFO) << "frontmost window name: \"" << window_name << "\" " << "owner: \"" << window_owner
                << "\"";
     suppressSuggestion_ = mozc::MacUtil::IsSuppressSuggestionWindow(window_name, window_owner);
@@ -311,6 +327,16 @@ bool CanSurroundingText(absl::string_view bundle_id) {
   if (imkClientForTest_) {
     return;
   }
+
+  [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                           selector:@selector(delayedUpdateCandidates)
+                                             object:nil];
+  if (lastRendererWasLiveAlert_) {
+    rendererCommand_.set_visible(false);
+    rendererCommand_.clear_output();
+  }
+  lastRendererWasLiveAlert_ = NO;
+  lastLiveAlertPosition_ = -1;
 
   RendererCommand clearCommand;
   clearCommand.set_type(RendererCommand::UPDATE);
@@ -374,7 +400,11 @@ bool CanSurroundingText(absl::string_view bundle_id) {
 }
 
 - (void)setupClientBundle:(id)sender {
+  clientBundle_.clear();
+  applicationName_.clear();
   windowId_.clear();
+  clientPid_ = 0;
+  windowIdAttempted_ = NO;
   if (sender == nil || ![sender respondsToSelector:@selector(bundleIdentifier)]) {
     return;
   }
@@ -419,6 +449,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
   if (imkClientForTest_) {
     return;
   }
+  windowIdAttempted_ = YES;
   const uint32_t cg_win_id = mozc::MacUtil::GetFrontmostWindowId(clientPid_);
   if (cg_win_id > 0) {
     windowId_ = absl::StrCat("mac:", cg_win_id);
@@ -431,7 +462,8 @@ bool CanSurroundingText(absl::string_view bundle_id) {
   if (context == nullptr) {
     return;
   }
-  if (!imkClientForTest_ && windowId_.empty() && !clientBundle_.empty()) {
+  if (!imkClientForTest_ && !windowIdAttempted_ && windowId_.empty() &&
+      !clientBundle_.empty()) {
     [self refreshWindowId];
   }
   if (!applicationName_.empty()) {
@@ -786,6 +818,11 @@ bool CanSurroundingText(absl::string_view bundle_id) {
 }
 
 - (void)clearCandidates {
+  [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                           selector:@selector(delayedUpdateCandidates)
+                                             object:nil];
+  lastRendererWasLiveAlert_ = NO;
+  lastLiveAlertPosition_ = -1;
   rendererCommand_.set_type(RendererCommand::UPDATE);
   rendererCommand_.set_visible(false);
   rendererCommand_.clear_output();
@@ -820,6 +857,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
   // renderer window.
   if (!has_candidates && !is_live_alert) {
     lastRendererWasLiveAlert_ = NO;
+    lastLiveAlertPosition_ = -1;
     rendererCommand_.set_visible(false);
     mozcRenderer_->ExecCommand(rendererCommand_);
     return;
@@ -840,25 +878,38 @@ bool CanSurroundingText(absl::string_view bundle_id) {
     return;
   }
 
-  lastRendererWasLiveAlert_ = is_live_alert ? YES : NO;
-  rendererCommand_.set_visible(true);
-
   NSRect preeditRect = NSZeroRect;
   int32_t position = 0;
   if (has_candidates) {
     position = rendererCommand_.output().candidate_window().position();
   } else {
+    bool found_highlight = false;
     for (const auto &segment : preedit.segment()) {
       if (segment.annotation() == mozc::commands::Preedit::Segment::HIGHLIGHT) {
+        found_highlight = true;
         break;
       }
       if (!segment.value().empty()) {
-        NSString *segStr =
-            [NSString stringWithUTF8String:segment.value().c_str()];
+        NSString *segStr = [[NSString alloc] initWithBytes:segment.value().data()
+                                                    length:segment.value().size()
+                                                  encoding:NSUTF8StringEncoding];
         position += segStr ? static_cast<int32_t>(segStr.length) : 0;
       }
     }
+    if (!found_highlight) {
+      position = 0;
+    }
+    if (rendererCommand_.visible() && lastRendererWasLiveAlert_ &&
+        position == lastLiveAlertPosition_) {
+      mozcRenderer_->ExecCommand(rendererCommand_);
+      return;
+    }
   }
+
+  lastRendererWasLiveAlert_ = is_live_alert ? YES : NO;
+  lastLiveAlertPosition_ = is_live_alert ? position : -1;
+  rendererCommand_.set_visible(true);
+
   // Some applications throws error when we call attributesForCharacterIndex.
   DLOG(INFO) << "attributesForCharacterIndex: " << position;
   @try {
@@ -866,20 +917,18 @@ bool CanSurroundingText(absl::string_view bundle_id) {
                                                       lineHeightRectangle:&preeditRect];
 
     // IMKBaseline: Left-bottom of the composition.
-    NSPoint baseline = [clientData[@"IMKBaseline"] pointValue];
-    // IMKTextOrientation: 0: vertical writing, 1: horizontal writing.
-    // IMKLineHeight: Height of the composition (in horizontal writing).
-    // NSFont: Font information of the composition.
-    // IMKLineAscent: Not sure. A float number. (e.g. 9.240234)
+    NSValue *baselineVal = clientData ? clientData[@"IMKBaseline"] : nil;
+    if (baselineVal != nil) {
+      NSPoint baseline = [baselineVal pointValue];
+      const int right_offset = preeditRect.size.width;
+      const int top_offset = -preeditRect.size.height;
 
-    const int right_offset = preeditRect.size.width;
-    const int top_offset = -preeditRect.size.height;
-
-    RendererCommand::Rectangle *rect = rendererCommand_.mutable_preedit_rectangle();
-    rect->set_left(baseline.x);
-    rect->set_right(baseline.x + right_offset);
-    rect->set_top(baseline.y + top_offset);
-    rect->set_bottom(baseline.y);
+      RendererCommand::Rectangle *rect = rendererCommand_.mutable_preedit_rectangle();
+      rect->set_left(baseline.x);
+      rect->set_right(baseline.x + right_offset);
+      rect->set_top(baseline.y + top_offset);
+      rect->set_bottom(baseline.y);
+    }
 
   } @catch (NSException *exception) {
     LOG(ERROR) << "Exception from [" << clientBundle_ << "] " << [[exception name] UTF8String]
@@ -898,6 +947,10 @@ bool CanSurroundingText(absl::string_view bundle_id) {
   rendererCommand_.set_type(RendererCommand::UPDATE);
   *rendererCommand_.mutable_output() = *output;
 
+  // Coalesce multiple updates within the same runloop tick.
+  [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                           selector:@selector(delayedUpdateCandidates)
+                                             object:nil];
   // Runs delayedUpdateCandidates in the next event loop.
   // This is because some applications like Google Docs with Chrome returns
   // incorrect cursor position if we call attributesForCharacterIndex here.

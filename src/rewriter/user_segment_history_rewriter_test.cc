@@ -2368,5 +2368,57 @@ TEST_F(UserSegmentHistoryRewriterTest, ProfileSeparationTest) {
   config::GruConfigManager::InvalidateConfigCache();
 }
 
+TEST_F(UserSegmentHistoryRewriterTest,
+       RevertPreservesActiveNonDefaultAppProfile) {
+  std::unique_ptr<UserSegmentHistoryRewriter> rewriter(
+      CreateUserSegmentHistoryRewriter());
+
+  GruPenaltyConfig cfg;
+  cfg.current_profile = "default";
+  cfg.enable_app_profile_switching = true;
+  cfg.app_profile_map = "discord:casual";
+  config::GruConfigManager::SaveConfig(cfg);
+
+  commands::Context ctx;
+  ctx.set_application_name("discord");
+  const ConversionRequest casual_req =
+      ConversionRequestBuilder()
+          .SetConfig(*config_)
+          .SetRequest(*request_)
+          .SetContextView(ctx)
+          .Build();
+
+  Segments segments;
+  segments.set_revert_id(77);
+  InitSegments(&segments, 1);
+  segments.mutable_segment(0)->move_candidate(3, 0);
+  segments.mutable_segment(0)->mutable_candidate(0)->attributes |=
+      converter::Attribute::RERANKED;
+  segments.mutable_segment(0)->set_segment_type(Segment::FIXED_VALUE);
+  rewriter->Finish(casual_req, segments);
+
+  // Confirm learned under "casual".
+  {
+    Segments probe;
+    InitSegments(&probe, 1);
+    EXPECT_TRUE(rewriter->Rewrite(casual_req, &probe));
+    EXPECT_EQ(probe.segment(0).candidate(0).value, "candidate3");
+  }
+
+  // Revert must roll back "casual" (NOT switch to "default" and drop revert_cache_).
+  rewriter->Revert(segments);
+  {
+    Segments probe;
+    InitSegments(&probe, 1);
+    EXPECT_FALSE(rewriter->Rewrite(casual_req, &probe));
+    EXPECT_EQ(probe.segment(0).candidate(0).value, "candidate0");
+  }
+
+  const std::string test_cfg = config::GruConfigManager::ResolveConfigFilePath(
+      "", /*allow_in_test=*/true);
+  FileUtil::UnlinkIfExists(test_cfg).IgnoreError();
+  config::GruConfigManager::InvalidateConfigCache();
+}
+
 }  // namespace
 }  // namespace mozc

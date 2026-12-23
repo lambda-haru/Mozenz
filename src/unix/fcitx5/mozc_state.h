@@ -99,7 +99,7 @@ class MozcState : public InputContextProperty {
     return composition_mode_;
   }
 
-  MozcClientInterface* GetClient() const;
+  MozcClientInterface* GetClient(bool* created = nullptr) const;
   void ReleaseClient();
 
   bool SendCommand(const mozc::commands::SessionCommand& session_command,

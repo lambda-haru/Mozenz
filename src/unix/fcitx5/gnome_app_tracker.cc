@@ -20,7 +20,6 @@ namespace fcitx {
 namespace {
 
 constexpr uint64_t kGetFocusedAppTimeoutUsec = 2000000;  // 2 seconds.
-constexpr uint64_t kOverlayMethodTimeoutUsec = 500000;  // 0.5 seconds.
 
 void RegisterDBusVariantTypesOnce() {
   static std::once_flag once;
@@ -106,7 +105,6 @@ GnomeAppTracker::GnomeAppTracker(dbus::Bus* bus,
 
 GnomeAppTracker::~GnomeAppTracker() {
   ClearPreeditOverlay();
-  pending_overlay_slot_.reset();
   pending_get_slot_.reset();
   signal_match_slot_.reset();
   window_closed_match_slot_.reset();
@@ -115,7 +113,6 @@ GnomeAppTracker::~GnomeAppTracker() {
 }
 
 void GnomeAppTracker::HandleServiceOwnerChanged(const std::string& new_owner) {
-  pending_overlay_slot_.reset();
   pending_get_slot_.reset();
   signal_match_slot_.reset();
   window_closed_match_slot_.reset();
@@ -216,6 +213,10 @@ void GnomeAppTracker::UpdateFocusedState(const std::string& raw_app_name,
   }
   focused_app_ = std::move(normalized_app);
   focused_window_id_ = std::move(normalized_win);
+  // The GNOME extension hides any visible preedit overlay on focus change;
+  // reset our dedup cache so the next SetPreeditOverlay() is never skipped.
+  overlay_visible_ = false;
+  last_overlay_payload_ = {};
   if (on_changed_) {
     on_changed_(focused_app_, focused_window_id_);
   }
@@ -280,8 +281,7 @@ void GnomeAppTracker::SetPreeditOverlay(const PreeditOverlayPayload& payload) {
   if (!call) {
     return;
   }
-  pending_overlay_slot_ = call.callAsync(
-      kOverlayMethodTimeoutUsec, [](dbus::Message&) { return true; });
+  call.send();
   overlay_visible_ = true;
   last_overlay_payload_ = payload;
 }
@@ -297,8 +297,9 @@ void GnomeAppTracker::ClearPreeditOverlay() {
   }
   auto call = bus_->createMethodCall(current_owner_.c_str(), kObjectPath,
                                      kInterface, kMethodClearPreeditOverlay);
-  pending_overlay_slot_ = call.callAsync(
-      kOverlayMethodTimeoutUsec, [](dbus::Message&) { return true; });
+  if (call) {
+    call.send();
+  }
 }
 
 }  // namespace fcitx

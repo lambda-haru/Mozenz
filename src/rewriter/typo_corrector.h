@@ -41,6 +41,8 @@
 #include "absl/container/flat_hash_map.h"
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
+#include "absl/time/time.h"
+#include "absl/types/span.h"
 #include "composer/composer.h"
 #include "composer/table.h"
 #include "config/gru_config.h"
@@ -125,6 +127,7 @@ struct TypoCorrectSpanResult {
   bool stage1_triggered = false;
   bool stage2_triggered = false;
   bool has_structural_typo = false;
+  bool promote_top1 = false;
   bool timed_out = false;
   size_t generated_readings = 0;
   size_t dict_filtered_readings = 0;
@@ -212,6 +215,15 @@ class TypoCorrector {
   static bool IsEligibleInputText(absl::string_view key,
                                   absl::string_view raw_romaji);
 
+  // Returns true iff `text` contains kana (hiragana/katakana) mixed with at
+  // least one isolated lowercase Latin letter (1 char) or unconverted 2-letter
+  // lowercase consonant cluster (no vowels), with no uppercase Latin letters
+  // and no 3+ letter Latin runs. Only these obvious typos may promote to Top-1.
+  static bool HasObviousIsolatedAlphabetTypo(
+      absl::string_view text, const composer::Table& table,
+      absl::string_view custom_vowel_keys = "",
+      absl::string_view custom_yoon_keys = "");
+
   // Applies typo detection & candidate injection across `segments` during
   // normal conversion (CONVERSION). Returns true if `segments` was modified.
   bool ApplyNormalConversionCorrections(
@@ -266,6 +278,15 @@ class TypoCorrector {
     std::string corrected_reading;
   };
 
+  TypoCorrectSpanResult CorrectSegmentSpanInternal(
+      const ConversionRequest& request, const Segments& segments,
+      size_t seg_start, size_t seg_end, const TypoCorrectionOptions& opts,
+      absl::string_view active_profile, const gruscorer::GruModel* gru_model,
+      const charindex::CharIndex* indexer, bool force_stage2_trigger,
+      absl::Span<const composer::ChunkSpan> spans,
+      const composer::Table& table, absl::Time deadline,
+      bool skip_code_url_check) const;
+
   bool ApplyConversionCorrections(
       const ConversionRequest& request, const GruPenaltyConfig& config,
       double effective_alpha, absl::string_view active_profile,
@@ -293,7 +314,7 @@ class TypoCorrector {
   uint64_t last_revert_id_ ABSL_GUARDED_BY(revert_mutex_) = 0;
   std::vector<AcceptedCorrectionRecord> last_accepted_records_
       ABSL_GUARDED_BY(revert_mutex_);
-  absl::flat_hash_map<std::string, std::string> offered_orig_keys_
+  mutable absl::flat_hash_map<std::string, std::string> offered_orig_keys_
       ABSL_GUARDED_BY(revert_mutex_);
 };
 

@@ -33,6 +33,22 @@ selects.config_setting_group(
 )
 
 selects.config_setting_group(
+    name = "macos_arm64",
+    match_all = [
+        "@platforms//os:macos",
+        "@platforms//cpu:arm64",
+    ],
+)
+
+selects.config_setting_group(
+    name = "linux_arm64",
+    match_all = [
+        "@platforms//os:linux",
+        "@platforms//cpu:arm64",
+    ],
+)
+
+selects.config_setting_group(
     name = "windows_x86_64",
     match_all = [
         "@platforms//os:windows",
@@ -151,8 +167,11 @@ _CPU_ARCH_COPTS = select({
     ":windows_x86_64": [
         "/arch:AVX2",
     ],
-    ":gcc_or_clang_arm64": [
+    ":macos_arm64": [
         "-march=armv8.2-a+fp16+dotprod",
+    ],
+    ":linux_arm64": [
+        "-march=armv8-a",
     ],
     "//conditions:default": [],
 })

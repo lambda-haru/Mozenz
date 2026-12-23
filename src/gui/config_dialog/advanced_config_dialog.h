@@ -100,9 +100,11 @@ class AdvancedConfigDialog : public QDialog, private Ui::ConfigDialog {
   void SetupMogruUi();
   void UpdateZenzaiAndLiveUiStates();
   void LoadFromSharedState();
+  void SaveUiToLocalState();
   void SaveToSharedState();
   void LoadProtoToUi(const config::Config& config);
   void SaveUiToProto(config::Config* config) const;
+  void PopulateRootWidgetsFromGruConfig(const GruPenaltyConfig& gru_config);
   void LoadGruConfigToUi(const GruPenaltyConfig& gru_config);
   void PopulateWidgetsFromProfile(const GruPenaltyConfig& p);
   void SaveWidgetsToProfile(GruPenaltyConfig* p) const;
@@ -118,6 +120,7 @@ class AdvancedConfigDialog : public QDialog, private Ui::ConfigDialog {
   std::string custom_roman_table_;
   int64_t alpha_state_mtime_ = 0;
   QTimer* gru_config_watch_timer_ = nullptr;
+  bool is_loading_ui_ = false;
   bool applied_to_disk_ = false;
   bool has_unapplied_edits_ = false;
 };

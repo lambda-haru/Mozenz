@@ -1642,7 +1642,12 @@ TEST_F(TypoCorrectorTest,
   cfg.typo_keyboard_layout = "qwerty";
   ASSERT_TRUE(corrector.ApplyNormalConversionCorrections(
       req, cfg, cfg.gru_score_weight, "default", nullptr, nullptr, &segs));
-  EXPECT_EQ(s0->candidate(0).value, "電気");
+  // Symbol keys (even in custom Romaji tables) must not promote to Top-1;
+  // original Top-1 is preserved and "電気" is offered at Top-2.
+  ASSERT_GE(s0->candidates_size(), 2);
+  EXPECT_EQ(s0->candidate(0).value, ".んき");
+  EXPECT_EQ(s0->candidate(1).value, "電気");
+  EXPECT_NE((s0->candidate(1).attributes & Attribute::TYPING_CORRECTION), 0);
 }
 
 TEST_F(TypoCorrectorTest,
@@ -1748,6 +1753,289 @@ TEST_F(TypoCorrectorTest,
   EXPECT_FALSE(corrector.ApplyLiveConversionCorrections(
       live_req, default_cfg, default_cfg.gru_score_weight, "default", nullptr,
       nullptr, &live_segs));
+}
+
+TEST_F(TypoCorrectorTest, HasObviousIsolatedAlphabetTypoPredicateEdgeCases) {
+  auto default_table = GetDefaultRomajiTable();
+
+  // Allowed for Top-1 promotion: kana + isolated 1-char lowercase or 2-char
+  // unconverted lowercase consonant cluster (halfwidth or fullwidth).
+  EXPECT_TRUE(
+      TypoCorrector::HasObviousIsolatedAlphabetTypo("てsと", *default_table));
+  EXPECT_TRUE(
+      TypoCorrector::HasObviousIsolatedAlphabetTypo("hれ", *default_table));
+  EXPECT_TRUE(
+      TypoCorrector::HasObviousIsolatedAlphabetTypo("tんき", *default_table));
+  EXPECT_TRUE(TypoCorrector::HasObviousIsolatedAlphabetTypo(
+      "ありがとうgざいます", *default_table));
+  EXPECT_TRUE(
+      TypoCorrector::HasObviousIsolatedAlphabetTypo("てｓと", *default_table));
+  EXPECT_TRUE(TypoCorrector::HasObviousIsolatedAlphabetTypo("きょうはshれ",
+                                                            *default_table));
+  EXPECT_TRUE(
+      TypoCorrector::HasObviousIsolatedAlphabetTypo("tsくえ", *default_table));
+  EXPECT_TRUE(
+      TypoCorrector::HasObviousIsolatedAlphabetTypo("twんき", *default_table));
+  EXPECT_TRUE(TypoCorrector::HasObviousIsolatedAlphabetTypo("hwんかん",
+                                                            *default_table));
+  EXPECT_TRUE(TypoCorrector::HasObviousIsolatedAlphabetTypo("きょうははれdす",
+                                                            *default_table));
+
+  // Rejected from Top-1 promotion: pure hiragana, punctuation, "っっ", 3+
+  // letter ASCII runs, pure-ASCII without kana, uppercase abbreviations,
+  // 2-letter runs containing a vowel, and custom-table symbol keys.
+  EXPECT_FALSE(TypoCorrector::HasObviousIsolatedAlphabetTypo(
+      "きょうのてんきははれです．", *default_table));
+  EXPECT_FALSE(
+      TypoCorrector::HasObviousIsolatedAlphabetTypo("はれです．", *default_table));
+  EXPECT_FALSE(
+      TypoCorrector::HasObviousIsolatedAlphabetTypo("やったっっ", *default_table));
+  EXPECT_FALSE(
+      TypoCorrector::HasObviousIsolatedAlphabetTypo("っっ", *default_table));
+  EXPECT_FALSE(
+      TypoCorrector::HasObviousIsolatedAlphabetTypo("tokyo", *default_table));
+  EXPECT_FALSE(TypoCorrector::HasObviousIsolatedAlphabetTypo("tokyoえき",
+                                                             *default_table));
+  EXPECT_FALSE(
+      TypoCorrector::HasObviousIsolatedAlphabetTypo("pr", *default_table));
+  EXPECT_FALSE(
+      TypoCorrector::HasObviousIsolatedAlphabetTypo("cd", *default_table));
+  EXPECT_FALSE(
+      TypoCorrector::HasObviousIsolatedAlphabetTypo("ts", *default_table));
+  EXPECT_FALSE(
+      TypoCorrector::HasObviousIsolatedAlphabetTypo("s", *default_table));
+  EXPECT_FALSE(
+      TypoCorrector::HasObviousIsolatedAlphabetTypo("Cげんご", *default_table));
+  EXPECT_FALSE(TypoCorrector::HasObviousIsolatedAlphabetTypo("PRさくせい",
+                                                             *default_table));
+  EXPECT_FALSE(TypoCorrector::HasObviousIsolatedAlphabetTypo("Xとうこう",
+                                                             *default_table));
+  EXPECT_FALSE(TypoCorrector::HasObviousIsolatedAlphabetTypo("AIぎじゅつ",
+                                                             *default_table));
+  EXPECT_FALSE(TypoCorrector::HasObviousIsolatedAlphabetTypo("OSせってい",
+                                                             *default_table));
+  EXPECT_FALSE(
+      TypoCorrector::HasObviousIsolatedAlphabetTypo("Henkan", *default_table));
+  EXPECT_FALSE(
+      TypoCorrector::HasObviousIsolatedAlphabetTypo("Tんき", *default_table));
+  EXPECT_FALSE(
+      TypoCorrector::HasObviousIsolatedAlphabetTypo("てSと", *default_table));
+  EXPECT_FALSE(TypoCorrector::HasObviousIsolatedAlphabetTypo("きょうはok",
+                                                             *default_table));
+
+  auto custom_table = std::make_shared<composer::Table>();
+  custom_table->AddRule(".;", "で", "");
+  custom_table->AddRule("n", "ん", "");
+  custom_table->AddRule("ck", "き", "");
+  EXPECT_FALSE(
+      TypoCorrector::HasObviousIsolatedAlphabetTypo(".んき", *custom_table));
+  EXPECT_FALSE(TypoCorrector::HasObviousIsolatedAlphabetTypo("はれです．",
+                                                             *custom_table));
+}
+
+TEST_F(TypoCorrectorTest,
+       StrictTop1PromotionAllowsTwoCharConsonantAndBlocksNonObvious) {
+  StubDictionary dict;
+  dict.AddEntry("はれ", 1800);
+  dict.AddEntry("それ", 1600);
+  dict.AddEntry("つくえ", 1800);
+  dict.AddEntry("とうきょう", 1800);
+  dict.AddEntry("やった", 1800);
+  dict.AddEntry("やったです", 1800);
+  dict.AddEntry("さくせい", 1800);
+
+  StubImmutableConverter imm;
+  imm.RegisterReading("はれ", {{"晴れ", 3200, 2200}});
+  imm.RegisterReading("それ", {{"それ", 2200, 1500}});
+  imm.RegisterReading("つくえ", {{"机", 3200, 2200}});
+  imm.RegisterReading("とうきょう", {{"東京", 3200, 2200}});
+  imm.RegisterReading("やった", {{"やった", 3200, 2200}});
+  imm.RegisterReading("やったです", {{"やったです", 3200, 2200}});
+  TypoCorrector corrector(&dict, &imm);
+
+  GruPenaltyConfig cfg;
+  cfg.enable_typo_correction = true;
+  cfg.enable_live_typo_correction = true;
+  cfg.enable_typo_context_detection = false;
+  cfg.typo_keyboard_layout = "qwerty";
+
+  // 1) Isolated 2-char unconverted consonant cluster ("tsくえ" -> "つくえ" ->
+  // "机"): MUST promote to Top-1 in both Normal and Live conversion.
+  {
+    composer::Composer comp = BuildComposerWithAscii("tskue");
+    ConversionOptions conv_opts;
+    conv_opts.request_type = ConversionRequest::CONVERSION;
+    conv_opts.composer_key_selection = ConversionRequest::CONVERSION_KEY;
+    const ConversionRequest conv_req =
+        ConversionRequestBuilder()
+            .SetComposerData(comp.CreateComposerData())
+            .SetOptions(conv_opts)
+            .Build();
+    Segments segs;
+    Segment* s0 = segs.add_segment();
+    s0->set_key("tsくえ");
+    Candidate* c0 = s0->add_candidate();
+    c0->key = "tsくえ";
+    c0->value = "tsくえ";
+    c0->wcost = 24000;
+    c0->cost = 26000;
+    ASSERT_TRUE(corrector.ApplyNormalConversionCorrections(
+        conv_req, cfg, cfg.gru_score_weight, "default", nullptr, nullptr,
+        &segs));
+    EXPECT_EQ(s0->candidate(0).value, "机");
+    EXPECT_NE((s0->candidate(0).attributes & Attribute::TYPING_CORRECTION), 0);
+
+    ConversionOptions live_opts = conv_opts;
+    live_opts.composer_key_selection = ConversionRequest::PREDICTION_KEY;
+    const ConversionRequest live_req =
+        ConversionRequestBuilder()
+            .SetComposerData(comp.CreateComposerData())
+            .SetOptions(live_opts)
+            .Build();
+    Segments live_segs;
+    Segment* ls0 = live_segs.add_segment();
+    ls0->set_key("tsくえ");
+    Candidate* lc0 = ls0->add_candidate();
+    lc0->key = "tsくえ";
+    lc0->value = "tsくえ";
+    lc0->wcost = 24000;
+    lc0->cost = 26000;
+    ASSERT_TRUE(corrector.ApplyLiveConversionCorrections(
+        live_req, cfg, cfg.gru_score_weight, "default", nullptr, nullptr,
+        &live_segs));
+    EXPECT_EQ(ls0->candidate(0).value, "机");
+  }
+
+  // 2) "っっ" (double sokuon) + trailing segment (triggers alt_windows):
+  // Must NEVER promote to Top-1 in Normal (stays at Top-2+) and must NOT
+  // rewrite in Live conversion.
+  {
+    composer::Composer comp = BuildComposerWithAscii("yattattadesu");
+    ConversionOptions conv_opts;
+    conv_opts.request_type = ConversionRequest::CONVERSION;
+    conv_opts.composer_key_selection = ConversionRequest::CONVERSION_KEY;
+    const ConversionRequest conv_req =
+        ConversionRequestBuilder()
+            .SetComposerData(comp.CreateComposerData())
+            .SetOptions(conv_opts)
+            .Build();
+    Segments segs;
+    Segment* s0 = segs.add_segment();
+    s0->set_key("やっった");
+    Candidate* c0 = s0->add_candidate();
+    c0->key = "やっった";
+    c0->value = "やっった";
+    c0->wcost = 22000;
+    c0->cost = 24000;
+    Segment* s1 = segs.add_segment();
+    s1->set_key("です");
+    Candidate* c1 = s1->add_candidate();
+    c1->key = "です";
+    c1->value = "です";
+    c1->wcost = 2000;
+    c1->cost = 3000;
+
+    corrector.ApplyNormalConversionCorrections(
+        conv_req, cfg, cfg.gru_score_weight, "default", nullptr, nullptr,
+        &segs);
+    EXPECT_EQ(s0->candidate(0).value, "やっった");
+    EXPECT_EQ((s0->candidate(0).attributes & Attribute::TYPING_CORRECTION), 0);
+
+    ConversionOptions live_opts = conv_opts;
+    live_opts.composer_key_selection = ConversionRequest::PREDICTION_KEY;
+    const ConversionRequest live_req =
+        ConversionRequestBuilder()
+            .SetComposerData(comp.CreateComposerData())
+            .SetOptions(live_opts)
+            .Build();
+    Segments live_segs;
+    Segment* ls0 = live_segs.add_segment();
+    ls0->set_key("やっった");
+    Candidate* lc0 = ls0->add_candidate();
+    lc0->key = "やっった";
+    lc0->value = "やっった";
+    lc0->wcost = 22000;
+    lc0->cost = 24000;
+    EXPECT_FALSE(corrector.ApplyLiveConversionCorrections(
+        live_req, cfg, cfg.gru_score_weight, "default", nullptr, nullptr,
+        &live_segs));
+    EXPECT_EQ(ls0->candidate(0).value, "やっった");
+  }
+
+  // 3) 3+ letter pure-ASCII token ("tokyo"): must NOT promote to Top-1 in
+  // Normal (stays at Top-2 if suggested) and must NOT rewrite in Live.
+  {
+    composer::Composer comp = BuildComposerWithAscii("tokyo");
+    ConversionOptions conv_opts;
+    conv_opts.request_type = ConversionRequest::CONVERSION;
+    conv_opts.composer_key_selection = ConversionRequest::CONVERSION_KEY;
+    const ConversionRequest conv_req =
+        ConversionRequestBuilder()
+            .SetComposerData(comp.CreateComposerData())
+            .SetOptions(conv_opts)
+            .Build();
+    Segments segs;
+    Segment* s0 = segs.add_segment();
+    s0->set_key("tokyo");
+    Candidate* c0 = s0->add_candidate();
+    c0->key = "tokyo";
+    c0->value = "tokyo";
+    c0->wcost = 24000;
+    c0->cost = 26000;
+    corrector.ApplyNormalConversionCorrections(
+        conv_req, cfg, cfg.gru_score_weight, "default", nullptr, nullptr,
+        &segs);
+    EXPECT_EQ(s0->candidate(0).value, "tokyo");
+    EXPECT_EQ((s0->candidate(0).attributes & Attribute::TYPING_CORRECTION), 0);
+
+    ConversionOptions live_opts = conv_opts;
+    live_opts.composer_key_selection = ConversionRequest::PREDICTION_KEY;
+    const ConversionRequest live_req =
+        ConversionRequestBuilder()
+            .SetComposerData(comp.CreateComposerData())
+            .SetOptions(live_opts)
+            .Build();
+    Segments live_segs;
+    Segment* ls0 = live_segs.add_segment();
+    ls0->set_key("tokyo");
+    Candidate* lc0 = ls0->add_candidate();
+    lc0->key = "tokyo";
+    lc0->value = "tokyo";
+    lc0->wcost = 24000;
+    lc0->cost = 26000;
+    EXPECT_FALSE(corrector.ApplyLiveConversionCorrections(
+        live_req, cfg, cfg.gru_score_weight, "default", nullptr, nullptr,
+        &live_segs));
+  }
+
+  // 4) Pure-hiragana "はれ" in "今日の天気は晴れです．" must NEVER be
+  // promoted to "それ" at Top-1 (even if "それ" has lower cost on Onishi).
+  {
+    GruPenaltyConfig onishi_cfg = cfg;
+    onishi_cfg.typo_keyboard_layout = "onishi";
+    composer::Composer comp = BuildComposerWithAscii("hare");
+    ConversionOptions conv_opts;
+    conv_opts.request_type = ConversionRequest::CONVERSION;
+    conv_opts.composer_key_selection = ConversionRequest::CONVERSION_KEY;
+    const ConversionRequest conv_req =
+        ConversionRequestBuilder()
+            .SetComposerData(comp.CreateComposerData())
+            .SetOptions(conv_opts)
+            .Build();
+    Segments segs;
+    Segment* s0 = segs.add_segment();
+    s0->set_key("はれ");
+    Candidate* c0 = s0->add_candidate();
+    c0->key = "はれ";
+    c0->value = "晴れ";
+    c0->wcost = 6000;
+    c0->cost = 9500;
+    corrector.ApplyNormalConversionCorrections(
+        conv_req, onishi_cfg, onishi_cfg.gru_score_weight, "default", nullptr,
+        nullptr, &segs);
+    EXPECT_EQ(s0->candidate(0).value, "晴れ");
+    EXPECT_EQ((s0->candidate(0).attributes & Attribute::TYPING_CORRECTION), 0);
+  }
 }
 
 }  // namespace
