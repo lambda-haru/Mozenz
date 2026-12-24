@@ -11251,10 +11251,12 @@ TEST_F(SessionTest, StatusIncludesActiveProfileAndIndicatorFlag) {
 TEST_F(SessionTest, ShiftSpaceTogglesLiveReviewCandidatesWithoutConversion) {
   const bool orig_live = absl::GetFlag(FLAGS_enable_live_conversion);
   absl::SetFlag(&FLAGS_enable_live_conversion, true);
-  setenv("MOZC_GRU_SHOW_SEGMENT_SEPARATOR_IN_LIVE_CONVERSION", "false", 1);
-  setenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_PREFIX_FREEZING", "true", 1);
-  setenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_AUTO_COMMIT", "true", 1);
-  setenv("MOZC_GRU_LIVE_CONVERSION_LENGTH_THRESHOLD", "8", 1);
+  ScopedEnvVar env_sep("MOZC_GRU_SHOW_SEGMENT_SEPARATOR_IN_LIVE_CONVERSION",
+                       "false");
+  ScopedEnvVar env_freeze("MOZC_GRU_ENABLE_LIVE_CONVERSION_PREFIX_FREEZING",
+                          "true");
+  ScopedEnvVar env_auto("MOZC_GRU_ENABLE_LIVE_CONVERSION_AUTO_COMMIT", "true");
+  ScopedEnvVar env_thresh("MOZC_GRU_LIVE_CONVERSION_LENGTH_THRESHOLD", "8");
 
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
@@ -11264,9 +11266,12 @@ TEST_F(SessionTest, ShiftSpaceTogglesLiveReviewCandidatesWithoutConversion) {
   // Even under KOTOERI (where Shift+Space is unbound in Composition),
   // Shift+Space must toggle live Zenzai review candidates without entering
   // CONVERSION mode.
-  config::Config cfg = config::ConfigHandler::DefaultConfig();
-  cfg.set_session_keymap(config::Config::KOTOERI);
-  session.SetConfig(std::make_shared<config::Config>(cfg));
+  auto kotoeri_cfg =
+      std::make_shared<config::Config>(config::ConfigHandler::DefaultConfig());
+  kotoeri_cfg->set_session_keymap(config::Config::KOTOERI);
+  session.SetConfig(kotoeri_cfg);
+  session.SetKeyMapManager(
+      std::make_shared<keymap::KeyMapManager>(*kotoeri_cfg));
 
   auto add_seg = [](Segments* segs, absl::string_view key,
                     absl::string_view v0, absl::string_view v1 = "") {
@@ -11325,8 +11330,10 @@ TEST_F(SessionTest, ShiftSpaceTogglesLiveReviewCandidatesWithoutConversion) {
             "GRU✓");
 
   // With MS-IME and no Zenzai warning, Shift+Space falls back to Convert.
-  cfg.set_session_keymap(config::Config::MSIME);
-  session.SetConfig(std::make_shared<config::Config>(cfg));
+  auto msime_cfg = std::make_shared<config::Config>(*kotoeri_cfg);
+  msime_cfg->set_session_keymap(config::Config::MSIME);
+  session.SetConfig(msime_cfg);
+  session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(*msime_cfg));
   ASSERT_TRUE(SendKey("ESC", &session, &command));
   Segments plain_segs;
   add_seg(&plain_segs, "あ", "亜", "阿");
@@ -11338,10 +11345,6 @@ TEST_F(SessionTest, ShiftSpaceTogglesLiveReviewCandidatesWithoutConversion) {
   EXPECT_TRUE(command.output().has_candidate_window());
 
   absl::SetFlag(&FLAGS_enable_live_conversion, orig_live);
-  unsetenv("MOZC_GRU_SHOW_SEGMENT_SEPARATOR_IN_LIVE_CONVERSION");
-  unsetenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_PREFIX_FREEZING");
-  unsetenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_AUTO_COMMIT");
-  unsetenv("MOZC_GRU_LIVE_CONVERSION_LENGTH_THRESHOLD");
 }
 
 }  // namespace session
