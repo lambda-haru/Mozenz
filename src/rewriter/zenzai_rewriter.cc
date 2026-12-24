@@ -86,7 +86,17 @@ constexpr size_t kMaxScoreCacheEntries = 256;
 constexpr size_t kMaxGenCacheEntries = 64;
 constexpr int32_t kMaxCandidateCostDiff = 4000;
 constexpr double kOptionBTop2MaxCostMargin = 2400.0;
-constexpr double kOptionBUserHistoryOverridePenalty = 2000.0;
+
+bool HasUserSegmentHistoryAttr(const Segment::Candidate& cand) {
+  return (cand.attributes &
+          converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0;
+}
+
+double ComputeHistoryBonus(const GruPenaltyConfig& config,
+                           size_t history_segment_count) {
+  return std::max(0.0, config.user_history_bonus) *
+         static_cast<double>(history_segment_count);
+}
 
 double ApplyScriptMultiplierToLogProb(float log_prob, double multiplier) {
   if (log_prob >= 0.0f) {
@@ -661,16 +671,24 @@ bool HasUserSegmentHistory(const Segment& seg) {
 
 void UpdateZenzaiCandidateDescription(Segment::Candidate* cand, float zenzai_lp,
                                       float gru_delta, double combined_cost,
-                                      absl::string_view tag_prefix = "ZENZ:") {
+                                      absl::string_view tag_prefix = "ZENZ:",
+                                      bool has_user_history = false,
+                                      double history_bonus = 0.0) {
   if (cand == nullptr) {
     return;
   }
+  std::string hist_tag;
+  if (has_user_history) {
+    hist_tag = (history_bonus > 0.0)
+                   ? absl::StrFormat("[HIST-%.0f]", history_bonus)
+                   : "[HIST]";
+  }
   std::string tag =
       (std::abs(gru_delta) >= 1e-3f)
-          ? absl::StrFormat("%s%.2f[Δ:%+.2f][E:%.0f]", tag_prefix, zenzai_lp,
-                            gru_delta, combined_cost)
-          : absl::StrFormat("%s%.2f[E:%.0f]", tag_prefix, zenzai_lp,
-                            combined_cost);
+          ? absl::StrFormat("%s%.2f[Δ:%+.2f]%s[E:%.0f]", tag_prefix, zenzai_lp,
+                            gru_delta, hist_tag, combined_cost)
+          : absl::StrFormat("%s%.2f%s[E:%.0f]", tag_prefix, zenzai_lp,
+                            hist_tag, combined_cost);
 
   size_t pos = cand->description.find("ZENZ-GEN:");
   if (pos == std::string::npos) {
@@ -1582,6 +1600,8 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
       float gru_delta = 0.0f;
       bool scored = false;
       size_t orig_order = 0;
+      bool has_user_history = false;
+      double history_bonus = 0.0;
     };
     std::vector<SingleEntry> entries;
     std::vector<std::string> cand_texts;
@@ -1693,10 +1713,16 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
               : 1.0;
       entries[e].zenzai_lp = *score_res.log_probs[e];
       entries[e].gru_delta = gru_deltas[e];
+      entries[e].has_user_history =
+          HasUserSegmentHistoryAttr(*entries[e].cand_ptr);
+      entries[e].history_bonus =
+          entries[e].has_user_history ? ComputeHistoryBonus(snap.config, 1)
+                                      : 0.0;
       entries[e].combined_cost =
           static_cast<double>(entries[e].cand_ptr->cost) + pen -
           gamma * ApplyScriptMultiplierToLogProb(entries[e].zenzai_lp, mult) -
-          alpha_delta * static_cast<double>(entries[e].gru_delta);
+          alpha_delta * static_cast<double>(entries[e].gru_delta) -
+          entries[e].history_bonus;
       entries[e].scored = true;
     }
 
@@ -1736,7 +1762,8 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
         }
         UpdateZenzaiCandidateDescription(
             seg->mutable_candidate(static_cast<int>(i)), entries[i].zenzai_lp,
-            entries[i].gru_delta, entries[i].combined_cost);
+            entries[i].gru_delta, entries[i].combined_cost, "ZENZ:",
+            entries[i].has_user_history, entries[i].history_bonus);
       }
     }
 
@@ -1804,17 +1831,12 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
                     ? GruRewriter::ComputeTextScriptMultiplier(synth_cand.value,
                                                                snap.config)
                     : 1.0;
-            double history_override_pen = 0.0;
-            if (seg->candidates_size() > 0 &&
-                (seg->candidate(0).attributes &
-                 converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0 &&
-                gen_text != seg->candidate(0).value) {
-              history_override_pen = kOptionBUserHistoryOverridePenalty;
-            }
+            // Option A already subtracted user_history_bonus from
+            // entries[0].combined_cost when candidate(0) came from history, so
+            // do not double-penalize Option B here.
             const double gen_cost =
                 static_cast<double>(entries[0].cand_ptr->cost) +
-                snap.config.zenzai_gen_promotion_cost_penalty + gen_pen +
-                history_override_pen -
+                snap.config.zenzai_gen_promotion_cost_penalty + gen_pen -
                 gamma * ApplyScriptMultiplierToLogProb(gen_lp, gen_mult) -
                 alpha_delta * static_cast<double>(gen_delta);
 
@@ -2180,9 +2202,29 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
     }
     const double m_span = ComputeWeightedSpanScriptMultiplier(
         gru_rewriter_, snap.config, paths[p].segment_values);
-    const double cost = ComputeCombinedConversionCost(
-        paths[p].total_viterbi_cost, paths[p].total_penalty,
-        *score_res.log_probs[p], m_span, gru_deltas[p], gamma, alpha_delta);
+    size_t hist_count = 0;
+    for (size_t offset = 0; offset < num_segs; ++offset) {
+      const Segment& seg = segments->segment(span_start + offset);
+      const std::string& val = paths[p].segment_values[offset];
+      for (size_t ci = 0; ci < seg.candidates_size(); ++ci) {
+        const auto& cand = seg.candidate(ci);
+        if ((cand.attributes & converter::Attribute::COMMAND_CANDIDATE) != 0) {
+          continue;
+        }
+        if (cand.value == val) {
+          if (HasUserSegmentHistoryAttr(cand)) {
+            ++hist_count;
+          }
+          break;
+        }
+      }
+    }
+    const double cost =
+        ComputeCombinedConversionCost(
+            paths[p].total_viterbi_cost, paths[p].total_penalty,
+            *score_res.log_probs[p], m_span, gru_deltas[p], gamma,
+            alpha_delta) -
+        ComputeHistoryBonus(snap.config, hist_count);
     ranked.push_back({p, cost});
   }
   if (ranked.empty()) {
@@ -2238,9 +2280,12 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
           if (snap.config.show_gru_score &&
               path_idx < score_res.log_probs.size() &&
               score_res.log_probs[path_idx].has_value()) {
+            Segment::Candidate* placed = seg->mutable_candidate(next_pos);
+            const bool has_hist = HasUserSegmentHistoryAttr(*placed);
             UpdateZenzaiCandidateDescription(
-                seg->mutable_candidate(next_pos), *score_res.log_probs[path_idx],
-                gru_deltas[path_idx], ranked[r].cost);
+                placed, *score_res.log_probs[path_idx], gru_deltas[path_idx],
+                ranked[r].cost, "ZENZ:", has_hist,
+                has_hist ? ComputeHistoryBonus(snap.config, 1) : 0.0);
           }
           ++next_pos;
           break;
@@ -2324,20 +2369,11 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
             }
             const double gen_mult = ComputeWeightedSpanScriptMultiplier(
                 gru_rewriter_, snap.config, *aligned);
-            double history_override_pen = 0.0;
-            for (size_t offset = 0; offset < num_segs; ++offset) {
-              const Segment& seg = segments->segment(span_start + offset);
-              if (seg.candidates_size() > 0 &&
-                  (seg.candidate(0).attributes &
-                   converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0 &&
-                  (*aligned)[offset] != seg.candidate(0).value) {
-                history_override_pen += kOptionBUserHistoryOverridePenalty;
-              }
-            }
+            // Option A already subtracted user_history_bonus per history
+            // segment in best_combined_cost; do not double-penalize Option B.
             const double gen_cost = ComputeCombinedConversionCost(
                 paths[best_idx].total_viterbi_cost,
-                snap.config.zenzai_gen_promotion_cost_penalty + gen_pen +
-                    history_override_pen,
+                snap.config.zenzai_gen_promotion_cost_penalty + gen_pen,
                 gen_lp, gen_mult, gen_delta, gamma, alpha_delta);
 
             const bool promote_top1 = (gen_cost < best_combined_cost);

@@ -2069,5 +2069,64 @@ TEST_F(EnglishFallbackRewriterTest,
   EXPECT_TRUE(splits.empty());
 }
 
+TEST_F(EnglishFallbackRewriterTest,
+       CustomRomajiPureKanaSegmentDoesNotSliceShortEnglishWord) {
+  // Reproduces coding profile (threshold=10000) with custom Romaji mapping
+  // ("d" -> "あ", "od" -> "や" spelling "dod") on single pure-kana phrase
+  // "あやしいきがします" (wcost=10273).
+  const std::string config_path =
+      GruConfigManager::ResolveConfigFilePath("", /*allow_in_test=*/true);
+  GruPenaltyConfig cfg;
+  cfg.enable_english_fallback = true;
+  cfg.english_fallback_cost_threshold = 10000.0;
+  cfg.user_english_words = {"dod"};
+  ASSERT_TRUE(GruConfigManager::SaveConfig(cfg, config_path));
+
+  auto table = std::make_shared<composer::Table>();
+  table->AddRule("d", "あ", "");
+  table->AddRule("od", "や", "");
+  table->AddRule("ls", "し", "");
+  table->AddRule("s", "い", "");
+  table->AddRule("hs", "き", "");
+  table->AddRule("nd", "が", "");
+  table->AddRule(",d", "ま", "");
+  table->AddRule("le", "す", "");
+  commands::Request client_request;
+  config::Config default_config;
+  composer::Composer composer(table, client_request, default_config);
+  InsertASCIISequence("dodlsshsndls,dle", &composer);
+  ASSERT_EQ(composer.GetQueryForConversion(), "あやしいきがします");
+
+  dictionary::EnglishDictionary dict;
+  dict.AddWord("dod");
+  EnglishFallbackRewriter rewriter(*pos_matcher_, std::move(dict));
+
+  Segments segs;
+  Segment* s0 = segs.add_segment();
+  s0->set_key("あやしいきがします");
+  auto* c0 = s0->add_candidate();
+  c0->key = "あやしいきがします";
+  c0->value = "怪しい気がします";
+  c0->cost = 13490;
+  c0->wcost = 10273;
+
+  const ConversionRequest request =
+      ConversionRequestBuilder()
+          .SetComposer(composer)
+          .SetRequestType(ConversionRequest::CONVERSION)
+          .Build();
+  EXPECT_TRUE(EnglishFallbackRewriter::FindCrossBoundarySplitOffsets(
+                  composer.CreateComposerData(), segs, request)
+                  .empty());
+  EXPECT_FALSE(rewriter.CheckResizeSegmentsRequest(request, segs).has_value());
+  EXPECT_FALSE(rewriter.Rewrite(request, &segs));
+  ASSERT_EQ(segs.conversion_segments_size(), 1);
+  EXPECT_EQ(segs.conversion_segment(0).candidate(0).value, "怪しい気がします");
+
+  GruPenaltyConfig clean;
+  clean.enable_english_fallback = true;
+  ASSERT_TRUE(GruConfigManager::SaveConfig(clean, config_path));
+}
+
 }  // namespace
 }  // namespace mozc

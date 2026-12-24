@@ -3309,11 +3309,13 @@ TEST(GruRewriterResegmentTest,
 }
 
 TEST_F(GruRewriterTest,
-       PreservesUserSegmentHistoryCandidateInSingleAndMultiSegment) {
+       AppliesUserSegmentHistoryBonusInSingleAndMultiSegment) {
   GruPenaltyConfig cfg;
   cfg.enable_gru_rewriter = true;
   cfg.enable_auto_alpha = false;
   cfg.gru_score_weight = 800.0;
+  cfg.show_gru_score = true;
+  cfg.user_history_bonus = 1200.0;
   const std::string test_cfg = FileUtil::JoinPath(
       std::filesystem::temp_directory_path().string(), "gru_hist_pref_test.ini");
   ASSERT_TRUE(config::GruConfigManager::SaveConfig(cfg, test_cfg));
@@ -3322,21 +3324,43 @@ TEST_F(GruRewriterTest,
 
   ConversionRequest req;
 
-  // 1. Single-segment: USER_SEGMENT_HISTORY_REWRITER candidate stays at index 0
-  // even when normal candidate has lower Viterbi cost and better GRU score.
+  // 1. Single-segment: close Viterbi gap (500 < 1200) keeps history candidate
+  // at index 0 and shows [HIST-1200] tag.
   {
     Segments segs;
     Segment* seg = segs.add_segment();
     seg->set_key("はし");
-    AddCandidate("はし", "箸", 2500, seg);
+    AddCandidate("はし", "箸", 1000, seg);
     seg->mutable_candidate(0)->attributes |=
         converter::Attribute::USER_SEGMENT_HISTORY_REWRITER;
     AddCandidate("はし", "橋", 500, seg);
     rewriter_->Rewrite(req, &segs);
     EXPECT_EQ(segs.conversion_segment(0).candidate(0).value, "箸");
+    EXPECT_NE(segs.conversion_segment(0).candidate(0).description.find(
+                  "[HIST-1200]"),
+              std::string::npos);
+    EXPECT_EQ(segs.conversion_segment(0).candidate(1).description.find("[HIST"),
+              std::string::npos);
   }
 
-  // 2. Multi-segment beam search preserves USER_SEGMENT_HISTORY_REWRITER.
+  // 2. Single-segment: large Viterbi gap (4000 > 1200) overrides history.
+  {
+    Segments segs;
+    Segment* seg = segs.add_segment();
+    seg->set_key("はし");
+    AddCandidate("はし", "箸", 4500, seg);
+    seg->mutable_candidate(0)->attributes |=
+        converter::Attribute::USER_SEGMENT_HISTORY_REWRITER;
+    AddCandidate("はし", "橋", 500, seg);
+    rewriter_->Rewrite(req, &segs);
+    EXPECT_EQ(segs.conversion_segment(0).candidate(0).value, "橋");
+    EXPECT_NE(segs.conversion_segment(0).candidate(1).description.find(
+                  "[HIST-1200]"),
+              std::string::npos);
+  }
+
+  // 3. Multi-segment beam search respects finite bonus: close gap keeps
+  // history, large gap lets stronger candidate win.
   {
     Segments segs;
     Segment* s0 = segs.add_segment();
@@ -3345,13 +3369,53 @@ TEST_F(GruRewriterTest,
 
     Segment* s1 = segs.add_segment();
     s1->set_key("はしを");
-    AddCandidate("はしを", "箸を", 2500, s1);
+    AddCandidate("はしを", "箸を", 1000, s1);
     s1->mutable_candidate(0)->attributes |=
         converter::Attribute::USER_SEGMENT_HISTORY_REWRITER;
     AddCandidate("はしを", "橋を", 500, s1);
 
     rewriter_->Rewrite(req, &segs);
     EXPECT_EQ(segs.conversion_segment(1).candidate(0).value, "箸を");
+    EXPECT_NE(segs.conversion_segment(1).candidate(0).description.find(
+                  "[HIST-1200]"),
+              std::string::npos);
+  }
+  {
+    Segments segs;
+    Segment* s0 = segs.add_segment();
+    s0->set_key("きょうは");
+    AddCandidate("きょうは", "今日は", 500, s0);
+
+    Segment* s1 = segs.add_segment();
+    s1->set_key("はしを");
+    AddCandidate("はしを", "箸を", 4500, s1);
+    s1->mutable_candidate(0)->attributes |=
+        converter::Attribute::USER_SEGMENT_HISTORY_REWRITER;
+    AddCandidate("はしを", "橋を", 500, s1);
+
+    rewriter_->Rewrite(req, &segs);
+    EXPECT_EQ(segs.conversion_segment(1).candidate(0).value, "橋を");
+    EXPECT_NE(segs.conversion_segment(1).candidate(1).description.find(
+                  "[HIST-1200]"),
+              std::string::npos);
+  }
+
+  // 4. user_history_bonus = 0 displays [HIST] without subtracting cost.
+  cfg.user_history_bonus = 0.0;
+  ASSERT_TRUE(config::GruConfigManager::SaveConfig(cfg, test_cfg));
+  ASSERT_TRUE(rewriter_->Reload());
+  {
+    Segments segs;
+    Segment* seg = segs.add_segment();
+    seg->set_key("はし");
+    AddCandidate("はし", "箸", 1000, seg);
+    seg->mutable_candidate(0)->attributes |=
+        converter::Attribute::USER_SEGMENT_HISTORY_REWRITER;
+    AddCandidate("はし", "橋", 500, seg);
+    rewriter_->Rewrite(req, &segs);
+    EXPECT_EQ(segs.conversion_segment(0).candidate(0).value, "橋");
+    EXPECT_NE(segs.conversion_segment(0).candidate(1).description.find("[HIST]"),
+              std::string::npos);
   }
 
   std::error_code ec;

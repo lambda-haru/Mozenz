@@ -277,9 +277,20 @@ struct CandidateScore {
   float gru_score = 0.0f;
   PenaltyType penalty_type = PenaltyType::NONE;
   double penalty_val = 0.0;
+  bool has_user_history = false;
+  double history_bonus = 0.0;
   bool within_cost_diff = true;
   bool is_best = false;
 };
+
+bool HasUserSegmentHistoryAttr(const Segment::Candidate& cand) {
+  return (cand.attributes &
+          converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0;
+}
+
+double GetUserHistoryBonus(const GruPenaltyConfig& config) {
+  return std::max(0.0, config.user_history_bonus);
+}
 
 size_t ComputeEffectivePrefixChars(const std::string& hist_prefix,
                                    const std::string& current_prefix) {
@@ -398,8 +409,7 @@ int32_t ComputeSegmentMinCost(const Segment& seg,
 
 bool IsCandidateWithinCostDiff(const Segment::Candidate& cand,
                                int32_t ref_min_cost) {
-  if ((cand.attributes &
-       converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0) {
+  if (HasUserSegmentHistoryAttr(cand)) {
     return true;
   }
   return cand.cost <= ref_min_cost + kMaxCostDiff;
@@ -409,17 +419,6 @@ bool CompareCandidateScores(const CandidateScore& a,
                             const CandidateScore& b) {
   if (a.within_cost_diff != b.within_cost_diff) {
     return a.within_cost_diff;
-  }
-  const bool a_hist =
-      a.cand_ptr != nullptr &&
-      (a.cand_ptr->attributes &
-       converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0;
-  const bool b_hist =
-      b.cand_ptr != nullptr &&
-      (b.cand_ptr->attributes &
-       converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0;
-  if (a_hist != b_hist) {
-    return a_hist;
   }
   return a.combined_cost < b.combined_cost;
 }
@@ -446,6 +445,7 @@ std::vector<CandidateScore> EvaluateSegmentCandidates(
     out_next_contexts->resize(num_eval);
   }
 
+  const double hist_bonus = GetUserHistoryBonus(penalty_config);
   for (size_t i = 0; i < num_eval; ++i) {
     const auto& cand = seg.candidate(i);
     const bool is_emoji = IsCandidateEmoji(cand);
@@ -455,6 +455,7 @@ std::vector<CandidateScore> EvaluateSegmentCandidates(
         model, indexer, cand, context, penalty_config, next_ctx_ptr);
     const PenaltyResult penalty_res =
         CalculatePenalty(cand, is_emoji, penalty_config);
+    const bool has_hist = HasUserSegmentHistoryAttr(cand);
     const bool within = IsCandidateWithinCostDiff(cand, ref_min_cost);
 
     CandidateScore cs;
@@ -463,6 +464,8 @@ std::vector<CandidateScore> EvaluateSegmentCandidates(
     cs.gru_score = gru_score;
     cs.penalty_type = penalty_res.type;
     cs.penalty_val = penalty_res.penalty;
+    cs.has_user_history = has_hist;
+    cs.history_bonus = has_hist ? hist_bonus : 0.0;
     cs.within_cost_diff = within;
     scored.push_back(cs);
   }
@@ -475,7 +478,8 @@ std::vector<CandidateScore> EvaluateSegmentCandidates(
 
   for (auto& cs : scored) {
     cs.combined_cost = static_cast<double>(cs.viterbi_cost) -
-                       (alpha_eff * cs.gru_score) + cs.penalty_val;
+                       (alpha_eff * cs.gru_score) + cs.penalty_val -
+                       cs.history_bonus;
   }
   return scored;
 }
@@ -487,18 +491,26 @@ void UpdateCandidateDescription(Segment::Candidate* cand,
                                 PenaltyType penalty_type,
                                 double penalty_val,
                                 bool within_cost_diff,
-                                bool is_promoted) {
+                                bool is_promoted,
+                                bool has_user_history = false,
+                                double history_bonus = 0.0) {
   std::string penalty_tag;
   if (penalty_type == PenaltyType::KATAKANA && penalty_val > 0.0) {
     penalty_tag = absl::StrFormat("[K+%.0f]", penalty_val);
   } else if (penalty_type == PenaltyType::HIRAGANA && penalty_val > 0.0) {
     penalty_tag = absl::StrFormat("[H+%.0f]", penalty_val);
   }
+  std::string hist_tag;
+  if (has_user_history) {
+    hist_tag = (history_bonus > 0.0)
+                   ? absl::StrFormat("[HIST-%.0f]", history_bonus)
+                   : "[HIST]";
+  }
 
   std::string tag = (penalty_type == PenaltyType::EMOJI)
-      ? absl::StrFormat("GRU:EMOJI[E:%.0f]", combined_cost)
-      : absl::StrFormat("GRU:%.2f%s[E:%.0f][α:%.0f]", gru_score, penalty_tag,
-                        combined_cost, effective_alpha);
+      ? absl::StrFormat("GRU:EMOJI%s[E:%.0f]", hist_tag, combined_cost)
+      : absl::StrFormat("GRU:%.2f%s%s[E:%.0f][α:%.0f]", gru_score, penalty_tag,
+                        hist_tag, combined_cost, effective_alpha);
   if (!within_cost_diff) {
     tag += "[CUT]";
   }
@@ -565,7 +577,8 @@ bool SortSegmentCandidates(Segment* seg,
       UpdateCandidateDescription(cand, scored[i].gru_score, scored[i].combined_cost,
                                  effective_alpha, scored[i].penalty_type,
                                  scored[i].penalty_val, scored[i].within_cost_diff,
-                                 is_promoted);
+                                 is_promoted, scored[i].has_user_history,
+                                 scored[i].history_bonus);
     }
   }
 
@@ -668,10 +681,10 @@ void GruRewriter::RefreshConfigLocked(const commands::Context* context) const {
       CheckAlphaStateFileExternalChangeLocked();
       // Throttled check (1s) for external deletion of the user weights file.
       if (model_ && model_->is_loaded() && loaded_has_user_model_ &&
-          unsaved_updates_count_ == 0 && !user_model_path_.empty() &&
-          !SafeFileExists(user_model_path_)) {
+          !user_model_path_.empty() && !SafeFileExists(user_model_path_)) {
         model_->ResetToBaseWeights();
         ++weights_epoch_;
+        unsaved_updates_count_ = 0;
         loaded_has_user_model_ = false;
         last_weight_revert_id_ = 0;
         last_commit_trained_weights_ = false;
@@ -854,7 +867,9 @@ bool GruRewriter::SwitchProfileLocked(
     profile_or_path_changed = true;
 
     if (model_ && model_->is_loaded()) {
-      loaded_has_user_model_ = model_->SwapUserWeights(user_model_path_);
+      const bool user_model_exists = SafeFileExists(user_model_path_);
+      const bool swapped = model_->SwapUserWeights(user_model_path_);
+      loaded_has_user_model_ = user_model_exists && swapped;
       ++weights_epoch_;
       last_weight_revert_id_ = 0;
       last_alpha_revert_id_ = 0;
@@ -928,7 +943,9 @@ bool GruRewriter::EnsureInitializedLocked() const {
         unsaved_updates_count_ = 0;
       }
       user_model_path_ = user_model_path;
-      loaded_has_user_model_ = model_->SwapUserWeights(user_model_path_);
+      const bool user_model_exists = SafeFileExists(user_model_path_);
+      const bool swapped = model_->SwapUserWeights(user_model_path_);
+      loaded_has_user_model_ = user_model_exists && swapped;
       ++weights_epoch_;
       last_weight_revert_id_ = 0;
       last_commit_trained_weights_ = false;
@@ -1795,11 +1812,11 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
             cand->cost, penalty_config, alpha_base, enable_auto_alpha,
             &alpha_eff);
         if (!scored.empty()) {
-          UpdateCandidateDescription(cand, scored[0].gru_score,
-                                     scored[0].combined_cost, alpha_eff,
-                                     scored[0].penalty_type,
-                                     scored[0].penalty_val,
-                                     scored[0].within_cost_diff, false);
+          UpdateCandidateDescription(
+              cand, scored[0].gru_score, scored[0].combined_cost, alpha_eff,
+              scored[0].penalty_type, scored[0].penalty_val,
+              scored[0].within_cost_diff, false, scored[0].has_user_history,
+              scored[0].history_bonus);
         }
       }
       return false;
@@ -1857,15 +1874,12 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
     size_t text_char_len = 0;
     int32_t total_viterbi_cost = 0;
     double eval_score = 0.0;
-    size_t user_history_count = 0;
     std::vector<SegmentEvalCache> seg_evals;
   };
   auto compare_beam_paths = [](const BeamPath& a, const BeamPath& b) {
-    if (a.user_history_count != b.user_history_count) {
-      return a.user_history_count > b.user_history_count;
-    }
     return a.eval_score < b.eval_score;
   };
+  const double hist_bonus = GetUserHistoryBonus(penalty_config);
 
   const size_t base_prefix_chars = Util::CharsLen(prefix_context);
   const gruscorer::GruContext init_context =
@@ -1900,13 +1914,10 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
         if (!IsCandidateWithinCostDiff(cand, min_cost)) continue;
         const PenaltyResult penalty_res =
             CalculatePenalty(cand, /*is_emoji=*/false, penalty_config);
-        const double eval =
-            static_cast<double>(cand.cost) + penalty_res.penalty;
-        const size_t hist_inc =
-            (cand.attributes &
-             converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0
-                ? 1
-                : 0;
+        const double cand_hist_bonus =
+            HasUserSegmentHistoryAttr(cand) ? hist_bonus : 0.0;
+        const double eval = static_cast<double>(cand.cost) +
+                            penalty_res.penalty - cand_hist_bonus;
         BeamPath bp;
         bp.indices = {j};
         bp.penalties = {penalty_res.penalty};
@@ -1914,7 +1925,6 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
         bp.text_char_len = Util::CharsLen(cand.value);
         bp.total_viterbi_cost = cand.cost;
         bp.eval_score = eval;
-        bp.user_history_count = hist_inc;
         bp.seg_evals.push_back(SegmentEvalCache{});
         beam.push_back(std::move(bp));
       }
@@ -1935,11 +1945,6 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
       for (size_t j = 0; j < scored.size(); ++j) {
         if (!scored[j].within_cost_diff) continue;
         const auto& cand = seg0.candidate(j);
-        const size_t hist_inc =
-            (cand.attributes &
-             converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0
-                ? 1
-                : 0;
         BeamPath bp;
         bp.indices = {j};
         bp.penalties = {scored[j].penalty_val};
@@ -1947,17 +1952,11 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
         bp.text_char_len = Util::CharsLen(cand.value);
         bp.total_viterbi_cost = cand.cost;
         bp.eval_score = scored[j].combined_cost;
-        bp.user_history_count = hist_inc;
         bp.seg_evals.push_back(eval0);
         beam.push_back(std::move(bp));
       }
       if (beam.empty() && !scored.empty()) {
         const auto& cand = seg0.candidate(0);
-        const size_t hist_inc =
-            (cand.attributes &
-             converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0
-                ? 1
-                : 0;
         BeamPath bp;
         bp.indices = {0};
         bp.penalties = {scored[0].penalty_val};
@@ -1965,7 +1964,6 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
         bp.text_char_len = Util::CharsLen(cand.value);
         bp.total_viterbi_cost = cand.cost;
         bp.eval_score = scored[0].combined_cost;
-        bp.user_history_count = hist_inc;
         bp.seg_evals.push_back(eval0);
         beam.push_back(std::move(bp));
       }
@@ -2011,13 +2009,10 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
           if (!IsCandidateWithinCostDiff(cand, min_cost)) continue;
           const PenaltyResult penalty_res =
               CalculatePenalty(cand, /*is_emoji=*/false, penalty_config);
-          const double cand_eval =
-              static_cast<double>(cand.cost) + penalty_res.penalty;
-          const size_t hist_inc =
-              (cand.attributes &
-               converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0
-                  ? 1
-                  : 0;
+          const double cand_hist_bonus =
+              HasUserSegmentHistoryAttr(cand) ? hist_bonus : 0.0;
+          const double cand_eval = static_cast<double>(cand.cost) +
+                                   penalty_res.penalty - cand_hist_bonus;
           BeamPath nb;
           nb.indices = path.indices;
           nb.indices.push_back(j);
@@ -2027,7 +2022,6 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
           nb.text_char_len = path.text_char_len + Util::CharsLen(cand.value);
           nb.total_viterbi_cost = path.total_viterbi_cost + cand.cost;
           nb.eval_score = path.eval_score + cand_eval;
-          nb.user_history_count = path.user_history_count + hist_inc;
           nb.seg_evals = path.seg_evals;
           nb.seg_evals.push_back(SegmentEvalCache{});
           next_beam.push_back(std::move(nb));
@@ -2054,11 +2048,6 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
       for (size_t j = 0; j < scored.size(); ++j) {
         if (!scored[j].within_cost_diff) continue;
         const auto& cand = seg.candidate(j);
-        const size_t hist_inc =
-            (cand.attributes &
-             converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0
-                ? 1
-                : 0;
         BeamPath nb;
         nb.indices = path.indices;
         nb.indices.push_back(j);
@@ -2068,7 +2057,6 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
         nb.text_char_len = path.text_char_len + Util::CharsLen(cand.value);
         nb.total_viterbi_cost = path.total_viterbi_cost + cand.cost;
         nb.eval_score = path.eval_score + scored[j].combined_cost;
-        nb.user_history_count = path.user_history_count + hist_inc;
         nb.seg_evals = path.seg_evals;
         nb.seg_evals.push_back(seg_eval);
         next_beam.push_back(std::move(nb));
@@ -2078,11 +2066,8 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
     if (next_beam.empty()) {
       // Fallback if all top-5 candidates exceed min_cost + kMaxCostDiff.
       const auto& cand = seg.candidate(0);
-      const size_t hist_inc =
-          (cand.attributes &
-           converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0
-              ? 1
-              : 0;
+      const double cand_hist_bonus =
+          HasUserSegmentHistoryAttr(cand) ? hist_bonus : 0.0;
       for (const auto& path : beam) {
         BeamPath nb;
         nb.indices = path.indices;
@@ -2092,8 +2077,8 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
         nb.ctx = model_->AdvanceContext(*indexer_, cand.value, path.ctx);
         nb.text_char_len = path.text_char_len + Util::CharsLen(cand.value);
         nb.total_viterbi_cost = path.total_viterbi_cost + cand.cost;
-        nb.eval_score = path.eval_score + static_cast<double>(cand.cost);
-        nb.user_history_count = path.user_history_count + hist_inc;
+        nb.eval_score = path.eval_score + static_cast<double>(cand.cost) -
+                        cand_hist_bonus;
         nb.seg_evals = path.seg_evals;
         nb.seg_evals.push_back(SegmentEvalCache{});
         next_beam.push_back(std::move(nb));
@@ -2185,6 +2170,7 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
               *model_, *indexer_, cand, cached.pre_ctx, penalty_config);
           const PenaltyResult penalty_res =
               CalculatePenalty(cand, is_emoji, penalty_config);
+          const bool has_hist = HasUserSegmentHistoryAttr(cand);
           const bool within = IsCandidateWithinCostDiff(cand, min_cost);
           CandidateScore cs;
           cs.cand_ptr = &cand;
@@ -2192,9 +2178,12 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
           cs.gru_score = gru_score;
           cs.penalty_type = penalty_res.type;
           cs.penalty_val = penalty_res.penalty;
+          cs.has_user_history = has_hist;
+          cs.history_bonus = has_hist ? hist_bonus : 0.0;
           cs.within_cost_diff = within;
           cs.combined_cost = static_cast<double>(cs.viterbi_cost) -
-                             (alpha_eff * cs.gru_score) + cs.penalty_val;
+                             (alpha_eff * cs.gru_score) + cs.penalty_val -
+                             cs.history_bonus;
           scored.push_back(cs);
         }
       }

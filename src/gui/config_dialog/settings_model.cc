@@ -417,6 +417,7 @@ GruPenaltyConfig FinalizeRootGruConfig(const ConfigDialogState& state) {
     cfg.hiragana_length_power = def.hiragana_length_power;
     cfg.alphabet_multiplier = def.alphabet_multiplier;
     cfg.emoji_penalty = def.emoji_penalty;
+    cfg.user_history_bonus = def.user_history_bonus;
     cfg.enable_english_fallback = def.enable_english_fallback;
     cfg.english_fallback_cost_threshold = def.english_fallback_cost_threshold;
     cfg.user_english_words = def.user_english_words;

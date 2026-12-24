@@ -65,6 +65,7 @@ struct GruPenaltyConfig {
   double hiragana_length_power = 1.0;
   double emoji_penalty = 15000.0;
   double alphabet_multiplier = 2.0;
+  double user_history_bonus = 1200.0;
   bool enable_resegmentation = true;
   double resegment_threshold = 400.0;
   bool enable_online_learning = true;

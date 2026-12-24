@@ -546,5 +546,34 @@ TEST_F(UserBoundaryHistoryRewriterTest, HasMatchingBoundaryHistory) {
   EXPECT_FALSE(rewriter.HasMatchingBoundaryHistory(convreq, unrelated));
 }
 
+TEST_F(UserBoundaryHistoryRewriterTest,
+       ExternalFileRemovalClearsHistoryAndRecreatesStorage) {
+  SetIncognito(false);
+  SetLearningLevel(config::Config::DEFAULT_HISTORY);
+
+  UserBoundaryHistoryRewriter rewriter;
+  const ConversionRequest convreq = CreateConversionRequest();
+
+  Segments learned = MakeSegments({"たん", "ぽぽ"}, Segment::FIXED_VALUE);
+  learned.set_resized(true);
+  rewriter.Finish(convreq, learned);
+
+  {
+    Segments query = MakeSegments({"たんぽぽ"}, Segment::FREE);
+    EXPECT_TRUE(rewriter.CheckResizeSegmentsRequest(convreq, query).has_value());
+  }
+
+  const std::string db_path =
+      config::GruConfigManager::ResolveProfileHistoryFileName(
+          "user://boundary.db", "default");
+  ASSERT_OK(FileUtil::Unlink(db_path));
+
+  {
+    Segments query = MakeSegments({"たんぽぽ"}, Segment::FREE);
+    EXPECT_FALSE(rewriter.CheckResizeSegmentsRequest(convreq, query).has_value());
+  }
+  EXPECT_OK(FileUtil::FileExists(db_path));
+}
+
 }  // namespace
 }  // namespace mozc

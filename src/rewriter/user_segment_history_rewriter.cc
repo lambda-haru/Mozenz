@@ -690,7 +690,11 @@ void UserSegmentHistoryRewriter::EnsureActiveProfileLoaded(
                                                               profile);
   if (active_profile_ == profile && last_target_filename_ == filename &&
       (storage_ == nullptr || storage_->filename() == filename)) {
-    return;
+    if (storage_ == nullptr || FileUtil::FileExists(filename).ok()) {
+      return;
+    }
+    MOZC_VLOG(1) << "Segment history file removed externally; reopening: "
+                 << filename;
   }
   active_profile_ = profile;
   last_target_filename_ = filename;

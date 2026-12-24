@@ -322,7 +322,7 @@ AdvancedConfigDialog::AdvancedConfigDialog(ConfigDialogState* shared_state,
              SLOT(EnableApplyButton()));
   ConnectAll(findChildren<QDoubleSpinBox*>(), SIGNAL(valueChanged(double)), this,
              SLOT(EnableApplyButton()));
-  ConnectAll(findChildren<QLineEdit*>(), SIGNAL(textEdited(QString)), this,
+  ConnectAll(findChildren<QLineEdit*>(), SIGNAL(textChanged(QString)), this,
              SLOT(EnableApplyButton()));
   ConnectAll(findChildren<QPlainTextEdit*>(), SIGNAL(textChanged()), this,
              SLOT(EnableApplyButton()));
@@ -1037,6 +1037,8 @@ void AdvancedConfigDialog::SetupMogruUi() {
         "半角英数字 ペナルティ倍率 (alphabet_multiplier):"));
     gruEmojiPenaltyLabel->setText(
         QString::fromUtf8("絵文字・記号 固定ペナルティ (emoji_penalty):"));
+    gruUserHistoryBonusLabel->setText(QString::fromUtf8(
+        "ユーザー文節履歴ボーナス (user_history_bonus):"));
 
     gruProfileGroupBox->setTitle(
         QString::fromUtf8("コンテキストプロファイル (文脈切り替え)"));
@@ -1410,6 +1412,7 @@ void AdvancedConfigDialog::SaveWidgetsToProfile(GruPenaltyConfig* p) const {
   p->hiragana_length_power = gruHiraganaLengthPowerSpinBox->value();
   p->alphabet_multiplier = gruAlphabetMultiplierSpinBox->value();
   p->emoji_penalty = gruEmojiPenaltySpinBox->value();
+  p->user_history_bonus = gruUserHistoryBonusSpinBox->value();
   p->enable_english_fallback = enableEnglishFallbackCheckBox->isChecked();
   p->english_fallback_cost_threshold =
       englishFallbackCostThresholdSpinBox->value();
@@ -1497,6 +1500,7 @@ void AdvancedConfigDialog::PopulateWidgetsFromProfile(
   gruHiraganaLengthPowerSpinBox->blockSignals(true);
   gruAlphabetMultiplierSpinBox->blockSignals(true);
   gruEmojiPenaltySpinBox->blockSignals(true);
+  gruUserHistoryBonusSpinBox->blockSignals(true);
   enableEnglishFallbackCheckBox->blockSignals(true);
   englishFallbackCostThresholdSpinBox->blockSignals(true);
   userEnglishWordsPlainTextEdit->blockSignals(true);
@@ -1551,6 +1555,7 @@ void AdvancedConfigDialog::PopulateWidgetsFromProfile(
   gruHiraganaLengthPowerSpinBox->setValue(p.hiragana_length_power);
   gruAlphabetMultiplierSpinBox->setValue(p.alphabet_multiplier);
   gruEmojiPenaltySpinBox->setValue(p.emoji_penalty);
+  gruUserHistoryBonusSpinBox->setValue(p.user_history_bonus);
 
   enableEnglishFallbackCheckBox->setChecked(p.enable_english_fallback);
   englishFallbackCostThresholdSpinBox->setValue(
@@ -1670,6 +1675,7 @@ void AdvancedConfigDialog::PopulateWidgetsFromProfile(
   gruHiraganaLengthPowerSpinBox->blockSignals(false);
   gruAlphabetMultiplierSpinBox->blockSignals(false);
   gruEmojiPenaltySpinBox->blockSignals(false);
+  gruUserHistoryBonusSpinBox->blockSignals(false);
   enableEnglishFallbackCheckBox->blockSignals(false);
   englishFallbackCostThresholdSpinBox->blockSignals(false);
   userEnglishWordsPlainTextEdit->blockSignals(false);

@@ -1222,6 +1222,7 @@ GruPenaltyConfig GruConfigManager::GetEffectiveProfileConfig(
     eff.hiragana_length_power = p.hiragana_length_power;
     eff.emoji_penalty = p.emoji_penalty;
     eff.alphabet_multiplier = p.alphabet_multiplier;
+    eff.user_history_bonus = p.user_history_bonus;
     eff.enable_resegmentation = p.enable_resegmentation;
     eff.resegment_threshold = p.resegment_threshold;
     eff.enable_online_learning = p.enable_online_learning;
@@ -1254,6 +1255,7 @@ GruPenaltyConfig GruConfigManager::GetEffectiveProfileConfig(
     eff.hiragana_length_power = p.hiragana_length_power;
     eff.emoji_penalty = p.emoji_penalty;
     eff.alphabet_multiplier = p.alphabet_multiplier;
+    eff.user_history_bonus = p.user_history_bonus;
     eff.enable_resegmentation = p.enable_resegmentation;
     eff.resegment_threshold = p.resegment_threshold;
     eff.enable_online_learning = p.enable_online_learning;
@@ -1262,9 +1264,7 @@ GruPenaltyConfig GruConfigManager::GetEffectiveProfileConfig(
     eff.online_learning_weight_decay = p.online_learning_weight_decay;
     eff.enable_english_fallback = p.enable_english_fallback;
     eff.english_fallback_cost_threshold = p.english_fallback_cost_threshold;
-    if (!p.user_english_words.empty()) {
-      eff.user_english_words = p.user_english_words;
-    }
+    eff.user_english_words = p.user_english_words;
     eff.enable_instant_mode = p.enable_instant_mode;
     eff.instant_learning_rate = p.instant_learning_rate;
     eff.instant_max_weight_delta = p.instant_max_weight_delta;
@@ -1897,6 +1897,11 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
       "# - 英字を含む候補および数字のみの表記（「2」「２」「1,000」「3.14」等）に対し、負の対数尤度スコアを乗算（2.0 = コスト実質2倍加算）します。\n"
       "alphabet_multiplier = %.2f\n"
       "\n"
+      "# 【ユーザー文節履歴 (USER_SEGMENT_HISTORY_REWRITER) に対するスコアボーナス】 (初期値: 1200.0)\n"
+      "# - 履歴候補の結合コストからこの値を減算して優遇します（無条件固定はしません）。\n"
+      "# - 0 にすると履歴ボーナスなし（純粋なニューラル・Viterbi スコア順）になります。\n"
+      "user_history_bonus = %.1f\n"
+      "\n"
       "# 【文節区切り再編成（Resegmentation）の有効化】 (初期値: true)\n"
       "# - GRU 言語モデルの文全体スコアを用いて、より自然な文節区切り位置へ自動変更します。\n"
       "# - true: 有効, false: 無効（従来の Viterbi による固定区切りを使用）\n"
@@ -2006,6 +2011,7 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
       config.hiragana_length_power,
       config.emoji_penalty,
       config.alphabet_multiplier,
+      config.user_history_bonus,
       config.enable_resegmentation ? "true" : "false",
       config.resegment_threshold,
       config.enable_online_learning ? "true" : "false",
@@ -2176,8 +2182,9 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
       SanitizeIniSingleLine(config.typo_custom_vowel_keys),
       SanitizeIniSingleLine(config.typo_custom_yoon_keys));
 
+  const auto builtin_defaults = GetBuiltinDefaultProfiles(config);
   std::map<std::string, GruPenaltyConfig> effective_profiles;
-  for (const auto& kv : GetBuiltinDefaultProfiles(config)) {
+  for (const auto& kv : builtin_defaults) {
     if (config.deleted_profiles.count(kv.first) == 0) {
       effective_profiles[kv.first] = kv.second;
     }
@@ -2207,277 +2214,370 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
     const GruPenaltyConfig& p = kv.second;
     if (name == "default") continue;
 
+    // For built-in presets, ParseConfigFileInternal seeds the section from
+    // builtin_defaults[name] rather than root `config`. Emit a key whenever it
+    // differs from either root (for readability) or the built-in baseline (so
+    // clearing/matching root does not revert to the preset default on reload).
+    const auto it_builtin_base = builtin_defaults.find(name);
+    const GruPenaltyConfig& baseline =
+        (it_builtin_base != builtin_defaults.end()) ? it_builtin_base->second
+                                                    : config;
+    auto should_emit = [](const auto& pv, const auto& cv, const auto& bv) {
+      return pv != cv || pv != bv;
+    };
+
     result += absl::StrFormat("\n[profile.%s]\n", name);
-    if (p.gru_score_weight != config.gru_score_weight) {
+    if (should_emit(p.gru_score_weight, config.gru_score_weight,
+                    baseline.gru_score_weight)) {
       result += absl::StrFormat("gru_score_weight = %.1f\n", p.gru_score_weight);
     }
-    if (p.enable_auto_alpha != config.enable_auto_alpha) {
+    if (should_emit(p.enable_auto_alpha, config.enable_auto_alpha,
+                    baseline.enable_auto_alpha)) {
       result += absl::StrFormat("enable_auto_alpha = %s\n",
                                 p.enable_auto_alpha ? "true" : "false");
     }
-    if (p.katakana_multiplier != config.katakana_multiplier) {
+    if (should_emit(p.katakana_multiplier, config.katakana_multiplier,
+                    baseline.katakana_multiplier)) {
       result += absl::StrFormat("katakana_multiplier = %.2f\n", p.katakana_multiplier);
     }
-    if (p.hiragana_multiplier != config.hiragana_multiplier) {
+    if (should_emit(p.hiragana_multiplier, config.hiragana_multiplier,
+                    baseline.hiragana_multiplier)) {
       result += absl::StrFormat("hiragana_multiplier = %.2f\n", p.hiragana_multiplier);
     }
-    if (p.hiragana_length_power != config.hiragana_length_power) {
+    if (should_emit(p.hiragana_length_power, config.hiragana_length_power,
+                    baseline.hiragana_length_power)) {
       result += absl::StrFormat("hiragana_length_power = %.2f\n", p.hiragana_length_power);
     }
-    if (p.emoji_penalty != config.emoji_penalty) {
+    if (should_emit(p.emoji_penalty, config.emoji_penalty,
+                    baseline.emoji_penalty)) {
       result += absl::StrFormat("emoji_penalty = %.1f\n", p.emoji_penalty);
     }
-    if (p.alphabet_multiplier != config.alphabet_multiplier) {
+    if (should_emit(p.alphabet_multiplier, config.alphabet_multiplier,
+                    baseline.alphabet_multiplier)) {
       result += absl::StrFormat("alphabet_multiplier = %.2f\n", p.alphabet_multiplier);
     }
-    if (p.enable_resegmentation != config.enable_resegmentation) {
+    if (should_emit(p.user_history_bonus, config.user_history_bonus,
+                    baseline.user_history_bonus)) {
+      result += absl::StrFormat("user_history_bonus = %.1f\n", p.user_history_bonus);
+    }
+    if (should_emit(p.enable_resegmentation, config.enable_resegmentation,
+                    baseline.enable_resegmentation)) {
       result += absl::StrFormat("enable_resegmentation = %s\n",
                                 p.enable_resegmentation ? "true" : "false");
     }
-    if (p.resegment_threshold != config.resegment_threshold) {
+    if (should_emit(p.resegment_threshold, config.resegment_threshold,
+                    baseline.resegment_threshold)) {
       result += absl::StrFormat("resegment_threshold = %.1f\n", p.resegment_threshold);
     }
-    if (p.enable_online_learning != config.enable_online_learning) {
+    if (should_emit(p.enable_online_learning, config.enable_online_learning,
+                    baseline.enable_online_learning)) {
       result += absl::StrFormat("enable_online_learning = %s\n",
                                 p.enable_online_learning ? "true" : "false");
     }
-    if (p.online_learning_mode != config.online_learning_mode) {
+    if (should_emit(p.online_learning_mode, config.online_learning_mode,
+                    baseline.online_learning_mode)) {
       result += absl::StrFormat("online_learning_mode = %s\n",
                                 p.online_learning_mode);
     }
-    if (p.online_learning_rate != config.online_learning_rate) {
+    if (should_emit(p.online_learning_rate, config.online_learning_rate,
+                    baseline.online_learning_rate)) {
       result += absl::StrFormat("online_learning_rate = %.5f\n", p.online_learning_rate);
     }
-    if (p.online_learning_weight_decay != config.online_learning_weight_decay) {
+    if (should_emit(p.online_learning_weight_decay,
+                    config.online_learning_weight_decay,
+                    baseline.online_learning_weight_decay)) {
       result += absl::StrFormat("online_learning_weight_decay = %.5f\n", p.online_learning_weight_decay);
     }
-    if (p.enable_english_fallback != config.enable_english_fallback) {
+    if (should_emit(p.enable_english_fallback, config.enable_english_fallback,
+                    baseline.enable_english_fallback)) {
       result += absl::StrFormat("enable_english_fallback = %s\n",
                                 p.enable_english_fallback ? "true" : "false");
     }
-    if (p.english_fallback_cost_threshold != config.english_fallback_cost_threshold) {
+    if (should_emit(p.english_fallback_cost_threshold,
+                    config.english_fallback_cost_threshold,
+                    baseline.english_fallback_cost_threshold)) {
       result += absl::StrFormat("english_fallback_cost_threshold = %.1f\n", p.english_fallback_cost_threshold);
     }
-    if (p.user_english_words != config.user_english_words) {
+    if (should_emit(p.user_english_words, config.user_english_words,
+                    baseline.user_english_words)) {
       result += absl::StrFormat("user_english_words = %s\n",
                                 absl::StrJoin(p.user_english_words, ", "));
     }
-    if (p.enable_instant_mode != config.enable_instant_mode) {
+    if (should_emit(p.enable_instant_mode, config.enable_instant_mode,
+                    baseline.enable_instant_mode)) {
       result += absl::StrFormat("enable_instant_mode = %s\n", p.enable_instant_mode ? "true" : "false");
     }
-    if (p.instant_learning_rate != config.instant_learning_rate) {
+    if (should_emit(p.instant_learning_rate, config.instant_learning_rate,
+                    baseline.instant_learning_rate)) {
       result += absl::StrFormat("instant_learning_rate = %.5f\n", p.instant_learning_rate);
     }
-    if (p.instant_max_weight_delta != config.instant_max_weight_delta) {
+    if (should_emit(p.instant_max_weight_delta,
+                    config.instant_max_weight_delta,
+                    baseline.instant_max_weight_delta)) {
       result += absl::StrFormat("instant_max_weight_delta = %.2f\n", p.instant_max_weight_delta);
     }
-    if (p.neural_engine_mode != config.neural_engine_mode) {
+    if (should_emit(p.neural_engine_mode, config.neural_engine_mode,
+                    baseline.neural_engine_mode)) {
       result += absl::StrFormat("neural_engine_mode = %s\n",
                                 SanitizeIniSingleLine(p.neural_engine_mode));
     }
-    if (p.live_conversion_auto_commit_priority !=
-        config.live_conversion_auto_commit_priority) {
+    if (should_emit(p.live_conversion_auto_commit_priority,
+                    config.live_conversion_auto_commit_priority,
+                    baseline.live_conversion_auto_commit_priority)) {
       result += absl::StrFormat(
           "live_conversion_auto_commit_priority = %s\n",
           SanitizeIniSingleLine(p.live_conversion_auto_commit_priority));
     }
-    if (p.enable_zenzai_rewriter != config.enable_zenzai_rewriter) {
+    if (should_emit(p.enable_zenzai_rewriter, config.enable_zenzai_rewriter,
+                    baseline.enable_zenzai_rewriter)) {
       result += absl::StrFormat("enable_zenzai_rewriter = %s\n",
                                 p.enable_zenzai_rewriter ? "true" : "false");
     }
-    if (p.zenzai_model_path != config.zenzai_model_path) {
+    if (should_emit(p.zenzai_model_path, config.zenzai_model_path,
+                    baseline.zenzai_model_path)) {
       result += absl::StrFormat("zenzai_model_path = %s\n",
                                 SanitizeIniSingleLine(p.zenzai_model_path));
     }
-    if (p.zenzai_prompt_version != config.zenzai_prompt_version) {
+    if (should_emit(p.zenzai_prompt_version, config.zenzai_prompt_version,
+                    baseline.zenzai_prompt_version)) {
       result += absl::StrFormat("zenzai_prompt_version = %s\n",
                                 SanitizeIniSingleLine(p.zenzai_prompt_version));
     }
-    if (p.zenzai_profile != config.zenzai_profile) {
+    if (should_emit(p.zenzai_profile, config.zenzai_profile,
+                    baseline.zenzai_profile)) {
       result += absl::StrFormat("zenzai_profile = %s\n",
                                 SanitizeIniSingleLine(p.zenzai_profile));
     }
-    if (p.zenzai_topic != config.zenzai_topic) {
+    if (should_emit(p.zenzai_topic, config.zenzai_topic,
+                    baseline.zenzai_topic)) {
       result += absl::StrFormat("zenzai_topic = %s\n",
                                 SanitizeIniSingleLine(p.zenzai_topic));
     }
-    if (p.zenzai_style != config.zenzai_style) {
+    if (should_emit(p.zenzai_style, config.zenzai_style,
+                    baseline.zenzai_style)) {
       result += absl::StrFormat("zenzai_style = %s\n",
                                 SanitizeIniSingleLine(p.zenzai_style));
     }
-    if (p.zenzai_preference != config.zenzai_preference) {
+    if (should_emit(p.zenzai_preference, config.zenzai_preference,
+                    baseline.zenzai_preference)) {
       result += absl::StrFormat("zenzai_preference = %s\n",
                                 SanitizeIniSingleLine(p.zenzai_preference));
     }
-    if (p.zenzai_live_latency_budget_ms !=
-        config.zenzai_live_latency_budget_ms) {
+    if (should_emit(p.zenzai_live_latency_budget_ms,
+                    config.zenzai_live_latency_budget_ms,
+                    baseline.zenzai_live_latency_budget_ms)) {
       result += absl::StrFormat("zenzai_live_latency_budget_ms = %d\n",
                                 p.zenzai_live_latency_budget_ms);
     }
-    if (p.zenzai_live_timeout_ms != config.zenzai_live_timeout_ms) {
+    if (should_emit(p.zenzai_live_timeout_ms, config.zenzai_live_timeout_ms,
+                    baseline.zenzai_live_timeout_ms)) {
       result += absl::StrFormat("zenzai_live_timeout_ms = %d\n",
                                 p.zenzai_live_timeout_ms);
     }
-    if (p.zenzai_conversion_timeout_ms != config.zenzai_conversion_timeout_ms) {
+    if (should_emit(p.zenzai_conversion_timeout_ms,
+                    config.zenzai_conversion_timeout_ms,
+                    baseline.zenzai_conversion_timeout_ms)) {
       result += absl::StrFormat("zenzai_conversion_timeout_ms = %d\n",
                                 p.zenzai_conversion_timeout_ms);
     }
-    if (p.zenzai_live_escalation_min_chars !=
-        config.zenzai_live_escalation_min_chars) {
+    if (should_emit(p.zenzai_live_escalation_min_chars,
+                    config.zenzai_live_escalation_min_chars,
+                    baseline.zenzai_live_escalation_min_chars)) {
       result += absl::StrFormat("zenzai_live_escalation_min_chars = %d\n",
                                 p.zenzai_live_escalation_min_chars);
     }
-    if (p.zenzai_live_low_confidence_margin !=
-        config.zenzai_live_low_confidence_margin) {
+    if (should_emit(p.zenzai_live_low_confidence_margin,
+                    config.zenzai_live_low_confidence_margin,
+                    baseline.zenzai_live_low_confidence_margin)) {
       result += absl::StrFormat("zenzai_live_low_confidence_margin = %.1f\n",
                                 p.zenzai_live_low_confidence_margin);
     }
-    if (p.zenzai_score_weight != config.zenzai_score_weight) {
+    if (should_emit(p.zenzai_score_weight, config.zenzai_score_weight,
+                    baseline.zenzai_score_weight)) {
       result += absl::StrFormat("zenzai_score_weight = %.1f\n", p.zenzai_score_weight);
     }
-    if (p.enable_zenzai_gru_delta != config.enable_zenzai_gru_delta) {
+    if (should_emit(p.enable_zenzai_gru_delta, config.enable_zenzai_gru_delta,
+                    baseline.enable_zenzai_gru_delta)) {
       result += absl::StrFormat("enable_zenzai_gru_delta = %s\n",
                                 p.enable_zenzai_gru_delta ? "true" : "false");
     }
-    if (p.zenzai_gru_delta_weight != config.zenzai_gru_delta_weight) {
+    if (should_emit(p.zenzai_gru_delta_weight, config.zenzai_gru_delta_weight,
+                    baseline.zenzai_gru_delta_weight)) {
       result += absl::StrFormat("zenzai_gru_delta_weight = %.1f\n",
                                 p.zenzai_gru_delta_weight);
     }
-    if (p.zenzai_max_rerank_candidates != config.zenzai_max_rerank_candidates) {
+    if (should_emit(p.zenzai_max_rerank_candidates,
+                    config.zenzai_max_rerank_candidates,
+                    baseline.zenzai_max_rerank_candidates)) {
       result += absl::StrFormat("zenzai_max_rerank_candidates = %d\n",
                                 p.zenzai_max_rerank_candidates);
     }
-    if (p.zenzai_max_beam_candidates != config.zenzai_max_beam_candidates) {
+    if (should_emit(p.zenzai_max_beam_candidates,
+                    config.zenzai_max_beam_candidates,
+                    baseline.zenzai_max_beam_candidates)) {
       result += absl::StrFormat("zenzai_max_beam_candidates = %d\n",
                                 p.zenzai_max_beam_candidates);
     }
-    if (p.enable_zenzai_generation_fallback !=
-        config.enable_zenzai_generation_fallback) {
+    if (should_emit(p.enable_zenzai_generation_fallback,
+                    config.enable_zenzai_generation_fallback,
+                    baseline.enable_zenzai_generation_fallback)) {
       result += absl::StrFormat(
           "enable_zenzai_generation_fallback = %s\n",
           p.enable_zenzai_generation_fallback ? "true" : "false");
     }
-    if (p.enable_zenzai_live_generation_fallback !=
-        config.enable_zenzai_live_generation_fallback) {
+    if (should_emit(p.enable_zenzai_live_generation_fallback,
+                    config.enable_zenzai_live_generation_fallback,
+                    baseline.enable_zenzai_live_generation_fallback)) {
       result += absl::StrFormat(
           "enable_zenzai_live_generation_fallback = %s\n",
           p.enable_zenzai_live_generation_fallback ? "true" : "false");
     }
-    if (p.zenzai_gen_trigger_log_prob_per_char !=
-        config.zenzai_gen_trigger_log_prob_per_char) {
+    if (should_emit(p.zenzai_gen_trigger_log_prob_per_char,
+                    config.zenzai_gen_trigger_log_prob_per_char,
+                    baseline.zenzai_gen_trigger_log_prob_per_char)) {
       result += absl::StrFormat("zenzai_gen_trigger_log_prob_per_char = %.2f\n",
                                 p.zenzai_gen_trigger_log_prob_per_char);
     }
-    if (p.zenzai_gen_trigger_viterbi_cost !=
-        config.zenzai_gen_trigger_viterbi_cost) {
+    if (should_emit(p.zenzai_gen_trigger_viterbi_cost,
+                    config.zenzai_gen_trigger_viterbi_cost,
+                    baseline.zenzai_gen_trigger_viterbi_cost)) {
       result += absl::StrFormat("zenzai_gen_trigger_viterbi_cost = %d\n",
                                 p.zenzai_gen_trigger_viterbi_cost);
     }
-    if (p.zenzai_gen_promotion_cost_penalty !=
-        config.zenzai_gen_promotion_cost_penalty) {
+    if (should_emit(p.zenzai_gen_promotion_cost_penalty,
+                    config.zenzai_gen_promotion_cost_penalty,
+                    baseline.zenzai_gen_promotion_cost_penalty)) {
       result += absl::StrFormat("zenzai_gen_promotion_cost_penalty = %.1f\n",
                                 p.zenzai_gen_promotion_cost_penalty);
     }
-    if (p.enable_zenzai_personalization != config.enable_zenzai_personalization) {
+    if (should_emit(p.enable_zenzai_personalization,
+                    config.enable_zenzai_personalization,
+                    baseline.enable_zenzai_personalization)) {
       result += absl::StrFormat("enable_zenzai_personalization = %s\n",
                                 p.enable_zenzai_personalization ? "true" : "false");
     }
-    if (p.zenzai_personalization_scale != config.zenzai_personalization_scale) {
+    if (should_emit(p.zenzai_personalization_scale,
+                    config.zenzai_personalization_scale,
+                    baseline.zenzai_personalization_scale)) {
       result += absl::StrFormat("zenzai_personalization_scale = %.2f\n",
                                 p.zenzai_personalization_scale);
     }
-    if (p.zenzai_personalization_learning_rate !=
-        config.zenzai_personalization_learning_rate) {
+    if (should_emit(p.zenzai_personalization_learning_rate,
+                    config.zenzai_personalization_learning_rate,
+                    baseline.zenzai_personalization_learning_rate)) {
       result += absl::StrFormat("zenzai_personalization_learning_rate = %.2f\n",
                                 p.zenzai_personalization_learning_rate);
     }
-    if (p.zenzai_instant_boost != config.zenzai_instant_boost) {
+    if (should_emit(p.zenzai_instant_boost, config.zenzai_instant_boost,
+                    baseline.zenzai_instant_boost)) {
       result += absl::StrFormat("zenzai_instant_boost = %.2f\n",
                                 p.zenzai_instant_boost);
     }
-    if (p.enable_typo_correction != config.enable_typo_correction) {
+    if (should_emit(p.enable_typo_correction, config.enable_typo_correction,
+                    baseline.enable_typo_correction)) {
       result += absl::StrFormat("enable_typo_correction = %s\n",
                                 p.enable_typo_correction ? "true" : "false");
     }
-    if (p.enable_live_typo_correction != config.enable_live_typo_correction) {
+    if (should_emit(p.enable_live_typo_correction,
+                    config.enable_live_typo_correction,
+                    baseline.enable_live_typo_correction)) {
       result += absl::StrFormat(
           "enable_live_typo_correction = %s\n",
           p.enable_live_typo_correction ? "true" : "false");
     }
-    if (p.enable_typo_context_detection !=
-        config.enable_typo_context_detection) {
+    if (should_emit(p.enable_typo_context_detection,
+                    config.enable_typo_context_detection,
+                    baseline.enable_typo_context_detection)) {
       result += absl::StrFormat(
           "enable_typo_context_detection = %s\n",
           p.enable_typo_context_detection ? "true" : "false");
     }
-    if (p.enable_typo_live_alert != config.enable_typo_live_alert) {
+    if (should_emit(p.enable_typo_live_alert, config.enable_typo_live_alert,
+                    baseline.enable_typo_live_alert)) {
       result += absl::StrFormat("enable_typo_live_alert = %s\n",
                                 p.enable_typo_live_alert ? "true" : "false");
     }
-    if (p.typo_max_edit_distance != config.typo_max_edit_distance) {
+    if (should_emit(p.typo_max_edit_distance, config.typo_max_edit_distance,
+                    baseline.typo_max_edit_distance)) {
       result += absl::StrFormat("typo_max_edit_distance = %d\n",
                                 p.typo_max_edit_distance);
     }
-    if (p.typo_edit_cost_weight != config.typo_edit_cost_weight) {
+    if (should_emit(p.typo_edit_cost_weight, config.typo_edit_cost_weight,
+                    baseline.typo_edit_cost_weight)) {
       result += absl::StrFormat("typo_edit_cost_weight = %.1f\n",
                                 p.typo_edit_cost_weight);
     }
-    if (p.typo_trigger_viterbi_cost != config.typo_trigger_viterbi_cost) {
+    if (should_emit(p.typo_trigger_viterbi_cost,
+                    config.typo_trigger_viterbi_cost,
+                    baseline.typo_trigger_viterbi_cost)) {
       result += absl::StrFormat("typo_trigger_viterbi_cost = %d\n",
                                 p.typo_trigger_viterbi_cost);
     }
-    if (p.typo_context_trigger_log_prob_per_char !=
-        config.typo_context_trigger_log_prob_per_char) {
+    if (should_emit(p.typo_context_trigger_log_prob_per_char,
+                    config.typo_context_trigger_log_prob_per_char,
+                    baseline.typo_context_trigger_log_prob_per_char)) {
       result += absl::StrFormat("typo_context_trigger_log_prob_per_char = %.2f\n",
                                 p.typo_context_trigger_log_prob_per_char);
     }
-    if (p.typo_auto_fix_margin != config.typo_auto_fix_margin) {
+    if (should_emit(p.typo_auto_fix_margin, config.typo_auto_fix_margin,
+                    baseline.typo_auto_fix_margin)) {
       result += absl::StrFormat("typo_auto_fix_margin = %.1f\n",
                                 p.typo_auto_fix_margin);
     }
-    if (p.typo_alert_margin != config.typo_alert_margin) {
+    if (should_emit(p.typo_alert_margin, config.typo_alert_margin,
+                    baseline.typo_alert_margin)) {
       result += absl::StrFormat("typo_alert_margin = %.1f\n",
                                 p.typo_alert_margin);
     }
-    if (p.typo_suggest_margin != config.typo_suggest_margin) {
+    if (should_emit(p.typo_suggest_margin, config.typo_suggest_margin,
+                    baseline.typo_suggest_margin)) {
       result += absl::StrFormat("typo_suggest_margin = %.1f\n",
                                 p.typo_suggest_margin);
     }
-    if (p.typo_live_budget_ms != config.typo_live_budget_ms) {
+    if (should_emit(p.typo_live_budget_ms, config.typo_live_budget_ms,
+                    baseline.typo_live_budget_ms)) {
       result += absl::StrFormat("typo_live_budget_ms = %d\n",
                                 p.typo_live_budget_ms);
     }
-    if (p.typo_max_viterbi_candidates_live !=
-        config.typo_max_viterbi_candidates_live) {
+    if (should_emit(p.typo_max_viterbi_candidates_live,
+                    config.typo_max_viterbi_candidates_live,
+                    baseline.typo_max_viterbi_candidates_live)) {
       result += absl::StrFormat("typo_max_viterbi_candidates_live = %d\n",
                                 p.typo_max_viterbi_candidates_live);
     }
-    if (p.typo_max_viterbi_candidates_conv !=
-        config.typo_max_viterbi_candidates_conv) {
+    if (should_emit(p.typo_max_viterbi_candidates_conv,
+                    config.typo_max_viterbi_candidates_conv,
+                    baseline.typo_max_viterbi_candidates_conv)) {
       result += absl::StrFormat("typo_max_viterbi_candidates_conv = %d\n",
                                 p.typo_max_viterbi_candidates_conv);
     }
-    if (p.typo_enable_zenzai_refinement !=
-        config.typo_enable_zenzai_refinement) {
+    if (should_emit(p.typo_enable_zenzai_refinement,
+                    config.typo_enable_zenzai_refinement,
+                    baseline.typo_enable_zenzai_refinement)) {
       result += absl::StrFormat(
           "typo_enable_zenzai_refinement = %s\n",
           p.typo_enable_zenzai_refinement ? "true" : "false");
     }
-    if (p.typo_keyboard_layout != config.typo_keyboard_layout) {
+    if (should_emit(p.typo_keyboard_layout, config.typo_keyboard_layout,
+                    baseline.typo_keyboard_layout)) {
       result += absl::StrFormat("typo_keyboard_layout = %s\n",
                                 SanitizeIniSingleLine(p.typo_keyboard_layout));
     }
-    if (p.typo_custom_keyboard_rows != config.typo_custom_keyboard_rows) {
+    if (should_emit(p.typo_custom_keyboard_rows,
+                    config.typo_custom_keyboard_rows,
+                    baseline.typo_custom_keyboard_rows)) {
       result += absl::StrFormat(
           "typo_custom_keyboard_rows = %s\n",
           SanitizeIniKeyboardRows(p.typo_custom_keyboard_rows));
     }
-    if (p.typo_custom_vowel_keys != config.typo_custom_vowel_keys) {
+    if (should_emit(p.typo_custom_vowel_keys, config.typo_custom_vowel_keys,
+                    baseline.typo_custom_vowel_keys)) {
       result += absl::StrFormat(
           "typo_custom_vowel_keys = %s\n",
           SanitizeIniSingleLine(p.typo_custom_vowel_keys));
     }
-    if (p.typo_custom_yoon_keys != config.typo_custom_yoon_keys) {
+    if (should_emit(p.typo_custom_yoon_keys, config.typo_custom_yoon_keys,
+                    baseline.typo_custom_yoon_keys)) {
       result += absl::StrFormat(
           "typo_custom_yoon_keys = %s\n",
           SanitizeIniSingleLine(p.typo_custom_yoon_keys));
@@ -2628,6 +2728,11 @@ void GruConfigManager::EnsureConfigFileExists(const std::string& path) {
     append_content +=
         "\n# 【英数字・数値候補に対するスコア乗数】 (初期値: 2.0)\n"
         "alphabet_multiplier = 2.0\n";
+  }
+  if (content.find("user_history_bonus") == std::string::npos) {
+    append_content +=
+        "\n# 【ユーザー文節履歴に対するスコアボーナス】 (初期値: 1200.0)\n"
+        "user_history_bonus = 1200.0\n";
   }
   if (content.find("enable_resegmentation") == std::string::npos) {
     append_content +=
@@ -3409,6 +3514,8 @@ void ApplyConfigKeyValue(GruPenaltyConfig* config,
       config->emoji_penalty = d;
     } else if (key == "alphabet_multiplier") {
       config->alphabet_multiplier = d;
+    } else if (key == "user_history_bonus") {
+      config->user_history_bonus = std::max(0.0, d);
     } else if (key == "resegment_threshold") {
       config->resegment_threshold = d;
     } else if (key == "online_learning_rate") {
@@ -3450,7 +3557,11 @@ GruPenaltyConfig ParseConfigFileInternal(
           absl::StripAsciiWhitespace(raw_sv.substr(0, raw_eq));
       preserve_raw_val = (raw_key == "typo_custom_keyboard_rows" ||
                           raw_key == "typo_custom_vowel_keys" ||
-                          raw_key == "typo_custom_yoon_keys");
+                          raw_key == "typo_custom_yoon_keys" ||
+                          raw_key == "zenzai_profile" ||
+                          raw_key == "zenzai_topic" ||
+                          raw_key == "zenzai_style" ||
+                          raw_key == "zenzai_preference");
     }
     absl::string_view sv = raw_sv;
     if (!preserve_raw_val) {
@@ -3636,6 +3747,12 @@ void ApplyEnvOverridesToSingleConfig(GruPenaltyConfig* config,
   if (const char* e = std::getenv("MOZC_GRU_ALPHABET_MULTIPLIER")) {
     double d = 0.0;
     if (absl::SimpleAtod(e, &d) && std::isfinite(d)) config->alphabet_multiplier = d;
+  }
+  if (const char* e = std::getenv("MOZC_GRU_USER_HISTORY_BONUS")) {
+    double d = 0.0;
+    if (absl::SimpleAtod(e, &d) && std::isfinite(d)) {
+      config->user_history_bonus = std::max(0.0, d);
+    }
   }
   if (const char* e = std::getenv("MOZC_GRU_ENABLE_RESEGMENTATION")) {
     bool b = true;

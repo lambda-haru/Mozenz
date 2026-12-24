@@ -142,6 +142,7 @@ void UserHistoryStorage::Clear() {
   auto lock = AcquireUniqueLock();
   dic_ = std::make_unique<DicCache>(kLruCacheSize);
   config::CharacterFormManager::GetCharacterFormManager()->ClearHistory();
+  file_existed_on_disk_ = false;
   needs_sync_ = true;
   Save();
 }
@@ -163,6 +164,12 @@ bool UserHistoryStorage::Load() {
   }
 
   MigrateNextEntries(&proto);
+  {
+    auto lock = AcquireUniqueLock();
+    if (filename_ == target_filename) {
+      file_existed_on_disk_ = true;
+    }
+  }
 
   return Load(std::move(proto));
 }
@@ -254,6 +261,7 @@ bool UserHistoryStorage::Save() {
     FileUtil::UnlinkIfExists(target_filename).IgnoreError();
     auto lock = AcquireUniqueLock();
     if (filename_ == target_filename) {
+      file_existed_on_disk_ = false;
       needs_sync_ = false;
     }
     return true;
@@ -268,6 +276,7 @@ bool UserHistoryStorage::Save() {
   {
     auto lock = AcquireUniqueLock();
     if (filename_ == target_filename) {
+      file_existed_on_disk_ = true;
       needs_sync_ = false;
     }
   }
@@ -284,14 +293,40 @@ bool UserHistoryStorage::EnsureProfileLoaded(absl::string_view profile_name) {
   {
     auto lock = AcquireUniqueLock();
     if (active_profile_ == prof) {
-      return false;
+      if (!file_existed_on_disk_ || FileUtil::FileExists(filename_).ok()) {
+        return false;
+      }
     }
   }
 
   absl::MutexLock transition_lock(transition_mutex_);
   {
-    auto lock = AcquireUniqueLock();
-    if (active_profile_ == prof) {
+    bool same_profile = false;
+    bool deleted_externally = false;
+    {
+      auto lock = AcquireUniqueLock();
+      if (active_profile_ == prof) {
+        same_profile = true;
+        deleted_externally =
+            file_existed_on_disk_ && !FileUtil::FileExists(filename_).ok();
+      }
+    }
+    if (same_profile) {
+      if (!deleted_externally) {
+        return false;
+      }
+      canceled_ = true;
+      Wait();
+      canceled_ = false;
+      auto lock = AcquireUniqueLock();
+      if (active_profile_ == prof && file_existed_on_disk_ &&
+          !FileUtil::FileExists(filename_).ok()) {
+        dic_->Clear();
+        config::CharacterFormManager::GetCharacterFormManager()->ClearHistory();
+        needs_sync_ = false;
+        file_existed_on_disk_ = false;
+        return true;
+      }
       return false;
     }
   }
@@ -340,6 +375,7 @@ bool UserHistoryStorage::EnsureProfileLoaded(absl::string_view profile_name) {
 
     active_profile_ = prof;
     filename_ = target_filename;
+    file_existed_on_disk_ = has_new_proto;
     dic_->Clear();
     character_form_manager->ClearHistory();
     if (has_new_proto) {

@@ -133,7 +133,7 @@ TEST(EnglishDictionaryTest, Google10000EnglishFileLoad) {
       mozc::testing::GetSourcePath({"data", "english", "google-10000-english.txt"});
 
   ASSERT_TRUE(dict.LoadFromFile(dict_path));
-  EXPECT_GE(dict.size(), 9900);
+  EXPECT_GE(dict.size(), 9000);
 
   // Typical programming words present in google-10000-english
   EXPECT_TRUE(dict.HasWord("merge"));
@@ -143,6 +143,14 @@ TEST(EnglishDictionaryTest, Google10000EnglishFileLoad) {
   EXPECT_TRUE(dict.HasWord("status"));
   EXPECT_TRUE(dict.HasWord("build"));
   EXPECT_TRUE(dict.HasWord("test"));
+  EXPECT_TRUE(dict.HasWord("config"));
+  EXPECT_TRUE(dict.HasWord("struct"));
+
+  // Filtered spam, crawl fragments, 1-2 char entries, and obscure codes.
+  for (const char* removed : {"a", "xx", "dod", "xxx", "phpbb", "msgstr",
+                              "postposted", "viagra", "verzeichnis"}) {
+    EXPECT_FALSE(dict.HasWord(removed)) << removed;
+  }
 
   // Test longest prefix matching with Japanese suffixes
   EXPECT_EQ(dict.LongestPrefixMatch("mergesuru", 3), 5);  // "merge"

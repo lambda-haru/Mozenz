@@ -578,6 +578,17 @@ bool CanCoverSegmentSpan(const std::vector<SegmentEligibilityMetrics>& covered,
     return false;
   }
   if (covered.size() == 1) {
+    // Do not slice an internal substring or leave multiple unmatched kana
+    // inside a single pure-kana segment (no unresolved Romaji ASCII, no
+    // custom-Romaji symbol, no "ww"+vowel boundary chunk). Custom Romaji
+    // layouts can accidentally spell short English dictionary entries such as
+    // "dod" ("あや") inside valid multi-char Japanese phrases whose wcost
+    // crosses coding profile's 10000 threshold (e.g. "あやしいきがします").
+    if (!covered[0].is_unresolved_romaji_alpha &&
+        !covered[0].is_symbol_eligible &&
+        (leading_chars > 0 || extra_chars > 1)) {
+      return false;
+    }
     return true;
   }
 

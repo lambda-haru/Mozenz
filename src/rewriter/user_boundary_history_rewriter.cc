@@ -344,7 +344,11 @@ void UserBoundaryHistoryRewriter::EnsureActiveProfileLoaded(
                                                               profile);
   if (active_profile_ == profile && last_target_filename_ == filename &&
       (storage_.filename().empty() || storage_.filename() == filename)) {
-    return;
+    if (storage_.filename().empty() || FileUtil::FileExists(filename).ok()) {
+      return;
+    }
+    MOZC_VLOG(1) << "Boundary history file removed externally; reopening: "
+                 << filename;
   }
   active_profile_ = profile;
   last_target_filename_ = filename;

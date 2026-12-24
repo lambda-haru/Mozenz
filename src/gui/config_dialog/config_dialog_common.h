@@ -75,8 +75,15 @@ bool EditKeymapInteractive(QWidget* parent, config::Config* proto_config);
 // Opens RomanTableEditorDialog, updating `proto_config->custom_roman_table`.
 bool EditRomanTableInteractive(QWidget* parent, config::Config* proto_config);
 
+// Removes profile-specific personalization files on disk (GRU user model,
+// Zenzai Personal N-gram, adaptive alpha state, and on Linux the Mozc history
+// databases so in-process fcitx5-mozenz drops them immediately).
+void ClearProfilePersonalizationFiles(const std::string& profile_name,
+                                      const GruPenaltyConfig& root_config);
+
 // Prompts user and clears Mozc user history/prediction plus profile-specific
-// GRU user model & Zenzai Personal N-gram files.
+// GRU user model, Zenzai Personal N-gram, adaptive alpha, and (on Linux)
+// history DB files.
 bool ClearPersonalizationDataInteractive(QWidget* parent,
                                          client::ClientInterface* client,
                                          const ConfigDialogState& state);

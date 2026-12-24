@@ -2420,5 +2420,40 @@ TEST_F(UserSegmentHistoryRewriterTest,
   config::GruConfigManager::InvalidateConfigCache();
 }
 
+TEST_F(UserSegmentHistoryRewriterTest,
+       ExternalFileRemovalClearsHistoryAndRecreatesStorage) {
+  std::unique_ptr<UserSegmentHistoryRewriter> rewriter(
+      CreateUserSegmentHistoryRewriter());
+  const ConversionRequest convreq = CreateConversionRequest();
+
+  Segments segments;
+  InitSegments(&segments, 1);
+  segments.mutable_segment(0)->move_candidate(3, 0);
+  segments.mutable_segment(0)->mutable_candidate(0)->attributes |=
+      converter::Attribute::RERANKED;
+  segments.mutable_segment(0)->set_segment_type(Segment::FIXED_VALUE);
+  rewriter->Finish(convreq, segments);
+
+  {
+    Segments probe;
+    InitSegments(&probe, 1);
+    EXPECT_TRUE(rewriter->Rewrite(convreq, &probe));
+    EXPECT_EQ(probe.segment(0).candidate(0).value, "candidate3");
+  }
+
+  const std::string db_path =
+      config::GruConfigManager::ResolveProfileHistoryFileName(
+          "user://segment.db", "default");
+  ASSERT_OK(FileUtil::Unlink(db_path));
+
+  {
+    Segments probe;
+    InitSegments(&probe, 1);
+    EXPECT_FALSE(rewriter->Rewrite(convreq, &probe));
+    EXPECT_EQ(probe.segment(0).candidate(0).value, "candidate0");
+  }
+  EXPECT_OK(FileUtil::FileExists(db_path));
+}
+
 }  // namespace
 }  // namespace mozc

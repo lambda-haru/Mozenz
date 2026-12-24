@@ -54,6 +54,7 @@
 #include "config/gru_config.h"
 #include "gui/base/util.h"
 #include "gui/config_dialog/advanced_config_dialog.h"
+#include "gui/config_dialog/config_dialog_common.h"
 #include "gui/config_dialog/modern_widgets.h"
 #include "gui/config_dialog/settings_model.h"
 #include "protocol/config.pb.h"
@@ -446,6 +447,125 @@ TEST_F(ConfigDialogUiTest, ToggleSwitchClickAndSetCheckedAnimateHandlePosition) 
   EXPECT_EQ(typo_toggle->isChecked(), !initial);
   wait_ms(220);
   EXPECT_DOUBLE_EQ(typo_toggle->handlePosition(), initial ? 0.0 : 1.0);
+}
+
+TEST_F(ConfigDialogUiTest,
+       ClearProfilePersonalizationFilesRemovesTargetProfileData) {
+  GruPenaltyConfig root_cfg;
+  const std::string coding_model =
+      config::GruConfigManager::ResolveProfileUserModelFilePath(
+          "coding", root_cfg.gru_user_model_path);
+  const std::string coding_ngram =
+      config::GruConfigManager::ResolveProfileZenzaiNgramFilePath(
+          "coding", root_cfg.zenzai_user_ngram_path);
+  const std::string coding_alpha =
+      config::GruConfigManager::ResolveProfileAlphaStateFilePath("coding");
+  const std::string coding_seg =
+      config::GruConfigManager::ResolveProfileHistoryFileName(
+          "user://segment.db", "coding");
+  const std::string coding_bnd =
+      config::GruConfigManager::ResolveProfileHistoryFileName(
+          "user://boundary.db", "coding");
+  const std::string coding_hist =
+      config::GruConfigManager::ResolveProfileHistoryFileName(
+          "user://.history.db", "coding");
+
+  const std::string default_seg =
+      config::GruConfigManager::ResolveProfileHistoryFileName(
+          "user://segment.db", "default");
+  const std::string default_model =
+      config::GruConfigManager::ResolveProfileUserModelFilePath(
+          "default", root_cfg.gru_user_model_path);
+
+  ASSERT_TRUE(FileUtil::SetContents(coding_model, "m").ok());
+  ASSERT_TRUE(FileUtil::SetContents(coding_ngram, "n").ok());
+  ASSERT_TRUE(FileUtil::SetContents(coding_alpha, "{}").ok());
+  ASSERT_TRUE(FileUtil::SetContents(coding_seg, "s").ok());
+  ASSERT_TRUE(FileUtil::SetContents(coding_bnd, "b").ok());
+  ASSERT_TRUE(FileUtil::SetContents(coding_hist, "h").ok());
+  ASSERT_TRUE(FileUtil::SetContents(default_seg, "keep_seg").ok());
+  ASSERT_TRUE(FileUtil::SetContents(default_model, "keep_model").ok());
+
+  ClearProfilePersonalizationFiles("coding", root_cfg);
+
+  EXPECT_FALSE(FileUtil::FileExists(coding_model).ok());
+  EXPECT_FALSE(FileUtil::FileExists(coding_ngram).ok());
+  EXPECT_FALSE(FileUtil::FileExists(coding_alpha).ok());
+#ifdef __linux__
+  EXPECT_FALSE(FileUtil::FileExists(coding_seg).ok());
+  EXPECT_FALSE(FileUtil::FileExists(coding_bnd).ok());
+  EXPECT_FALSE(FileUtil::FileExists(coding_hist).ok());
+#endif
+  EXPECT_TRUE(FileUtil::FileExists(default_seg).ok());
+  EXPECT_TRUE(FileUtil::FileExists(default_model).ok());
+}
+
+TEST_F(ConfigDialogUiTest, UserHistoryBonusSpinBoxRoundTripsProfileConfig) {
+  int argc = 1;
+  char arg0[] = "config_dialog_test";
+  char* argv[] = {arg0, nullptr};
+  auto app = GuiUtil::InitQt(argc, argv);
+
+  ConfigDialogState state;
+  GruPenaltyConfig root_cfg;
+  LoadGruConfigIntoState(root_cfg, &state);
+  state.current_profile = "coding";
+  MutableActiveProfile(&state)->user_history_bonus = 650.0;
+
+  AdvancedConfigDialog adv(&state, nullptr);
+  auto* spin = adv.findChild<QDoubleSpinBox*>("gruUserHistoryBonusSpinBox");
+  ASSERT_NE(spin, nullptr);
+  EXPECT_DOUBLE_EQ(spin->value(), 650.0);
+  EXPECT_DOUBLE_EQ(spin->minimum(), 0.0);
+  EXPECT_DOUBLE_EQ(spin->maximum(), 5000.0);
+  EXPECT_DOUBLE_EQ(spin->singleStep(), 50.0);
+
+  spin->setValue(950.0);
+  auto* box = adv.findChild<QDialogButtonBox*>("configDialogButtonBox");
+  ASSERT_NE(box, nullptr);
+  auto* apply = box->button(QDialogButtonBox::Apply);
+  ASSERT_NE(apply, nullptr);
+  EXPECT_TRUE(apply->isEnabled());
+}
+
+TEST_F(ConfigDialogUiTest, ClearingCodingZenzaiTopicEnablesApplyAndPersists) {
+  int argc = 1;
+  char arg0[] = "config_dialog_test";
+  char* argv[] = {arg0, nullptr};
+  auto app = GuiUtil::InitQt(argc, argv);
+
+  const std::string ini_path =
+      config::GruConfigManager::ResolveConfigFilePath("", /*allow_in_test=*/true);
+  ConfigDialogState state;
+  GruPenaltyConfig root_cfg;
+  root_cfg.current_profile = "coding";
+  ASSERT_TRUE(config::GruConfigManager::SaveConfig(root_cfg, ini_path));
+  LoadGruConfigIntoState(root_cfg, &state);
+
+  AdvancedConfigDialog adv(&state, nullptr);
+  auto* topic_edit = adv.findChild<QLineEdit*>("zenzaiTopicLineEdit");
+  ASSERT_NE(topic_edit, nullptr);
+  EXPECT_EQ(topic_edit->text(), QString::fromUtf8("プログラミング・技術"));
+
+  auto* box = adv.findChild<QDialogButtonBox*>("configDialogButtonBox");
+  ASSERT_NE(box, nullptr);
+  auto* apply = box->button(QDialogButtonBox::Apply);
+  ASSERT_NE(apply, nullptr);
+  EXPECT_FALSE(apply->isEnabled());
+
+  topic_edit->setText(QString());
+  EXPECT_TRUE(apply->isEnabled());
+
+  apply->click();
+  QApplication::processEvents();
+
+  config::GruConfigManager::InvalidateConfigCache();
+  const GruPenaltyConfig reloaded =
+      config::GruConfigManager::LoadConfig(ini_path);
+  EXPECT_EQ(
+      config::GruConfigManager::GetEffectiveProfileConfig(reloaded, "coding")
+          .zenzai_topic,
+      "");
 }
 
 }  // namespace

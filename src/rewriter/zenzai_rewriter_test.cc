@@ -1357,33 +1357,97 @@ TEST_F(ZenzaiRewriterTest, CheckResizeRespectsUserBoundaryHistoryCallback) {
 }
 
 TEST_F(ZenzaiRewriterTest,
-       GenerationFallbackProtectsUserSegmentHistoryCandidate) {
+       GenerationFallbackUsesOptionAHistoryBonusWithoutDoublePenalty) {
   GruPenaltyConfig cfg;
   cfg.enable_zenzai_rewriter = true;
   cfg.neural_engine_mode = "zenzai";
   cfg.zenzai_score_weight = 1200.0;
+  cfg.show_gru_score = true;
   cfg.enable_zenzai_generation_fallback = true;
   cfg.zenzai_gen_trigger_log_prob_per_char = -0.10;
   cfg.zenzai_gen_trigger_viterbi_cost = 500;
   cfg.zenzai_gen_promotion_cost_penalty = 1000.0;
+  cfg.user_history_bonus = 2000.0;
   WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
 
   mock_engine_->SetScore("らばい", "ラ倍", -8.0f);
   mock_engine_->SetScore("らばい", "ラ陪", -2.0f);
   mock_engine_->SetOutput("らばい", "ラバイ", -0.1f);
 
-  Segments segs;
-  AddSegment(&segs, "ら", {"ラ"});
-  AddSegment(&segs, "ばい", {"倍", "バイ"});
-  // Mark 陪 with USER_SEGMENT_HISTORY_REWRITER so it enters the beam & wins Option A.
-  AddCandidate(segs.mutable_segment(1), "ばい", "陪", 1000,
-               converter::Attribute::USER_SEGMENT_HISTORY_REWRITER);
+  // With user_history_bonus = 2000, ラ陪 (2000 + 2400 - 2000 = 2400) beats
+  // Option B's ラバイ (2000 + 1000 + 120 = 3120) and shows [HIST-2000].
+  {
+    Segments segs;
+    AddSegment(&segs, "ら", {"ラ"});
+    AddSegment(&segs, "ばい", {"倍", "売"});
+    AddCandidate(segs.mutable_segment(1), "ばい", "陪", 1000,
+                 converter::Attribute::USER_SEGMENT_HISTORY_REWRITER);
 
-  const ConversionRequest req = MakeRequest(/*live_conversion=*/false);
-  EXPECT_TRUE(rewriter_->Rewrite(req, &segs));
-  // Option A promotes 陪; Option B's ラバイ is penalized by
-  // kOptionBUserHistoryOverridePenalty (2000) and cannot clobber 陪.
-  EXPECT_EQ(segs.conversion_segment(1).candidate(0).value, "陪");
+    const ConversionRequest req = MakeRequest(/*live_conversion=*/false);
+    EXPECT_TRUE(rewriter_->Rewrite(req, &segs));
+    EXPECT_EQ(segs.conversion_segment(1).candidate(0).value, "陪");
+    EXPECT_NE(segs.conversion_segment(1).candidate(0).description.find(
+                  "[HIST-2000]"),
+              std::string::npos);
+    EXPECT_EQ(segs.conversion_segment(0).candidate(0).description.find("[HIST"),
+              std::string::npos);
+  }
+
+  // With user_history_bonus = 1200 (default), ラ陪 (2000 + 2400 - 1200 = 3200)
+  // loses to Option B's ラバイ (3120) because Option B is not double-penalized.
+  cfg.user_history_bonus = 1200.0;
+  WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
+  ASSERT_TRUE(rewriter_->Reload());
+  {
+    Segments segs;
+    AddSegment(&segs, "ら", {"ラ"});
+    AddSegment(&segs, "ばい", {"倍", "売"});
+    AddCandidate(segs.mutable_segment(1), "ばい", "陪", 1000,
+                 converter::Attribute::USER_SEGMENT_HISTORY_REWRITER);
+
+    const ConversionRequest req = MakeRequest(/*live_conversion=*/false);
+    EXPECT_TRUE(rewriter_->Rewrite(req, &segs));
+    EXPECT_EQ(segs.conversion_segment(1).candidate(0).value, "バイ");
+  }
+
+  // Single-segment Option A applies -user_history_bonus and renders [HIST-1200].
+  cfg.enable_zenzai_generation_fallback = false;
+  WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
+  ASSERT_TRUE(rewriter_->Reload());
+  mock_engine_->SetScore("いち", "位置", -0.5f);   // 500 + 600 = 1100
+  mock_engine_->SetScore("いち", "イチ", -1.0f);   // 500 + 1200 - 1200 = 500
+  {
+    Segments segs;
+    Segment* seg = segs.add_segment();
+    seg->set_key("いち");
+    AddCandidate(seg, "いち", "位置", 500, 0);
+    AddCandidate(seg, "いち", "イチ", 500,
+                 converter::Attribute::USER_SEGMENT_HISTORY_REWRITER);
+
+    const ConversionRequest req = MakeRequest(/*live_conversion=*/false);
+    EXPECT_TRUE(rewriter_->Rewrite(req, &segs));
+    EXPECT_EQ(segs.conversion_segment(0).candidate(0).value, "イチ");
+    EXPECT_NE(segs.conversion_segment(0).candidate(0).description.find(
+                  "[HIST-1200]"),
+              std::string::npos);
+  }
+  mock_engine_->SetScore("いち", "イチ", -3.0f);   // 500 + 3600 - 1200 = 2900
+  ASSERT_TRUE(rewriter_->Reload());
+  {
+    Segments segs;
+    Segment* seg = segs.add_segment();
+    seg->set_key("いち");
+    AddCandidate(seg, "いち", "イチ", 500,
+                 converter::Attribute::USER_SEGMENT_HISTORY_REWRITER);
+    AddCandidate(seg, "いち", "位置", 500, 0);
+
+    const ConversionRequest req = MakeRequest(/*live_conversion=*/false);
+    EXPECT_TRUE(rewriter_->Rewrite(req, &segs));
+    EXPECT_EQ(segs.conversion_segment(0).candidate(0).value, "位置");
+    EXPECT_NE(segs.conversion_segment(0).candidate(1).description.find(
+                  "[HIST-1200]"),
+              std::string::npos);
+  }
 }
 
 TEST_F(ZenzaiRewriterTest, ReviewLiveAutoCommitSpeculativeHitAndPriorities) {

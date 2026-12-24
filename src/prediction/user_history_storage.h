@@ -270,6 +270,7 @@ class UserHistoryStorage {
 
   std::string filename_;
   std::string active_profile_ = "default";
+  bool file_existed_on_disk_ = false;
   const bool has_custom_filename_ = false;
 };
 }  // namespace mozc::prediction

@@ -316,37 +316,64 @@ bool EditRomanTableInteractive(QWidget* parent, config::Config* proto_config) {
   return true;
 }
 
+void ClearProfilePersonalizationFiles(const std::string& profile_name,
+                                      const GruPenaltyConfig& root_config) {
+  const std::string active_prof =
+      profile_name.empty() ? "default" : profile_name;
+  const std::string user_model_path =
+      config::GruConfigManager::ResolveProfileUserModelFilePath(
+          active_prof, root_config.gru_user_model_path);
+  if (!user_model_path.empty()) {
+    FileUtil::UnlinkIfExists(user_model_path).IgnoreError();
+  }
+  const std::string zenzai_ngram_path =
+      config::GruConfigManager::ResolveProfileZenzaiNgramFilePath(
+          active_prof, root_config.zenzai_user_ngram_path);
+  if (!zenzai_ngram_path.empty()) {
+    FileUtil::UnlinkIfExists(zenzai_ngram_path).IgnoreError();
+  }
+  const std::string alpha_path =
+      config::GruConfigManager::ResolveProfileAlphaStateFilePath(active_prof);
+  if (!alpha_path.empty()) {
+    config::GruConfigManager::ResetAlphaState(active_prof, alpha_path);
+  }
+#ifdef __linux__
+  for (const char* uri :
+       {"user://segment.db", "user://boundary.db", "user://.history.db"}) {
+    const std::string db_path =
+        config::GruConfigManager::ResolveProfileHistoryFileName(uri,
+                                                                active_prof);
+    if (!db_path.empty()) {
+      FileUtil::UnlinkIfExists(db_path).IgnoreError();
+    }
+  }
+#endif
+}
+
 bool ClearPersonalizationDataInteractive(QWidget* parent,
                                          client::ClientInterface* client,
                                          const ConfigDialogState& state) {
   const QString title =
       parent ? parent->windowTitle() : GuiUtil::ProductName();
   const bool is_ja = IsJapaneseUiLocale();
+  const std::string active_prof =
+      state.current_profile.empty() ? "default" : state.current_profile;
+  const QString prof_q = QString::fromUtf8(active_prof.c_str());
   const QString prompt =
       is_ja ? QString::fromUtf8(
-                  "変換の学習履歴と AI 個人学習データ（GRU・Zenzai）をリセットしますか？\n"
+                  "プロファイル「%1」の変換学習履歴と AI 個人学習データ"
+                  "（GRU・Zenzai・自動α）をリセットしますか？\n"
                   "※ユーザー辞書に登録した単語は削除されません。")
-            : QObject::tr("Do you want to clear all personalization and learning data?");
+                  .arg(prof_q)
+            : QObject::tr(
+                  "Do you want to clear all personalization and learning data "
+                  "for profile '%1'?")
+                  .arg(prof_q);
   if (QMessageBox::Ok !=
       QMessageBox::question(parent, title, prompt,
                             QMessageBox::Ok | QMessageBox::Cancel,
                             QMessageBox::Cancel)) {
     return false;
-  }
-
-  const std::string active_prof =
-      state.current_profile.empty() ? "default" : state.current_profile;
-  const std::string user_model_path =
-      config::GruConfigManager::ResolveProfileUserModelFilePath(
-          active_prof, state.root_gru_config.gru_user_model_path);
-  if (!user_model_path.empty()) {
-    FileUtil::UnlinkIfExists(user_model_path).IgnoreError();
-  }
-  const std::string zenzai_ngram_path =
-      config::GruConfigManager::ResolveProfileZenzaiNgramFilePath(
-          active_prof, state.root_gru_config.zenzai_user_ngram_path);
-  if (!zenzai_ngram_path.empty()) {
-    FileUtil::UnlinkIfExists(zenzai_ngram_path).IgnoreError();
   }
 
 #ifdef __linux__
@@ -377,6 +404,7 @@ bool ClearPersonalizationDataInteractive(QWidget* parent,
     }
   }
 #endif
+  ClearProfilePersonalizationFiles(active_prof, state.root_gru_config);
   return true;
 }
 

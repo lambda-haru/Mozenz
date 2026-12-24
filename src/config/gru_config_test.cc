@@ -560,11 +560,25 @@ TEST_F(GruConfigModeIndicatorTest,
   GruPenaltyConfig defaults;
   EXPECT_FALSE(defaults.show_gru_score);
   EXPECT_EQ(defaults.zenzai_conversion_timeout_ms, 500);
+  EXPECT_DOUBLE_EQ(defaults.user_history_bonus, 1200.0);
   EXPECT_DOUBLE_EQ(defaults.resegment_threshold, 400.0);
   EXPECT_DOUBLE_EQ(defaults.zenzai_score_weight, 1200.0);
   EXPECT_DOUBLE_EQ(defaults.zenzai_gru_delta_weight, 400.0);
   EXPECT_EQ(defaults.zenzai_max_beam_candidates, 6);
   EXPECT_DOUBLE_EQ(defaults.zenzai_gen_promotion_cost_penalty, 1000.0);
+
+  GruPenaltyConfig hist_cfg;
+  hist_cfg.user_history_bonus = 750.0;
+  GruPenaltyConfig coding_override = hist_cfg;
+  coding_override.current_profile = "coding";
+  coding_override.user_history_bonus = 300.0;
+  hist_cfg.profiles["coding"] = coding_override;
+  ASSERT_TRUE(GruConfigManager::SaveConfig(hist_cfg, config_file_));
+  const GruPenaltyConfig loaded_hist = GruConfigManager::LoadConfig(config_file_);
+  EXPECT_DOUBLE_EQ(loaded_hist.user_history_bonus, 750.0);
+  const GruPenaltyConfig eff_coding =
+      GruConfigManager::GetEffectiveProfileConfig(loaded_hist, "coding");
+  EXPECT_DOUBLE_EQ(eff_coding.user_history_bonus, 300.0);
 
   const auto builtin_profiles =
       GruConfigManager::GetBuiltinDefaultProfiles(defaults);
@@ -693,6 +707,71 @@ TEST_F(GruConfigModeIndicatorTest,
       GruConfigManager::ResolveProfileUserModelFilePath(
           "../evil", "/tmp/mozenz/grumodel_user.bin");
   EXPECT_EQ(resolved.find(".."), std::string::npos);
+}
+
+TEST_F(GruConfigModeIndicatorTest,
+       BuiltinProfileCanClearOrMatchRootFieldsAndPreserveHashSemicolon) {
+  GruPenaltyConfig cfg;
+  cfg.zenzai_topic = "一般";
+  cfg.user_english_words = {"kubernetes"};
+
+  GruPenaltyConfig coding =
+      GruConfigManager::GetEffectiveProfileConfig(cfg, "coding");
+  coding.zenzai_topic = "";  // Explicitly clear built-in "プログラミング・技術".
+  coding.zenzai_style = "Rust; Go #strict";
+  coding.english_fallback_cost_threshold = cfg.english_fallback_cost_threshold;
+  coding.user_english_words.clear();
+  cfg.profiles["coding"] = coding;
+
+  GruPenaltyConfig business =
+      GruConfigManager::GetEffectiveProfileConfig(cfg, "business");
+  business.zenzai_topic = "一般";  // Match non-empty root.
+  business.zenzai_style = "";      // Clear built-in "丁寧なビジネス文書".
+  cfg.profiles["business"] = business;
+
+  GruPenaltyConfig creative =
+      GruConfigManager::GetEffectiveProfileConfig(cfg, "creative");
+  creative.zenzai_style = "C#・プログラミング";
+  cfg.profiles["creative"] = creative;
+
+  GruPenaltyConfig instant =
+      GruConfigManager::GetEffectiveProfileConfig(cfg, "instant");
+  instant.enable_instant_mode = false;
+  cfg.profiles["instant"] = instant;
+
+  ASSERT_TRUE(GruConfigManager::SaveConfig(cfg, config_file_));
+  GruConfigManager::InvalidateConfigCache();
+  const GruPenaltyConfig loaded = GruConfigManager::LoadConfig(config_file_);
+
+  const GruPenaltyConfig eff_coding =
+      GruConfigManager::GetEffectiveProfileConfig(loaded, "coding");
+  EXPECT_EQ(eff_coding.zenzai_topic, "");
+  EXPECT_EQ(eff_coding.zenzai_style, "Rust; Go #strict");
+  EXPECT_DOUBLE_EQ(eff_coding.english_fallback_cost_threshold, 15000.0);
+  EXPECT_TRUE(eff_coding.user_english_words.empty());
+
+  const GruPenaltyConfig eff_business =
+      GruConfigManager::GetEffectiveProfileConfig(loaded, "business");
+  EXPECT_EQ(eff_business.zenzai_topic, "一般");
+  EXPECT_EQ(eff_business.zenzai_style, "");
+
+  const GruPenaltyConfig eff_creative =
+      GruConfigManager::GetEffectiveProfileConfig(loaded, "creative");
+  EXPECT_EQ(eff_creative.zenzai_style, "C#・プログラミング");
+
+  const GruPenaltyConfig eff_instant =
+      GruConfigManager::GetEffectiveProfileConfig(loaded, "instant");
+  EXPECT_FALSE(eff_instant.enable_instant_mode);
+
+  // Also verify matching root when root zenzai_topic is empty on coding.
+  cfg.zenzai_topic = "";
+  cfg.profiles["coding"].zenzai_topic = "";
+  ASSERT_TRUE(GruConfigManager::SaveConfig(cfg, config_file_));
+  GruConfigManager::InvalidateConfigCache();
+  const GruPenaltyConfig loaded2 = GruConfigManager::LoadConfig(config_file_);
+  EXPECT_EQ(
+      GruConfigManager::GetEffectiveProfileConfig(loaded2, "coding").zenzai_topic,
+      "");
 }
 
 }  // namespace

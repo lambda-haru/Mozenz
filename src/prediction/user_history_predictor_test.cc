@@ -6820,4 +6820,41 @@ TEST_F(UserHistoryPredictorTest, RevertOperatesOnActiveAppMappedProfile) {
   config::GruConfigManager::InvalidateConfigCache();
 }
 
+TEST_F(UserHistoryPredictorTest, ExternalFileRemovalClearsHistory) {
+  UserHistoryPredictor* predictor = GetUserHistoryPredictorWithClearedHistory();
+  SegmentsProxy segments_proxy;
+
+  composer_.Reset();
+  composer_.InsertCharacterPreedit("いち");
+  segments_proxy.Clear();
+  segments_proxy.AddSegment("いち");
+  segments_proxy.AddCandidate(0, "イチ");
+  const ConversionRequest convreq =
+      ConversionRequestBuilder()
+          .SetComposer(composer_)
+          .SetRequestView(request_)
+          .SetConfigView(config_)
+          .SetRequestType(ConversionRequest::CONVERSION)
+          .Build();
+  predictor->Finish(convreq, segments_proxy.MakeLearningResults(), 123);
+  EXPECT_TRUE(predictor->Sync());
+  EXPECT_TRUE(predictor->Wait());
+
+  const ConversionRequest sugreq =
+      ConversionRequestBuilder()
+          .SetComposer(composer_)
+          .SetRequestView(request_)
+          .SetConfigView(config_)
+          .SetRequestType(ConversionRequest::SUGGESTION)
+          .Build();
+  EXPECT_FALSE(predictor->Predict(sugreq).empty());
+
+  const std::string history_path =
+      config::GruConfigManager::ResolveProfileHistoryFileName(
+          "user://.history.db", "default");
+  ASSERT_OK(FileUtil::Unlink(history_path));
+
+  EXPECT_TRUE(predictor->Predict(sugreq).empty());
+}
+
 }  // namespace mozc::prediction
