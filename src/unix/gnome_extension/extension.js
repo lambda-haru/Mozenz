@@ -18,7 +18,6 @@ import {
   resolveFocusedWindowInfo,
 } from './app_resolver.js';
 import {
-  buildAlertDiffPangoMarkup,
   buildPreeditPangoMarkup,
   computeOverlayPosition,
   normalizeOverlayPayload,
@@ -364,6 +363,8 @@ export default class MozenzAppTrackerExtension extends Extension {
    */
   ClearPreeditOverlay() {
     this._lastOverlayPayload = null;
+    this._lastOverlayPos = null;
+    this._lastOverlayCursorKey = null;
     if (this._overlayBox) {
       this._overlayBox.visible = false;
     }
@@ -474,8 +475,13 @@ export default class MozenzAppTrackerExtension extends Extension {
     this._destroyPreeditOverlay();
     this._appliedStyleKey = '';
     this._lastHintText = null;
-    this._lastDiffMarkup = null;
+    this._lastDiffStructureKey = null;
+    this._diffWidgets = [];
+    this._diffItemSeps = [];
+    this._lastDiffThemeTag = '';
     this._lastPreeditMarkup = null;
+    this._lastOverlayPos = null;
+    this._lastOverlayCursorKey = null;
     const isDark = this._isDarkTheme ?? this._computeIsDarkTheme();
     const palette = resolveOverlayPalette({
       isDark,
@@ -504,26 +510,42 @@ export default class MozenzAppTrackerExtension extends Extension {
       this._overlayDestroySignalId = 0;
       this._overlayBox = null;
       this._overlayHintLabel = null;
-      this._overlayCompareLabel = null;
+      this._overlayCompareBox = null;
       this._overlayPreeditLabel = null;
       this._appliedStyleKey = '';
       this._lastHintText = null;
-      this._lastDiffMarkup = null;
+      this._lastDiffStructureKey = null;
+      this._diffWidgets = [];
+      this._diffItemSeps = [];
+      this._lastDiffThemeTag = '';
       this._lastPreeditMarkup = null;
+      this._lastOverlayPos = null;
+      this._lastOverlayCursorKey = null;
     });
     this._overlayHintLabel = new St.Label({
       visible: false,
       style:
         `color: ${palette.hintColor}; font-size: 9.5pt; font-weight: bold; margin-bottom: 3px;`,
     });
-    this._overlayCompareLabel = new St.Label({
+    const compareProps = {
       visible: false,
-      style: `color: ${palette.compareColor}; font-size: 10.5pt; margin-bottom: 4px;`,
-    });
-    this._overlayCompareLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
-    this._overlayCompareLabel.clutter_text.line_wrap = true;
-    this._overlayCompareLabel.clutter_text.line_wrap_mode =
-      Pango.WrapMode.WORD_CHAR;
+      style: 'margin-bottom: 4px;',
+    };
+    if (
+      'orientation' in St.BoxLayout.prototype &&
+      Clutter.Orientation?.VERTICAL !== undefined
+    ) {
+      compareProps.orientation = Clutter.Orientation.VERTICAL;
+    } else {
+      compareProps.vertical = true;
+    }
+    this._overlayCompareBox = new St.BoxLayout(compareProps);
+    this._diffWidgets = [];
+    this._diffItemSeps = [];
+    this._lastDiffThemeTag = '';
+    this._lastDiffStructureKey = null;
+    this._lastOverlayPos = null;
+    this._lastOverlayCursorKey = null;
     this._overlayPreeditLabel = new St.Label({
       style: `color: ${palette.preeditColor}; font-size: 12pt;`,
     });
@@ -533,7 +555,7 @@ export default class MozenzAppTrackerExtension extends Extension {
       Pango.WrapMode.WORD_CHAR;
 
     this._overlayBox.add_child(this._overlayHintLabel);
-    this._overlayBox.add_child(this._overlayCompareLabel);
+    this._overlayBox.add_child(this._overlayCompareBox);
     this._overlayBox.add_child(this._overlayPreeditLabel);
     Main.uiGroup.add_child(this._overlayBox);
   }
@@ -542,12 +564,15 @@ export default class MozenzAppTrackerExtension extends Extension {
     const box = this._overlayBox;
     this._overlayBox = null;
     this._overlayHintLabel = null;
-    this._overlayCompareLabel = null;
+    this._overlayCompareBox = null;
     this._overlayPreeditLabel = null;
     this._appliedStyleKey = '';
     this._lastHintText = null;
-    this._lastDiffMarkup = null;
+    this._lastDiffStructureKey = null;
+    this._diffWidgets = [];
     this._lastPreeditMarkup = null;
+    this._lastOverlayPos = null;
+    this._lastOverlayCursorKey = null;
     if (!box) {
       return;
     }
@@ -687,6 +712,192 @@ export default class MozenzAppTrackerExtension extends Extension {
     return null;
   }
 
+  _updateComparePills(alertDiffs, palette, isDark) {
+    if (!this._overlayCompareBox) {
+      return false;
+    }
+    const validDiffs = Array.isArray(alertDiffs)
+      ? alertDiffs.filter(
+          (d) =>
+            d &&
+            (String(d.zenzai ?? '').length > 0 ||
+              String(d.gru ?? '').length > 0)
+        )
+      : [];
+    if (validDiffs.length === 0) {
+      this._overlayCompareBox.visible = false;
+      return false;
+    }
+
+    const structureKey = JSON.stringify(
+      validDiffs.map((d) => [
+        d.leftLabel || 'Zenz',
+        d.zenzai || '(省略)',
+        d.rightLabel || 'GRU',
+        d.gru || '(省略)',
+      ])
+    );
+    const themeTag = isDark ? '1' : '0';
+    let layoutChanged = false;
+
+    if (this._lastDiffStructureKey !== structureKey) {
+      this._overlayCompareBox.destroy_all_children();
+      this._diffWidgets = [];
+      this._diffItemSeps = [];
+      this._lastDiffThemeTag = themeTag;
+      this._lastDiffStructureKey = structureKey;
+      layoutChanged = true;
+
+      const makeHBox = (extraStyle = '') => {
+        const props = extraStyle ? {style: extraStyle} : {};
+        if (
+          'orientation' in St.BoxLayout.prototype &&
+          Clutter.Orientation?.HORIZONTAL !== undefined
+        ) {
+          props.orientation = Clutter.Orientation.HORIZONTAL;
+        } else {
+          props.vertical = false;
+        }
+        return new St.BoxLayout(props);
+      };
+
+      let curRow = null;
+      let curRowChars = 0;
+      const MAX_ROW_CHARS = 28;
+      for (let i = 0; i < validDiffs.length; i++) {
+        const d = validDiffs[i];
+        const leftLabel = d.leftLabel || 'Zenz';
+        const leftVal = d.zenzai || '(省略)';
+        const rightLabel = d.rightLabel || 'GRU';
+        const rightVal = d.gru || '(省略)';
+        const estChars =
+          leftLabel.length +
+          leftVal.length +
+          rightLabel.length +
+          rightVal.length +
+          6;
+        if (!curRow || (curRowChars > 0 && curRowChars + estChars > MAX_ROW_CHARS)) {
+          curRow = makeHBox(curRow ? 'margin-top: 3px;' : '');
+          this._overlayCompareBox.add_child(curRow);
+          curRowChars = 0;
+        } else {
+          const itemSep = new St.Label({
+            text: '/',
+            style: `color: ${palette.sepColor}; font-size: 10.5pt; margin: 0 7px;`,
+          });
+          curRow.add_child(itemSep);
+          this._diffItemSeps.push(itemSep);
+        }
+        curRowChars += estChars;
+
+        const leftBox = makeHBox();
+        const leftBadge = new St.Label({text: leftLabel});
+        const leftValLabel = new St.Label({text: leftVal});
+        leftBox.add_child(leftBadge);
+        leftBox.add_child(leftValLabel);
+
+        const sepLabel = new St.Label({
+          text: '|',
+          style: `color: ${palette.sepColor}; font-size: 10.5pt; margin: 0 6px;`,
+        });
+
+        const rightBox = makeHBox();
+        const rightBadge = new St.Label({text: rightLabel});
+        const rightValLabel = new St.Label({text: rightVal});
+        rightBox.add_child(rightBadge);
+        rightBox.add_child(rightValLabel);
+
+        curRow.add_child(leftBox);
+        curRow.add_child(sepLabel);
+        curRow.add_child(rightBox);
+
+        this._diffWidgets.push({
+          leftBox,
+          leftBadge,
+          leftValLabel,
+          rightBox,
+          rightBadge,
+          rightValLabel,
+          sepLabel,
+          hasLeftText: Boolean(d.zenzai),
+          hasRightText: Boolean(d.gru),
+          appliedState: '',
+        });
+      }
+    }
+
+    const applySideStyle = (
+      box,
+      badge,
+      valLabel,
+      pillBg,
+      pillFg,
+      isActive,
+      isMuted,
+      hasText
+    ) => {
+      const boxBg = isActive ? palette.highlightBg : 'transparent';
+      const badgeBg = isActive ? 'transparent' : pillBg;
+      const badgeFg = isActive ? palette.highlightFg : pillFg;
+      const valFg = isActive
+        ? palette.highlightFg
+        : isMuted || !hasText
+          ? palette.mutedColor
+          : palette.valueColor;
+      box.style =
+        `background-color: ${boxBg}; border-radius: 4px; padding: 1px 5px;`;
+      badge.style =
+        `background-color: ${badgeBg}; color: ${badgeFg}; ` +
+        'font-size: 9.5pt; font-weight: bold; border-radius: 3px; padding: 0 4px;';
+      valLabel.style =
+        `color: ${valFg}; font-size: 10.5pt; font-weight: bold; margin-left: 4px;`;
+    };
+
+    for (let i = 0; i < validDiffs.length && i < this._diffWidgets.length; i++) {
+      const d = validDiffs[i];
+      const w = this._diffWidgets[i];
+      const activeSide =
+        d.activeSide === 1 || d.activeSide === 2 ? d.activeSide : 0;
+      const stateKey = `${themeTag}:${activeSide}`;
+      if (w.appliedState === stateKey) {
+        continue;
+      }
+      applySideStyle(
+        w.leftBox,
+        w.leftBadge,
+        w.leftValLabel,
+        palette.leftPillBg,
+        palette.leftPillFg,
+        activeSide === 1,
+        activeSide === 2,
+        w.hasLeftText
+      );
+      applySideStyle(
+        w.rightBox,
+        w.rightBadge,
+        w.rightValLabel,
+        palette.rightPillBg,
+        palette.rightPillFg,
+        activeSide === 2,
+        activeSide === 1,
+        w.hasRightText
+      );
+      w.sepLabel.style =
+        `color: ${palette.sepColor}; font-size: 10.5pt; margin: 0 6px;`;
+      w.appliedState = stateKey;
+    }
+
+    if (this._lastDiffThemeTag !== themeTag) {
+      for (const itemSep of this._diffItemSeps) {
+        itemSep.style = `color: ${palette.sepColor}; font-size: 10.5pt; margin: 0 7px;`;
+      }
+      this._lastDiffThemeTag = themeTag;
+    }
+
+    this._overlayCompareBox.visible = true;
+    return layoutChanged;
+  }
+
   _renderPreeditOverlay(payload) {
     if (!this._overlayBox || !this._overlayPreeditLabel) {
       return;
@@ -698,6 +909,7 @@ export default class MozenzAppTrackerExtension extends Extension {
       isLiveAlert: payload.isLiveAlert,
     });
     const styleKey = `${isDark ? '1' : '0'}:${payload.isLiveAlert ? '1' : '0'}`;
+    let layoutChanged = false;
     if (this._appliedStyleKey !== styleKey) {
       this._overlayBox.style =
         `background-color: ${palette.boxBg}; ` +
@@ -707,13 +919,13 @@ export default class MozenzAppTrackerExtension extends Extension {
         this._overlayHintLabel.style =
           `color: ${palette.hintColor}; font-size: 9.5pt; font-weight: bold; margin-bottom: 3px;`;
       }
-      if (this._overlayCompareLabel) {
-        this._overlayCompareLabel.style =
-          `color: ${palette.compareColor}; font-size: 10.5pt; margin-bottom: 4px;`;
+      if (this._overlayCompareBox) {
+        this._overlayCompareBox.style = 'margin-bottom: 4px;';
       }
       this._overlayPreeditLabel.style =
         `color: ${palette.preeditColor}; font-size: 12pt;`;
       this._appliedStyleKey = styleKey;
+      layoutChanged = true;
     }
 
     if (this._overlayHintLabel) {
@@ -722,25 +934,29 @@ export default class MozenzAppTrackerExtension extends Extension {
         if (this._lastHintText !== nextHint) {
           this._overlayHintLabel.set_text(nextHint);
           this._lastHintText = nextHint;
+          layoutChanged = true;
         }
-        this._overlayHintLabel.visible = true;
-      } else {
+        if (!this._overlayHintLabel.visible) {
+          this._overlayHintLabel.visible = true;
+          layoutChanged = true;
+        }
+      } else if (this._overlayHintLabel.visible) {
         this._overlayHintLabel.visible = false;
+        layoutChanged = true;
       }
     }
 
-    if (this._overlayCompareLabel) {
-      const diffMarkup = payload.isLiveAlert
-        ? buildAlertDiffPangoMarkup(payload.alertDiffs, {isDark, palette})
-        : '';
-      if (diffMarkup) {
-        if (this._lastDiffMarkup !== diffMarkup) {
-          this._overlayCompareLabel.clutter_text.set_markup(diffMarkup);
-          this._lastDiffMarkup = diffMarkup;
+    if (this._overlayCompareBox) {
+      const wasCompareVisible = this._overlayCompareBox.visible;
+      if (payload.isLiveAlert) {
+        if (this._updateComparePills(payload.alertDiffs, palette, isDark)) {
+          layoutChanged = true;
         }
-        this._overlayCompareLabel.visible = true;
       } else {
-        this._overlayCompareLabel.visible = false;
+        this._overlayCompareBox.visible = false;
+      }
+      if (wasCompareVisible !== this._overlayCompareBox.visible) {
+        layoutChanged = true;
       }
     }
 
@@ -752,40 +968,66 @@ export default class MozenzAppTrackerExtension extends Extension {
     if (this._lastPreeditMarkup !== markup) {
       this._overlayPreeditLabel.clutter_text.set_markup(markup);
       this._lastPreeditMarkup = markup;
+      layoutChanged = true;
     }
 
     const wasVisible = this._overlayBox.visible;
     this._overlayBox.visible = true;
-    const [, natWidth] = this._overlayBox.get_preferred_width(-1);
-    const [, natHeight] = this._overlayBox.get_preferred_height(natWidth);
+    const cursorKey = [
+      payload.useShellCursor ? '1' : '0',
+      payload.cursorRelative ? '1' : '0',
+      payload.cursorX,
+      payload.cursorY,
+      payload.cursorW,
+      payload.cursorH,
+      payload.cursorScale,
+      payload.hasCandidateWindow ? '1' : '0',
+    ].join(':');
+    if (
+      !wasVisible ||
+      layoutChanged ||
+      this._lastOverlayCursorKey !== cursorKey ||
+      !this._lastOverlayPos
+    ) {
+      const [, natWidth] = this._overlayBox.get_preferred_width(-1);
+      const [, natHeight] = this._overlayBox.get_preferred_height(natWidth);
 
-    const cursorRect = this._resolveCursorStageRect(payload);
-    let monitorRect = Main.layoutManager.primaryMonitor ?? {
-      x: 0,
-      y: 0,
-      width: 1920,
-      height: 1080,
-    };
-    if (cursorRect) {
-      const mtkCursor = new Mtk.Rectangle({
-        x: Math.round(cursorRect.x),
-        y: Math.round(cursorRect.y),
-        width: Math.max(1, Math.round(cursorRect.width)),
-        height: Math.max(1, Math.round(cursorRect.height)),
-      });
-      const monIdx = global.display.get_monitor_index_for_rect(mtkCursor);
-      if (monIdx >= 0 && monIdx < Main.layoutManager.monitors.length) {
-        monitorRect = Main.layoutManager.monitors[monIdx];
+      const cursorRect = this._resolveCursorStageRect(payload);
+      let monitorRect = Main.layoutManager.primaryMonitor ?? {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+      };
+      if (cursorRect) {
+        const mtkCursor = new Mtk.Rectangle({
+          x: Math.round(cursorRect.x),
+          y: Math.round(cursorRect.y),
+          width: Math.max(1, Math.round(cursorRect.width)),
+          height: Math.max(1, Math.round(cursorRect.height)),
+        });
+        const monIdx = global.display.get_monitor_index_for_rect(mtkCursor);
+        if (monIdx >= 0 && monIdx < Main.layoutManager.monitors.length) {
+          monitorRect = Main.layoutManager.monitors[monIdx];
+        }
       }
-    }
 
-    const pos = computeOverlayPosition(
-      cursorRect,
-      {width: natWidth, height: natHeight},
-      monitorRect,
-      {preferAbove: payload.hasCandidateWindow}
-    );
-    this._overlayBox.set_position(pos.x, pos.y);
+      const pos = computeOverlayPosition(
+        cursorRect,
+        {width: natWidth, height: natHeight},
+        monitorRect,
+        {preferAbove: payload.hasCandidateWindow}
+      );
+      if (
+        !this._lastOverlayPos ||
+        this._lastOverlayPos.x !== pos.x ||
+        this._lastOverlayPos.y !== pos.y
+      ) {
+        this._overlayBox.set_position(pos.x, pos.y);
+        this._lastOverlayPos = {x: pos.x, y: pos.y};
+      }
+      this._lastOverlayCursorKey = cursorKey;
+    }
 
     if (!wasVisible) {
       const parent = this._overlayBox.get_parent();

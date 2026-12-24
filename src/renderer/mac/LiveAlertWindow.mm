@@ -97,7 +97,8 @@ void LiveAlertWindow::SetPreedit(const commands::Preedit &preedit) {
                                   zenzaiValue:zenz_val
                                      gruValue:gru_val
                                     leftLabel:(left_label ? left_label : @"Zenz")
-                                   rightLabel:(right_label ? right_label : @"GRU")]];
+                                   rightLabel:(right_label ? right_label : @"GRU")
+                                   activeSide:(NSInteger)diff.active_side()]];
   }
 
   NSMutableArray<MoGRUPreeditSegmentItem *> *seg_items =

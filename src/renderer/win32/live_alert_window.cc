@@ -91,6 +91,7 @@ struct DiffBlockLayout {
   float total_h = 0.0f;
   float x = 0.0f;
   float y = 0.0f;
+  int32_t active_side = 0;
 };
 
 struct PreeditHighlightSpan {
@@ -495,6 +496,7 @@ void LiveAlertWindow::UpdateLayout(const commands::Preedit& preedit,
             ? ::mozc::win32::Utf8ToWide(diff.right_label())
             : L"GRU";
     DiffBlockLayout block;
+    block.active_side = diff.active_side();
     if (FAILED(render_state_->dwrite_factory->CreateTextLayout(
             left_badge.c_str(), static_cast<UINT32>(left_badge.size()),
             render_state_->badge_fmt.get(), max_content_w, 1000.0f * scale,
@@ -684,19 +686,36 @@ void LiveAlertWindow::UpdateLayout(const commands::Preedit& preedit,
     // Zenz badge + value
     const float z_pill_w = block.zenz_badge_w + 2.0f * badge_pad_x;
     const float z_pill_h = block.zenz_badge_h + 2.0f * badge_pad_y;
-    const D2D1_ROUNDED_RECT z_pill = D2D1::RoundedRect(
-        D2D1::RectF(cx, row_cy - z_pill_h * 0.5f, cx + z_pill_w,
-                    row_cy + z_pill_h * 0.5f),
-        pill_radius, pill_radius);
-    rt->FillRoundedRectangle(z_pill, render_state_->zenz_bg_brush.get());
-    DrawTextAt(rt, block.zenz_badge.get(), cx + badge_pad_x,
-               row_cy - block.zenz_badge_h * 0.5f,
-               render_state_->zenz_fg_brush.get());
-    cx += z_pill_w + pill_gap;
+    if (block.active_side == 1) {
+      const float hl_w = z_pill_w + pill_gap + block.zenz_val_w + badge_pad_x;
+      const float hl_h = std::max(z_pill_h, block.zenz_val_h + 2.0f * badge_pad_y);
+      const D2D1_ROUNDED_RECT hl_box = D2D1::RoundedRect(
+          D2D1::RectF(cx - badge_pad_x * 0.5f, row_cy - hl_h * 0.5f,
+                      cx + hl_w, row_cy + hl_h * 0.5f),
+          pill_radius, pill_radius);
+      rt->FillRoundedRectangle(hl_box, render_state_->highlight_bg_brush.get());
+      DrawTextAt(rt, block.zenz_badge.get(), cx + badge_pad_x,
+                 row_cy - block.zenz_badge_h * 0.5f,
+                 render_state_->highlight_fg_brush.get());
+      cx += z_pill_w + pill_gap;
+      DrawTextAt(rt, block.zenz_val.get(), cx, row_cy - block.zenz_val_h * 0.5f,
+                 render_state_->highlight_fg_brush.get());
+      cx += block.zenz_val_w + pill_gap;
+    } else {
+      const D2D1_ROUNDED_RECT z_pill = D2D1::RoundedRect(
+          D2D1::RectF(cx, row_cy - z_pill_h * 0.5f, cx + z_pill_w,
+                      row_cy + z_pill_h * 0.5f),
+          pill_radius, pill_radius);
+      rt->FillRoundedRectangle(z_pill, render_state_->zenz_bg_brush.get());
+      DrawTextAt(rt, block.zenz_badge.get(), cx + badge_pad_x,
+                 row_cy - block.zenz_badge_h * 0.5f,
+                 render_state_->zenz_fg_brush.get());
+      cx += z_pill_w + pill_gap;
 
-    DrawTextAt(rt, block.zenz_val.get(), cx, row_cy - block.zenz_val_h * 0.5f,
-               render_state_->zenz_val_brush.get());
-    cx += block.zenz_val_w + pill_gap;
+      DrawTextAt(rt, block.zenz_val.get(), cx, row_cy - block.zenz_val_h * 0.5f,
+                 render_state_->zenz_val_brush.get());
+      cx += block.zenz_val_w + pill_gap;
+    }
 
     DrawTextAt(rt, block.sep.get(), cx, row_cy - block.sep_h * 0.5f,
                render_state_->sep_brush.get());
@@ -705,18 +724,34 @@ void LiveAlertWindow::UpdateLayout(const commands::Preedit& preedit,
     // GRU badge + value
     const float g_pill_w = block.gru_badge_w + 2.0f * badge_pad_x;
     const float g_pill_h = block.gru_badge_h + 2.0f * badge_pad_y;
-    const D2D1_ROUNDED_RECT g_pill = D2D1::RoundedRect(
-        D2D1::RectF(cx, row_cy - g_pill_h * 0.5f, cx + g_pill_w,
-                    row_cy + g_pill_h * 0.5f),
-        pill_radius, pill_radius);
-    rt->FillRoundedRectangle(g_pill, render_state_->gru_bg_brush.get());
-    DrawTextAt(rt, block.gru_badge.get(), cx + badge_pad_x,
-               row_cy - block.gru_badge_h * 0.5f,
-               render_state_->gru_fg_brush.get());
-    cx += g_pill_w + pill_gap;
+    if (block.active_side == 2) {
+      const float hl_w = g_pill_w + pill_gap + block.gru_val_w + badge_pad_x;
+      const float hl_h = std::max(g_pill_h, block.gru_val_h + 2.0f * badge_pad_y);
+      const D2D1_ROUNDED_RECT hl_box = D2D1::RoundedRect(
+          D2D1::RectF(cx - badge_pad_x * 0.5f, row_cy - hl_h * 0.5f,
+                      cx + hl_w, row_cy + hl_h * 0.5f),
+          pill_radius, pill_radius);
+      rt->FillRoundedRectangle(hl_box, render_state_->highlight_bg_brush.get());
+      DrawTextAt(rt, block.gru_badge.get(), cx + badge_pad_x,
+                 row_cy - block.gru_badge_h * 0.5f,
+                 render_state_->highlight_fg_brush.get());
+      cx += g_pill_w + pill_gap;
+      DrawTextAt(rt, block.gru_val.get(), cx, row_cy - block.gru_val_h * 0.5f,
+                 render_state_->highlight_fg_brush.get());
+    } else {
+      const D2D1_ROUNDED_RECT g_pill = D2D1::RoundedRect(
+          D2D1::RectF(cx, row_cy - g_pill_h * 0.5f, cx + g_pill_w,
+                      row_cy + g_pill_h * 0.5f),
+          pill_radius, pill_radius);
+      rt->FillRoundedRectangle(g_pill, render_state_->gru_bg_brush.get());
+      DrawTextAt(rt, block.gru_badge.get(), cx + badge_pad_x,
+                 row_cy - block.gru_badge_h * 0.5f,
+                 render_state_->gru_fg_brush.get());
+      cx += g_pill_w + pill_gap;
 
-    DrawTextAt(rt, block.gru_val.get(), cx, row_cy - block.gru_val_h * 0.5f,
-               render_state_->gru_val_brush.get());
+      DrawTextAt(rt, block.gru_val.get(), cx, row_cy - block.gru_val_h * 0.5f,
+                 render_state_->gru_val_brush.get());
+    }
   }
 
   // Highlight background boxes for flagged preedit segments.

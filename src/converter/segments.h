@@ -473,6 +473,8 @@ class Segments final {
     std::string gru_value;
     std::string left_label;
     std::string right_label;
+    // 0 = unspecified, 1 = left (Zenzai) active, 2 = right (GRU) active.
+    int32_t active_side = 0;
     bool operator==(const LiveAlertSpanDiff& other) const = default;
   };
   const std::vector<LiveAlertSpanDiff>& live_alert_diffs() const {

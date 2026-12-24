@@ -143,6 +143,13 @@ export function normalizeOverlayPayload(rawSegments, rawMeta) {
   const diffLabels = Array.isArray(meta.alert_diff_labels)
     ? meta.alert_diff_labels
     : [];
+  const diffActiveSides = Array.isArray(meta.alert_diff_active_sides)
+    ? meta.alert_diff_active_sides
+    : [];
+  const normalizeActiveSide = (raw) => {
+    const n = Number(raw ?? 0);
+    return n === 1 || n === 2 ? n : 0;
+  };
 
   const alertDiffs = [];
   if (Array.isArray(meta.alert_diffs)) {
@@ -173,6 +180,7 @@ export function normalizeOverlayPayload(rawSegments, rawMeta) {
             entry[4] ?? diffLabels[d * 2 + 1],
             MAX_DIFF_FIELD_CHARS
           ),
+          activeSide: normalizeActiveSide(entry[5] ?? diffActiveSides[d]),
         });
       }
     } else if (
@@ -212,6 +220,9 @@ export function normalizeOverlayPayload(rawSegments, rawMeta) {
             entry.right_label ?? entry.rightLabel ?? diffLabels[d * 2 + 1],
             MAX_DIFF_FIELD_CHARS
           ),
+          activeSide: normalizeActiveSide(
+            entry.active_side ?? entry.activeSide ?? diffActiveSides[d]
+          ),
         });
       }
     } else {
@@ -247,6 +258,7 @@ export function normalizeOverlayPayload(rawSegments, rawMeta) {
             diffLabels[d * 2 + 1],
             MAX_DIFF_FIELD_CHARS
           ),
+          activeSide: normalizeActiveSide(diffActiveSides[d]),
         });
       }
     }
@@ -391,7 +403,7 @@ export function buildPreeditPangoMarkup(segments, options = {}) {
 /**
  * Builds Pango markup displaying comparison candidates side by side.
  *
- * @param {Array<{reading?: string, zenzai?: string, gru?: string, leftLabel?: string, rightLabel?: string}>} alertDiffs
+ * @param {Array<{reading?: string, zenzai?: string, gru?: string, leftLabel?: string, rightLabel?: string, activeSide?: number}>} alertDiffs
  * @param {{isDark?: boolean}} [options]
  * @returns {string}
  */
@@ -405,10 +417,12 @@ export function buildAlertDiffPangoMarkup(alertDiffs, options = {}) {
       isDark: options.isDark ?? true,
       isLiveAlert: true,
     });
-  const formatVal = (val) =>
+  const formatVal = (val, muted = false) =>
     val && val.length > 0
-      ? `<span foreground="${palette.valueColor}" weight="bold">${escapeMarkupText(val)}</span>`
+      ? `<span foreground="${muted ? palette.mutedColor : palette.valueColor}" weight="${muted ? 'normal' : 'bold'}">${escapeMarkupText(val)}</span>`
       : `<span foreground="${palette.mutedColor}">(省略)</span>`;
+  const formatRawVal = (val) =>
+    val && val.length > 0 ? escapeMarkupText(val) : '(省略)';
 
   const items = [];
   for (const diff of alertDiffs) {
@@ -422,10 +436,18 @@ export function buildAlertDiffPangoMarkup(alertDiffs, options = {}) {
     }
     const leftLabel = escapeMarkupText(diff.leftLabel || 'Zenz');
     const rightLabel = escapeMarkupText(diff.rightLabel || 'GRU');
+    const activeSide =
+      diff.activeSide === 1 || diff.activeSide === 2 ? diff.activeSide : 0;
+    const leftMarkup =
+      activeSide === 1
+        ? `<span background="${palette.highlightBg}" foreground="${palette.highlightFg}" weight="bold"> ${leftLabel} ${formatRawVal(zenzai)} </span>`
+        : `<span background="${palette.leftPillBg}" foreground="${palette.leftPillFg}" weight="bold"> ${leftLabel} </span> ${formatVal(zenzai, activeSide === 2)}`;
+    const rightMarkup =
+      activeSide === 2
+        ? `<span background="${palette.highlightBg}" foreground="${palette.highlightFg}" weight="bold"> ${rightLabel} ${formatRawVal(gru)} </span>`
+        : `<span background="${palette.rightPillBg}" foreground="${palette.rightPillFg}" weight="bold"> ${rightLabel} </span> ${formatVal(gru, activeSide === 1)}`;
     items.push(
-      `<span background="${palette.leftPillBg}" foreground="${palette.leftPillFg}" weight="bold"> ${leftLabel} </span> ${formatVal(zenzai)}  ` +
-        `<span foreground="${palette.sepColor}">|</span>  ` +
-        `<span background="${palette.rightPillBg}" foreground="${palette.rightPillFg}" weight="bold"> ${rightLabel} </span> ${formatVal(gru)}`
+      `${leftMarkup}  <span foreground="${palette.sepColor}">|</span>  ${rightMarkup}`
     );
   }
   return items.join(`  <span foreground="${palette.sepColor}">/</span>  `);

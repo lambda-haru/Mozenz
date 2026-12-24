@@ -68,6 +68,10 @@ TEST(GnomeAppTrackerTest, OverlayPayloadEqualityChecksFields) {
   b.alert_diffs[0].left_label = "補正";
   b.alert_diffs[0].right_label = "原文";
   EXPECT_NE(a, b);
+  b.alert_diffs[0].left_label = "";
+  b.alert_diffs[0].right_label = "";
+  b.alert_diffs[0].active_side = 1;
+  EXPECT_NE(a, b);
 }
 
 TEST(GnomeAppTrackerTest, DeduplicatesAndNotifiesOnSameAppWindowChange) {

@@ -512,34 +512,43 @@ void MozcState::DrawAll() {
     return;
   }
   std::string aux;
+  Text aux_text;
   if (!aux_.empty()) {
     aux += "[";
     aux += aux_;
     aux += "]";
+    aux_text.append(aux);
   } else if (is_live_alert_ && !displayUsage_ &&
              !ic_->inputPanel().candidateList() &&
              !engine_->IsPreeditOverlayAvailable()) {
-    aux = "⚠ 確認 (Spaceで候補選択)";
+    aux_text.append("⚠ 確認 (Spaceで候補選択)");
     if (!live_alert_diffs_.empty()) {
-      aux += "  ";
+      aux_text.append("  ");
       for (size_t i = 0; i < live_alert_diffs_.size(); ++i) {
         if (i > 0) {
-          aux += " / ";
+          aux_text.append(" / ");
         }
         const auto& diff = live_alert_diffs_[i];
         const std::string& left_lbl =
             diff.left_label.empty() ? std::string("Zenz") : diff.left_label;
         const std::string& right_lbl =
             diff.right_label.empty() ? std::string("GRU") : diff.right_label;
-        aux += left_lbl;
-        aux += ": ";
-        aux += diff.zenzai_value.empty() ? "(省略)" : diff.zenzai_value;
-        aux += " | ";
-        aux += right_lbl;
-        aux += ": ";
-        aux += diff.gru_value.empty() ? "(省略)" : diff.gru_value;
+        const std::string left_part =
+            left_lbl + ": " +
+            (diff.zenzai_value.empty() ? "(省略)" : diff.zenzai_value);
+        const std::string right_part =
+            right_lbl + ": " +
+            (diff.gru_value.empty() ? "(省略)" : diff.gru_value);
+        aux_text.append(left_part, diff.active_side == 1
+                                       ? TextFormatFlag::HighLight
+                                       : TextFormatFlag::NoFlag);
+        aux_text.append(" | ");
+        aux_text.append(right_part, diff.active_side == 2
+                                        ? TextFormatFlag::HighLight
+                                        : TextFormatFlag::NoFlag);
       }
     }
+    aux = aux_text.toString();
   }
   if (ic_->capabilityFlags().test(CapabilityFlag::Preedit)) {
     Text preedit = preedit_;
@@ -547,8 +556,8 @@ void MozcState::DrawAll() {
       preedit.setCursor(0);
     }
     ic_->inputPanel().setClientPreedit(preedit);
-    if (!aux.empty()) {
-      ic_->inputPanel().setAuxUp(Text(aux));
+    if (!aux_text.empty()) {
+      ic_->inputPanel().setAuxUp(aux_text);
     }
   } else {
     Text preedit = preedit_;
@@ -558,8 +567,8 @@ void MozcState::DrawAll() {
         preedit.append(aux);
       }
       ic_->inputPanel().setPreedit(preedit);
-    } else if (!aux.empty()) {
-      ic_->inputPanel().setAuxUp(Text(aux));
+    } else if (!aux_text.empty()) {
+      ic_->inputPanel().setAuxUp(aux_text);
     }
   }
   ic_->updatePreedit();

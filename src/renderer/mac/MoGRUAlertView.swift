@@ -12,23 +12,35 @@ public final class MoGRULiveAlertDiffItem: NSObject {
   @objc public let gruValue: String
   @objc public let leftLabel: String
   @objc public let rightLabel: String
+  @objc public let activeSide: Int
 
   @objc public convenience init(reading: String, zenzaiValue: String, gruValue: String) {
     self.init(
       reading: reading, zenzaiValue: zenzaiValue, gruValue: gruValue,
-      leftLabel: "Zenz", rightLabel: "GRU"
+      leftLabel: "Zenz", rightLabel: "GRU", activeSide: 0
+    )
+  }
+
+  @objc public convenience init(
+    reading: String, zenzaiValue: String, gruValue: String,
+    leftLabel: String, rightLabel: String
+  ) {
+    self.init(
+      reading: reading, zenzaiValue: zenzaiValue, gruValue: gruValue,
+      leftLabel: leftLabel, rightLabel: rightLabel, activeSide: 0
     )
   }
 
   @objc public init(
     reading: String, zenzaiValue: String, gruValue: String,
-    leftLabel: String, rightLabel: String
+    leftLabel: String, rightLabel: String, activeSide: Int
   ) {
     self.reading = reading
     self.zenzaiValue = zenzaiValue
     self.gruValue = gruValue
     self.leftLabel = leftLabel.isEmpty ? "Zenz" : leftLabel
     self.rightLabel = rightLabel.isEmpty ? "GRU" : rightLabel
+    self.activeSide = (activeSide == 1 || activeSide == 2) ? activeSide : 0
     super.init()
   }
 }
@@ -113,30 +125,53 @@ private struct DiffBlockView: View {
 
   private var isDark: Bool { colorScheme == .dark }
 
+  private var highlightBg: Color {
+    isDark
+      ? Color(red: 245 / 255, green: 158 / 255, blue: 11 / 255)
+      : Color(red: 252 / 255, green: 211 / 255, blue: 77 / 255)
+  }
+  private var highlightFg: Color {
+    Color(red: 17 / 255, green: 24 / 255, blue: 39 / 255)
+  }
+
   var body: some View {
+    let leftActive = diff.activeSide == 1
+    let rightActive = diff.activeSide == 2
     HStack(spacing: 5) {
-      Text(diff.leftLabel)
-        .font(.system(size: 10.5, weight: .bold))
-        .foregroundStyle(
-          isDark
-            ? Color(red: 125 / 255, green: 211 / 255, blue: 252 / 255)
-            : Color(red: 29 / 255, green: 78 / 255, blue: 216 / 255)
-        )
-        .padding(.horizontal, 5)
-        .padding(.vertical, 1.5)
-        .background(
-          isDark
-            ? Color(red: 30 / 255, green: 58 / 255, blue: 95 / 255)
-            : Color(red: 219 / 255, green: 234 / 255, blue: 254 / 255),
-          in: RoundedRectangle(cornerRadius: 4)
-        )
-      Text(diff.zenzaiValue)
-        .font(.system(size: 12.5, weight: .semibold))
-        .foregroundStyle(
-          isDark
-            ? Color(red: 224 / 255, green: 242 / 255, blue: 254 / 255)
-            : Color(red: 17 / 255, green: 24 / 255, blue: 39 / 255)
-        )
+      HStack(spacing: 4) {
+        Text(diff.leftLabel)
+          .font(.system(size: 10.5, weight: .bold))
+          .foregroundStyle(
+            leftActive
+              ? highlightFg
+              : (isDark
+                ? Color(red: 125 / 255, green: 211 / 255, blue: 252 / 255)
+                : Color(red: 29 / 255, green: 78 / 255, blue: 216 / 255))
+          )
+          .padding(.horizontal, leftActive ? 0 : 5)
+          .padding(.vertical, leftActive ? 0 : 1.5)
+          .background(
+            leftActive
+              ? Color.clear
+              : (isDark
+                ? Color(red: 30 / 255, green: 58 / 255, blue: 95 / 255)
+                : Color(red: 219 / 255, green: 234 / 255, blue: 254 / 255)),
+            in: RoundedRectangle(cornerRadius: 4)
+          )
+        Text(diff.zenzaiValue)
+          .font(.system(size: 12.5, weight: .semibold))
+          .foregroundStyle(
+            leftActive
+              ? highlightFg
+              : (isDark
+                ? Color(red: 224 / 255, green: 242 / 255, blue: 254 / 255)
+                : Color(red: 17 / 255, green: 24 / 255, blue: 39 / 255))
+          )
+      }
+      .padding(.horizontal, leftActive ? 6 : 0)
+      .padding(.vertical, leftActive ? 1.5 : 0)
+      .background(leftActive ? highlightBg : Color.clear, in: RoundedRectangle(cornerRadius: 4))
+      .opacity(rightActive ? 0.65 : 1.0)
       Text("|")
         .font(.system(size: 12))
         .foregroundStyle(
@@ -144,28 +179,40 @@ private struct DiffBlockView: View {
             ? Color(red: 107 / 255, green: 114 / 255, blue: 128 / 255)
             : Color(red: 156 / 255, green: 163 / 255, blue: 175 / 255)
         )
-      Text(diff.rightLabel)
-        .font(.system(size: 10.5, weight: .bold))
-        .foregroundStyle(
-          isDark
-            ? Color(red: 252 / 255, green: 211 / 255, blue: 77 / 255)
-            : Color(red: 146 / 255, green: 64 / 255, blue: 14 / 255)
-        )
-        .padding(.horizontal, 5)
-        .padding(.vertical, 1.5)
-        .background(
-          isDark
-            ? Color(red: 69 / 255, green: 26 / 255, blue: 3 / 255)
-            : Color(red: 254 / 255, green: 243 / 255, blue: 199 / 255),
-          in: RoundedRectangle(cornerRadius: 4)
-        )
-      Text(diff.gruValue)
-        .font(.system(size: 12.5, weight: .semibold))
-        .foregroundStyle(
-          isDark
-            ? Color(red: 253 / 255, green: 230 / 255, blue: 138 / 255)
-            : Color(red: 17 / 255, green: 24 / 255, blue: 39 / 255)
-        )
+      HStack(spacing: 4) {
+        Text(diff.rightLabel)
+          .font(.system(size: 10.5, weight: .bold))
+          .foregroundStyle(
+            rightActive
+              ? highlightFg
+              : (isDark
+                ? Color(red: 252 / 255, green: 211 / 255, blue: 77 / 255)
+                : Color(red: 146 / 255, green: 64 / 255, blue: 14 / 255))
+          )
+          .padding(.horizontal, rightActive ? 0 : 5)
+          .padding(.vertical, rightActive ? 0 : 1.5)
+          .background(
+            rightActive
+              ? Color.clear
+              : (isDark
+                ? Color(red: 69 / 255, green: 26 / 255, blue: 3 / 255)
+                : Color(red: 254 / 255, green: 243 / 255, blue: 199 / 255)),
+            in: RoundedRectangle(cornerRadius: 4)
+          )
+        Text(diff.gruValue)
+          .font(.system(size: 12.5, weight: .semibold))
+          .foregroundStyle(
+            rightActive
+              ? highlightFg
+              : (isDark
+                ? Color(red: 253 / 255, green: 230 / 255, blue: 138 / 255)
+                : Color(red: 17 / 255, green: 24 / 255, blue: 39 / 255))
+          )
+      }
+      .padding(.horizontal, rightActive ? 6 : 0)
+      .padding(.vertical, rightActive ? 1.5 : 0)
+      .background(rightActive ? highlightBg : Color.clear, in: RoundedRectangle(cornerRadius: 4))
+      .opacity(leftActive ? 0.65 : 1.0)
     }
   }
 }

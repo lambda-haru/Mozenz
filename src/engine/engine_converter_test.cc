@@ -7938,10 +7938,13 @@ TEST_F(EngineConverterTest,
   ASSERT_TRUE(out.preedit().is_live_alert());
   ASSERT_GE(out.preedit().live_alert_diffs_size(), 3);
   EXPECT_EQ(out.preedit().live_alert_diffs(0).left_label(), "Zenz");
-  EXPECT_EQ(out.preedit().live_alert_diffs(0).right_label(), "GRU✓");
+  EXPECT_EQ(out.preedit().live_alert_diffs(0).right_label(), "GRU");
+  EXPECT_EQ(out.preedit().live_alert_diffs(0).active_side(), 2);
   EXPECT_EQ(out.preedit().live_alert_diffs(1).left_label(), "Zenz");
-  EXPECT_EQ(out.preedit().live_alert_diffs(1).right_label(), "GRU✓");
+  EXPECT_EQ(out.preedit().live_alert_diffs(1).right_label(), "GRU");
+  EXPECT_EQ(out.preedit().live_alert_diffs(1).active_side(), 2);
   EXPECT_EQ(out.preedit().live_alert_diffs(2).left_label(), "補正");
+  EXPECT_EQ(out.preedit().live_alert_diffs(2).active_side(), 0);
 
   // Auto-commit must stay suppressed before toggling.
   size_t consumed = 0;
@@ -7957,11 +7960,14 @@ TEST_F(EngineConverterTest,
   EXPECT_EQ(out.preedit().segment(0).value(), "端を");
   EXPECT_EQ(out.preedit().segment(1).value(), "今日");
   EXPECT_EQ(out.preedit().segment(2).value(), "転機は");
-  EXPECT_EQ(out.preedit().live_alert_diffs(0).left_label(), "Zenz✓");
+  EXPECT_EQ(out.preedit().live_alert_diffs(0).left_label(), "Zenz");
   EXPECT_EQ(out.preedit().live_alert_diffs(0).right_label(), "GRU");
-  EXPECT_EQ(out.preedit().live_alert_diffs(1).left_label(), "Zenz✓");
+  EXPECT_EQ(out.preedit().live_alert_diffs(0).active_side(), 1);
+  EXPECT_EQ(out.preedit().live_alert_diffs(1).left_label(), "Zenz");
   EXPECT_EQ(out.preedit().live_alert_diffs(1).right_label(), "GRU");
+  EXPECT_EQ(out.preedit().live_alert_diffs(1).active_side(), 1);
   EXPECT_EQ(out.preedit().live_alert_diffs(2).left_label(), "補正");
+  EXPECT_EQ(out.preedit().live_alert_diffs(2).active_side(), 0);
 
   // Second toggle switches both back to GRU and keeps auto-commit armed.
   ASSERT_TRUE(converter.ToggleLiveReviewCandidates());
@@ -7972,9 +7978,11 @@ TEST_F(EngineConverterTest,
   EXPECT_EQ(out.preedit().segment(1).value(), "今日");
   EXPECT_EQ(out.preedit().segment(2).value(), "天気は");
   EXPECT_EQ(out.preedit().live_alert_diffs(0).left_label(), "Zenz");
-  EXPECT_EQ(out.preedit().live_alert_diffs(0).right_label(), "GRU✓");
+  EXPECT_EQ(out.preedit().live_alert_diffs(0).right_label(), "GRU");
+  EXPECT_EQ(out.preedit().live_alert_diffs(0).active_side(), 2);
   EXPECT_EQ(out.preedit().live_alert_diffs(1).left_label(), "Zenz");
-  EXPECT_EQ(out.preedit().live_alert_diffs(1).right_label(), "GRU✓");
+  EXPECT_EQ(out.preedit().live_alert_diffs(1).right_label(), "GRU");
+  EXPECT_EQ(out.preedit().live_alert_diffs(1).active_side(), 2);
 
   EXPECT_TRUE(converter.PopPendingAutoCommit(
       *composer_, commands::Context::default_instance(), &consumed));
@@ -8047,8 +8055,9 @@ TEST_F(EngineConverterTest,
   ASSERT_GE(out.preedit().segment_size(), 2);
   EXPECT_EQ(out.preedit().segment(0).value(), "今日教育");
   EXPECT_EQ(out.preedit().segment(1).value(), "天気です");
-  EXPECT_EQ(out.preedit().live_alert_diffs(0).left_label(), "Zenz✓");
+  EXPECT_EQ(out.preedit().live_alert_diffs(0).left_label(), "Zenz");
   EXPECT_EQ(out.preedit().live_alert_diffs(0).right_label(), "GRU");
+  EXPECT_EQ(out.preedit().live_alert_diffs(0).active_side(), 1);
 
   // Toggle back restores both original segments cleanly.
   ASSERT_TRUE(converter.ToggleLiveReviewCandidates());
@@ -8058,7 +8067,8 @@ TEST_F(EngineConverterTest,
   EXPECT_EQ(out.preedit().segment(1).value(), "養育");
   EXPECT_EQ(out.preedit().segment(2).value(), "天気です");
   EXPECT_EQ(out.preedit().live_alert_diffs(0).left_label(), "Zenz");
-  EXPECT_EQ(out.preedit().live_alert_diffs(0).right_label(), "GRU✓");
+  EXPECT_EQ(out.preedit().live_alert_diffs(0).right_label(), "GRU");
+  EXPECT_EQ(out.preedit().live_alert_diffs(0).active_side(), 2);
 
   // Leave batch 1 on Zenzai ("今日教育"), then freeze batch 2 ("あめが").
   ASSERT_TRUE(converter.ToggleLiveReviewCandidates());
@@ -8095,12 +8105,14 @@ TEST_F(EngineConverterTest,
   converter.FillOutput(*composer_, &out);
   ASSERT_GE(out.preedit().live_alert_diffs_size(), 2);
   EXPECT_EQ(out.preedit().segment(0).value(), "今日教育");
-  EXPECT_EQ(out.preedit().live_alert_diffs(0).left_label(), "Zenz✓");
+  EXPECT_EQ(out.preedit().live_alert_diffs(0).left_label(), "Zenz");
   EXPECT_EQ(out.preedit().live_alert_diffs(0).right_label(), "GRU");
+  EXPECT_EQ(out.preedit().live_alert_diffs(0).active_side(), 1);
   EXPECT_EQ(out.preedit().segment(1).value(), "天気です");
   EXPECT_EQ(out.preedit().segment(2).value(), "雨が");
-  EXPECT_EQ(out.preedit().live_alert_diffs(1).left_label(), "Zenz✓");
+  EXPECT_EQ(out.preedit().live_alert_diffs(1).left_label(), "Zenz");
   EXPECT_EQ(out.preedit().live_alert_diffs(1).right_label(), "GRU");
+  EXPECT_EQ(out.preedit().live_alert_diffs(1).active_side(), 1);
 
   absl::SetFlag(&FLAGS_enable_live_conversion, false);
   unsetenv("MOZC_GRU_SHOW_SEGMENT_SEPARATOR_IN_LIVE_CONVERSION");

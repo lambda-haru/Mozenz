@@ -113,6 +113,52 @@ function testEscapeAndMarkup() {
     ),
     'light amber highlight span'
   );
+
+  const activeLeftMarkup = buildAlertDiffPangoMarkup(
+    [
+      {
+        reading: 'はしを',
+        zenzai: '端を',
+        gru: '橋を',
+        leftLabel: 'Zenz',
+        rightLabel: 'GRU',
+        activeSide: 1,
+      },
+    ],
+    {isDark: true}
+  );
+  assertTrue(
+    activeLeftMarkup.includes(
+      '<span background="#F59E0B" foreground="#111827" weight="bold"> Zenz 端を </span>'
+    ),
+    'active left side highlighted'
+  );
+  assertTrue(
+    activeLeftMarkup.includes(
+      '<span foreground="#9CA3AF" weight="normal">橋を</span>'
+    ),
+    'inactive right value muted'
+  );
+
+  const activeRightMarkup = buildAlertDiffPangoMarkup(
+    [
+      {
+        reading: 'はしを',
+        zenzai: '端を',
+        gru: '橋を',
+        leftLabel: 'Zenz',
+        rightLabel: 'GRU',
+        activeSide: 2,
+      },
+    ],
+    {isDark: false}
+  );
+  assertTrue(
+    activeRightMarkup.includes(
+      '<span background="#FCD34D" foreground="#111827" weight="bold"> GRU 橋を </span>'
+    ),
+    'active right side highlighted'
+  );
   assertEqual(
     resolveOverlayPalette({isDark: false, isLiveAlert: true}).boxBg,
     'rgba(255, 255, 255, 0.97)',
@@ -178,6 +224,18 @@ function testNormalizePayload() {
   assertEqual(typoAlert.alertDiffs.length, 1, 'typo alertDiffs length');
   assertEqual(typoAlert.alertDiffs[0].leftLabel, '補正', 'leftLabel unpacked');
   assertEqual(typoAlert.alertDiffs[0].rightLabel, '原文', 'rightLabel unpacked');
+  assertEqual(typoAlert.alertDiffs[0].activeSide, 0, 'default activeSide is 0');
+
+  const activeAlert = normalizeOverlayPayload(
+    [['端を', PREEDIT_FLAG_HIGHLIGHT]],
+    {
+      is_live_alert: fakeVariant(true),
+      alert_diffs: fakeVariant(['はしを', '端を', '橋を']),
+      alert_diff_labels: fakeVariant(['Zenz', 'GRU']),
+      alert_diff_active_sides: fakeVariant([1]),
+    }
+  );
+  assertEqual(activeAlert.alertDiffs[0].activeSide, 1, 'activeSide unpacked');
 }
 
 function testComputeOverlayPosition() {

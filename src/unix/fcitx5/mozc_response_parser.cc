@@ -521,6 +521,7 @@ void MozcResponseParser::ParsePreedit(const mozc::commands::Preedit& preedit,
         diff.has_gru_value() ? sanitize_utf8(diff.gru_value()) : "",
         diff.has_left_label() ? sanitize_utf8(diff.left_label()) : "",
         diff.has_right_label() ? sanitize_utf8(diff.right_label()) : "",
+        diff.has_active_side() ? diff.active_side() : 0,
     });
   }
 

@@ -250,6 +250,9 @@ void GnomeAppTracker::SetPreeditOverlay(const PreeditOverlayPayload& payload) {
     bool any_custom_labels = false;
     std::vector<std::string> packed_labels;
     packed_labels.reserve(payload.alert_diffs.size() * 2);
+    bool any_active_side = false;
+    std::vector<int32_t> packed_active_sides;
+    packed_active_sides.reserve(payload.alert_diffs.size());
     for (const auto& diff : payload.alert_diffs) {
       packed_diffs.push_back(diff.reading);
       packed_diffs.push_back(diff.zenzai_value);
@@ -259,11 +262,19 @@ void GnomeAppTracker::SetPreeditOverlay(const PreeditOverlayPayload& payload) {
       }
       packed_labels.push_back(diff.left_label);
       packed_labels.push_back(diff.right_label);
+      if (diff.active_side != 0) {
+        any_active_side = true;
+      }
+      packed_active_sides.push_back(diff.active_side);
     }
     meta.emplace_back("alert_diffs", dbus::Variant(std::move(packed_diffs)));
     if (any_custom_labels) {
       meta.emplace_back("alert_diff_labels",
                         dbus::Variant(std::move(packed_labels)));
+    }
+    if (any_active_side) {
+      meta.emplace_back("alert_diff_active_sides",
+                        dbus::Variant(std::move(packed_active_sides)));
     }
   }
   meta.emplace_back("cursor_x", dbus::Variant(payload.cursor_x));

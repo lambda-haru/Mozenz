@@ -3431,6 +3431,9 @@ void EngineConverter::FillLiveConversionPreedit(
       if (!diff.right_label.empty()) {
         out_diff->set_right_label(diff.right_label);
       }
+      if (diff.active_side != 0) {
+        out_diff->set_active_side(diff.active_side);
+      }
     };
     for (const auto& diff : live_conversion_frozen_alert_diffs_) {
       append_diff(diff);
@@ -4290,8 +4293,9 @@ bool EngineConverter::ReviewNewlyFrozenLiveSegments(
                 static_cast<uint32_t>(end_i - start_i);
           }
 
-          diff.left_label = entry.initial_zenzai_active ? "Zenz✓" : "Zenz";
-          diff.right_label = entry.initial_zenzai_active ? "GRU" : "GRU✓";
+          diff.left_label = "Zenz";
+          diff.right_label = "GRU";
+          diff.active_side = entry.initial_zenzai_active ? 1 : 2;
           live_conversion_last_review_toggles_.push_back(std::move(entry));
           search_cursor = end_i;
           break;
@@ -4540,8 +4544,9 @@ bool EngineConverter::ToggleLiveReviewCandidates() {
                                    ? !entry.initial_zenzai_active
                                    : entry.initial_zenzai_active;
     auto& diff = live_conversion_frozen_alert_diffs_[entry.diff_index];
-    diff.left_label = zenzai_active ? "Zenz✓" : "Zenz";
-    diff.right_label = zenzai_active ? "GRU" : "GRU✓";
+    diff.left_label = "Zenz";
+    diff.right_label = "GRU";
+    diff.active_side = zenzai_active ? 1 : 2;
     toggled_any = true;
   }
   if (!toggled_any) {

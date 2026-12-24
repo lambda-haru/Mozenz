@@ -11315,9 +11315,10 @@ TEST_F(SessionTest, ShiftSpaceTogglesLiveReviewCandidatesWithoutConversion) {
   ASSERT_TRUE(command.output().preedit().is_live_alert());
   EXPECT_EQ(command.output().preedit().segment(0).value(), "端を");
   EXPECT_EQ(command.output().preedit().live_alert_diffs(0).left_label(),
-            "Zenz✓");
+            "Zenz");
   EXPECT_EQ(command.output().preedit().live_alert_diffs(0).right_label(),
             "GRU");
+  EXPECT_EQ(command.output().preedit().live_alert_diffs(0).active_side(), 1);
 
   // Second Shift+Space toggles back to GRU.
   ASSERT_TRUE(SendKey("Shift Space", &session, &command));
@@ -11327,7 +11328,8 @@ TEST_F(SessionTest, ShiftSpaceTogglesLiveReviewCandidatesWithoutConversion) {
   EXPECT_EQ(command.output().preedit().live_alert_diffs(0).left_label(),
             "Zenz");
   EXPECT_EQ(command.output().preedit().live_alert_diffs(0).right_label(),
-            "GRU✓");
+            "GRU");
+  EXPECT_EQ(command.output().preedit().live_alert_diffs(0).active_side(), 2);
 
   // With MS-IME and no Zenzai warning, Shift+Space falls back to Convert.
   auto msime_cfg = std::make_shared<config::Config>(*kotoeri_cfg);

@@ -1323,6 +1323,8 @@ message Preedit {
     optional string gru_value = 3;
     optional string left_label = 4;
     optional string right_label = 5;
+    // 0 = unspecified, 1 = left (Zenzai) active, 2 = right (GRU) active.
+    optional int32 active_side = 6 [default = 0];
   }
   repeated LiveAlertDiff live_alert_diffs = 6;
 }
