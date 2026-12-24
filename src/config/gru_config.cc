@@ -1897,8 +1897,8 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
       "# - 英字を含む候補および数字のみの表記（「2」「２」「1,000」「3.14」等）に対し、負の対数尤度スコアを乗算（2.0 = コスト実質2倍加算）します。\n"
       "alphabet_multiplier = %.2f\n"
       "\n"
-      "# 【ユーザー文節履歴 (USER_SEGMENT_HISTORY_REWRITER) に対するスコアボーナス】 (初期値: 1200.0)\n"
-      "# - 履歴候補の結合コストからこの値を減算して優遇します（無条件固定はしません）。\n"
+      "# 【ユーザー文節履歴 (USER_SEGMENT_HISTORY_REWRITER) に対するスコアボーナス】 (初期値: 1800.0)\n"
+      "# - 履歴候補の結合コストから、登場回数に応じてスケーリングした値を減算して優遇します（1回=0.50x, 2回=0.67x, 4回=0.83x, 8回以上=1.00x）。\n"
       "# - 0 にすると履歴ボーナスなし（純粋なニューラル・Viterbi スコア順）になります。\n"
       "user_history_bonus = %.1f\n"
       "\n"
@@ -2731,8 +2731,8 @@ void GruConfigManager::EnsureConfigFileExists(const std::string& path) {
   }
   if (content.find("user_history_bonus") == std::string::npos) {
     append_content +=
-        "\n# 【ユーザー文節履歴に対するスコアボーナス】 (初期値: 1200.0)\n"
-        "user_history_bonus = 1200.0\n";
+        "\n# 【ユーザー文節履歴に対するスコアボーナス】 (初期値: 1800.0)\n"
+        "user_history_bonus = 1800.0\n";
   }
   if (content.find("enable_resegmentation") == std::string::npos) {
     append_content +=

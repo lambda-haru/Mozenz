@@ -91,12 +91,22 @@ bool UseInnerSegments(const ConversionRequest& request) {
 
 class FeatureValue {
  public:
-  FeatureValue() : feature_type_(1), reserved_(0) {}
+  static constexpr uint32_t kMaxCount = 0xFFFFu;
+
+  FeatureValue() : feature_type_(1), count_(1), reserved_(0) {}
+  explicit FeatureValue(uint32_t count)
+      : feature_type_(1),
+        count_(std::min(std::max<uint32_t>(1, count), kMaxCount)),
+        reserved_(0) {}
   bool IsValid() const { return (feature_type_ == 1); }
+  uint32_t effective_count() const {
+    return count_ == 0 ? 1u : static_cast<uint32_t>(count_);
+  }
 
  private:
   uint32_t feature_type_ : 1;                // always 1
-  [[maybe_unused]] uint32_t reserved_ : 31;  // this area is reserved for future
+  uint32_t count_ : 16;                      // usage count (0 = legacy 1)
+  [[maybe_unused]] uint32_t reserved_ : 15;  // this area is reserved for future
 };
 
 bool IsPunctuationInternal(absl::string_view str) {
@@ -415,7 +425,7 @@ UserSegmentHistoryRewriter::Score UserSegmentHistoryRewriter::GetScore(
   const uint32_t unigram_weight = (segments_size == 1) ? 36 : 6;
   const uint32_t single_weight = (segments_size == 1) ? 90 : 15;
 
-  Score score = {0, 0};
+  Score score = {0, 0, 0};
   FeatureKey fkey(segments, *pos_matcher_, segment_index);
   score.Update(Fetch(fkey.LeftRight(all_key, all_value), trigram_weight));
   score.Update(Fetch(fkey.LeftLeft(all_key, all_value), trigram_weight));
@@ -869,6 +879,8 @@ bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
           converter::Attribute::BEST_CANDIDATE)) {
       segment->mutable_candidate(0)->attributes |=
           converter::Attribute::USER_SEGMENT_HISTORY_REWRITER;
+      segment->mutable_candidate(0)->user_history_count =
+          std::max<uint32_t>(1, scores[0].count);
     }
   }
   return modified;
@@ -949,10 +961,10 @@ UserSegmentHistoryRewriter::Score UserSegmentHistoryRewriter::Fetch(
     const FeatureValue* v = std::launder(
         reinterpret_cast<const FeatureValue*>(storage_->Lookup(key, &atime)));
     if (v && v->IsValid()) {
-      return {weight, atime};
+      return {weight, atime, v->effective_count()};
     }
   }
-  return {0, 0};
+  return {0, 0, 0};
 }
 
 void UserSegmentHistoryRewriter::Insert(
@@ -962,9 +974,16 @@ void UserSegmentHistoryRewriter::Insert(
     return;
   }
 
+  uint32_t next_count = 1;
+  if (const FeatureValue* existing = std::launder(
+          reinterpret_cast<const FeatureValue*>(storage_->Lookup(key)));
+      existing != nullptr && existing->IsValid()) {
+    next_count =
+        std::min(existing->effective_count() + 1, FeatureValue::kMaxCount);
+  }
   MaybeInsertRevertEntry(key, revert_entries);
 
-  FeatureValue v;
+  FeatureValue v(next_count);
   DCHECK(v.IsValid());
   if (force) {
     storage_->Insert(key, reinterpret_cast<const char*>(&v));

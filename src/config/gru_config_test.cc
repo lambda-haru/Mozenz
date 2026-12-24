@@ -560,7 +560,7 @@ TEST_F(GruConfigModeIndicatorTest,
   GruPenaltyConfig defaults;
   EXPECT_FALSE(defaults.show_gru_score);
   EXPECT_EQ(defaults.zenzai_conversion_timeout_ms, 500);
-  EXPECT_DOUBLE_EQ(defaults.user_history_bonus, 1200.0);
+  EXPECT_DOUBLE_EQ(defaults.user_history_bonus, 1800.0);
   EXPECT_DOUBLE_EQ(defaults.resegment_threshold, 400.0);
   EXPECT_DOUBLE_EQ(defaults.zenzai_score_weight, 1200.0);
   EXPECT_DOUBLE_EQ(defaults.zenzai_gru_delta_weight, 400.0);

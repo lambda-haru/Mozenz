@@ -2128,5 +2128,70 @@ TEST_F(EnglishFallbackRewriterTest,
   ASSERT_TRUE(GruConfigManager::SaveConfig(clean, config_path));
 }
 
+TEST_F(EnglishFallbackRewriterTest,
+       FindCrossBoundaryRespectFixedBoundariesControlsAutoResizedSegment) {
+  const std::string config_path =
+      GruConfigManager::ResolveConfigFilePath("", /*allow_in_test=*/true);
+  GruPenaltyConfig cfg;
+  cfg.enable_english_fallback = true;
+  cfg.english_fallback_cost_threshold = 15000.0;
+  cfg.user_english_words = {"window"};
+  ASSERT_TRUE(GruConfigManager::SaveConfig(cfg, config_path));
+
+  composer::Composer composer = CreateComposer("windowwo");
+  Segments segs;
+  Segment* s0 = segs.add_segment();
+  s0->set_key("うぃん");
+  s0->set_segment_type(Segment::FIXED_BOUNDARY);
+  auto* c0 = s0->add_candidate();
+  c0->key = "うぃん";
+  c0->value = "ウィン";
+  c0->cost = 7000;
+  c0->wcost = 6208;
+  Segment* s1 = segs.add_segment();
+  s1->set_key("どっを");
+  s1->set_segment_type(Segment::FREE);
+  auto* c1 = s1->add_candidate();
+  c1->key = "どっを";
+  c1->value = "ドッを";
+  c1->cost = 9000;
+  c1->wcost = 7871;
+
+  const ConversionRequest request =
+      ConversionRequestBuilder()
+          .SetComposer(composer)
+          .SetRequestType(ConversionRequest::CONVERSION)
+          .Build();
+  EXPECT_TRUE(EnglishFallbackRewriter::FindCrossBoundarySplitOffsets(
+                  composer.CreateComposerData(), segs, request)
+                  .empty());
+  const std::vector<size_t> offsets =
+      EnglishFallbackRewriter::FindCrossBoundarySplitOffsets(
+          composer.CreateComposerData(), segs, request,
+          /*base_preedit_offset=*/0, /*respect_fixed_boundaries=*/false);
+  ASSERT_EQ(offsets.size(), 1);
+  EXPECT_EQ(offsets[0], 6);
+
+  s0->set_segment_type(Segment::FIXED_VALUE);
+  EXPECT_TRUE(EnglishFallbackRewriter::FindCrossBoundarySplitOffsets(
+                  composer.CreateComposerData(), segs, request,
+                  /*base_preedit_offset=*/0, /*respect_fixed_boundaries=*/false)
+                  .empty());
+
+  // Already-rewritten English fallback FIXED_BOUNDARY segment must stay
+  // protected even when respect_fixed_boundaries=false.
+  s0->set_segment_type(Segment::FIXED_BOUNDARY);
+  s0->mutable_candidate(0)->attributes =
+      converter::Attribute::ENGLISH | converter::Attribute::DISABLE_RESCORING;
+  EXPECT_TRUE(EnglishFallbackRewriter::FindCrossBoundarySplitOffsets(
+                  composer.CreateComposerData(), segs, request,
+                  /*base_preedit_offset=*/0, /*respect_fixed_boundaries=*/false)
+                  .empty());
+
+  GruPenaltyConfig clean;
+  clean.enable_english_fallback = true;
+  ASSERT_TRUE(GruConfigManager::SaveConfig(clean, config_path));
+}
+
 }  // namespace
 }  // namespace mozc

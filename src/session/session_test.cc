@@ -11248,5 +11248,101 @@ TEST_F(SessionTest, StatusIncludesActiveProfileAndIndicatorFlag) {
   config::GruConfigManager::InvalidateConfigCache();
 }
 
+TEST_F(SessionTest, ShiftSpaceTogglesLiveReviewCandidatesWithoutConversion) {
+  const bool orig_live = absl::GetFlag(FLAGS_enable_live_conversion);
+  absl::SetFlag(&FLAGS_enable_live_conversion, true);
+  setenv("MOZC_GRU_SHOW_SEGMENT_SEPARATOR_IN_LIVE_CONVERSION", "false", 1);
+  setenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_PREFIX_FREEZING", "true", 1);
+  setenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_AUTO_COMMIT", "true", 1);
+  setenv("MOZC_GRU_LIVE_CONVERSION_LENGTH_THRESHOLD", "8", 1);
+
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  InitSessionToPrecomposition(&session);
+
+  // Even under KOTOERI (where Shift+Space is unbound in Composition),
+  // Shift+Space must toggle live Zenzai review candidates without entering
+  // CONVERSION mode.
+  config::Config cfg = config::ConfigHandler::DefaultConfig();
+  cfg.set_session_keymap(config::Config::KOTOERI);
+  session.SetConfig(std::make_shared<config::Config>(cfg));
+
+  auto add_seg = [](Segments* segs, absl::string_view key,
+                    absl::string_view v0, absl::string_view v1 = "") {
+    Segment* s = segs->add_segment();
+    s->set_key(key);
+    auto* c0 = s->add_candidate();
+    c0->key = std::string(key);
+    c0->value = std::string(v0);
+    c0->content_key = std::string(key);
+    c0->content_value = std::string(v0);
+    if (!v1.empty()) {
+      auto* c1 = s->add_candidate();
+      c1->key = std::string(key);
+      c1->value = std::string(v1);
+      c1->content_key = std::string(key);
+      c1->content_value = std::string(v1);
+    }
+  };
+  Segments live_segs;
+  add_seg(&live_segs, "はしを", "橋を", "端を");
+  add_seg(&live_segs, "わたるてんき", "渡る天気");
+  Segments frozen_segs;
+  add_seg(&frozen_segs, "はしを", "橋を", "端を");
+
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(live_segs), Return(true)))
+      .WillOnce(DoAll(SetArgPointee<1>(frozen_segs), Return(true)));
+  EXPECT_CALL(*converter, ReviewLiveAutoCommit(_, 0, "渡る天気", _, _))
+      .WillOnce([](const ConversionRequest&, size_t, absl::string_view,
+                   Segments* segs, std::vector<bool>* flagged) {
+        flagged->assign(1, true);
+        segs->mutable_live_alert_diffs()->push_back({"はしを", "端を", "橋を"});
+        return true;
+      });
+
+  commands::Command command;
+  ASSERT_TRUE(SendKey("a", &session, &command));
+  ASSERT_TRUE(SendKey("Shift Space", &session, &command));
+  EXPECT_TRUE(command.output().consumed());
+  EXPECT_FALSE(command.output().has_candidate_window());
+  ASSERT_TRUE(command.output().preedit().is_live_alert());
+  EXPECT_EQ(command.output().preedit().segment(0).value(), "端を");
+  EXPECT_EQ(command.output().preedit().live_alert_diffs(0).left_label(),
+            "Zenz✓");
+  EXPECT_EQ(command.output().preedit().live_alert_diffs(0).right_label(),
+            "GRU");
+
+  // Second Shift+Space toggles back to GRU.
+  ASSERT_TRUE(SendKey("Shift Space", &session, &command));
+  EXPECT_TRUE(command.output().consumed());
+  EXPECT_FALSE(command.output().has_candidate_window());
+  EXPECT_EQ(command.output().preedit().segment(0).value(), "橋を");
+  EXPECT_EQ(command.output().preedit().live_alert_diffs(0).left_label(),
+            "Zenz");
+  EXPECT_EQ(command.output().preedit().live_alert_diffs(0).right_label(),
+            "GRU✓");
+
+  // With MS-IME and no Zenzai warning, Shift+Space falls back to Convert.
+  cfg.set_session_keymap(config::Config::MSIME);
+  session.SetConfig(std::make_shared<config::Config>(cfg));
+  ASSERT_TRUE(SendKey("ESC", &session, &command));
+  Segments plain_segs;
+  add_seg(&plain_segs, "あ", "亜", "阿");
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly(DoAll(SetArgPointee<1>(plain_segs), Return(true)));
+  ASSERT_TRUE(SendKey("a", &session, &command));
+  ASSERT_TRUE(SendKey("Shift Space", &session, &command));
+  EXPECT_TRUE(command.output().consumed());
+  EXPECT_TRUE(command.output().has_candidate_window());
+
+  absl::SetFlag(&FLAGS_enable_live_conversion, orig_live);
+  unsetenv("MOZC_GRU_SHOW_SEGMENT_SEPARATOR_IN_LIVE_CONVERSION");
+  unsetenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_PREFIX_FREEZING");
+  unsetenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_AUTO_COMMIT");
+  unsetenv("MOZC_GRU_LIVE_CONVERSION_LENGTH_THRESHOLD");
+}
+
 }  // namespace session
 }  // namespace mozc

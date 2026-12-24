@@ -3324,8 +3324,8 @@ TEST_F(GruRewriterTest,
 
   ConversionRequest req;
 
-  // 1. Single-segment: close Viterbi gap (500 < 1200) keeps history candidate
-  // at index 0 and shows [HIST-1200] tag.
+  // 1. Single-segment: close Viterbi gap (500 < 600 at count=1) keeps history
+  // candidate at index 0 and shows [HIST-600(x1)] tag.
   {
     Segments segs;
     Segment* seg = segs.add_segment();
@@ -3337,13 +3337,13 @@ TEST_F(GruRewriterTest,
     rewriter_->Rewrite(req, &segs);
     EXPECT_EQ(segs.conversion_segment(0).candidate(0).value, "箸");
     EXPECT_NE(segs.conversion_segment(0).candidate(0).description.find(
-                  "[HIST-1200]"),
+                  "[HIST-600(x1)]"),
               std::string::npos);
     EXPECT_EQ(segs.conversion_segment(0).candidate(1).description.find("[HIST"),
               std::string::npos);
   }
 
-  // 2. Single-segment: large Viterbi gap (4000 > 1200) overrides history.
+  // 2. Single-segment: large Viterbi gap (4000 > 600) overrides history.
   {
     Segments segs;
     Segment* seg = segs.add_segment();
@@ -3355,7 +3355,7 @@ TEST_F(GruRewriterTest,
     rewriter_->Rewrite(req, &segs);
     EXPECT_EQ(segs.conversion_segment(0).candidate(0).value, "橋");
     EXPECT_NE(segs.conversion_segment(0).candidate(1).description.find(
-                  "[HIST-1200]"),
+                  "[HIST-600(x1)]"),
               std::string::npos);
   }
 
@@ -3377,7 +3377,7 @@ TEST_F(GruRewriterTest,
     rewriter_->Rewrite(req, &segs);
     EXPECT_EQ(segs.conversion_segment(1).candidate(0).value, "箸を");
     EXPECT_NE(segs.conversion_segment(1).candidate(0).description.find(
-                  "[HIST-1200]"),
+                  "[HIST-600(x1)]"),
               std::string::npos);
   }
   {
@@ -3396,11 +3396,36 @@ TEST_F(GruRewriterTest,
     rewriter_->Rewrite(req, &segs);
     EXPECT_EQ(segs.conversion_segment(1).candidate(0).value, "橋を");
     EXPECT_NE(segs.conversion_segment(1).candidate(1).description.find(
-                  "[HIST-1200]"),
+                  "[HIST-600(x1)]"),
               std::string::npos);
   }
 
-  // 4. user_history_bonus = 0 displays [HIST] without subtracting cost.
+  // 4. Usage count scales bonus along log2 curve (1:600, 2:800, 4:1000,
+  // 8+:1200) and displays [HIST-<bonus>(x<count>)].
+  auto run_count_case = [&](uint32_t count, int32_t hist_cost,
+                            absl::string_view expected_top,
+                            absl::string_view expected_tag) {
+    Segments segs;
+    Segment* seg = segs.add_segment();
+    seg->set_key("はし");
+    AddCandidate("はし", "箸", hist_cost, seg);
+    seg->mutable_candidate(0)->attributes |=
+        converter::Attribute::USER_SEGMENT_HISTORY_REWRITER;
+    seg->mutable_candidate(0)->user_history_count = count;
+    AddCandidate("はし", "橋", 500, seg);
+    rewriter_->Rewrite(req, &segs);
+    EXPECT_EQ(segs.conversion_segment(0).candidate(0).value, expected_top);
+    const std::string& d0 = segs.conversion_segment(0).candidate(0).description;
+    const std::string& d1 = segs.conversion_segment(0).candidate(1).description;
+    EXPECT_TRUE(d0.find(expected_tag) != std::string::npos ||
+                d1.find(expected_tag) != std::string::npos);
+  };
+  run_count_case(2, 1400, "橋", "[HIST-800(x2)]");
+  run_count_case(4, 1400, "箸", "[HIST-1000(x4)]");
+  run_count_case(8, 1600, "箸", "[HIST-1200(x8)]");
+  run_count_case(16, 1600, "箸", "[HIST-1200(x16)]");
+
+  // 5. user_history_bonus = 0 displays [HIST(x1)] without subtracting cost.
   cfg.user_history_bonus = 0.0;
   ASSERT_TRUE(config::GruConfigManager::SaveConfig(cfg, test_cfg));
   ASSERT_TRUE(rewriter_->Reload());
@@ -3414,8 +3439,9 @@ TEST_F(GruRewriterTest,
     AddCandidate("はし", "橋", 500, seg);
     rewriter_->Rewrite(req, &segs);
     EXPECT_EQ(segs.conversion_segment(0).candidate(0).value, "橋");
-    EXPECT_NE(segs.conversion_segment(0).candidate(1).description.find("[HIST]"),
-              std::string::npos);
+    EXPECT_NE(
+        segs.conversion_segment(0).candidate(1).description.find("[HIST(x1)]"),
+        std::string::npos);
   }
 
   std::error_code ec;

@@ -409,9 +409,12 @@ bool EngineConverter::ConvertInternal(
   live_conversion_frozen_segments_.clear();
   live_conversion_frozen_flagged_.clear();
   live_conversion_frozen_alert_diffs_.clear();
+  live_conversion_last_review_toggles_.clear();
   live_conversion_reviewed_count_ = 0;
   live_conversion_frozen_key_.clear();
   live_conversion_frozen_split_offsets_.clear();
+  live_conversion_zenzai_alert_origin_chars_.reset();
+  live_conversion_auto_commit_deferred_ = false;
   auto_commit_pending_ = false;
   pending_separated_raw_offsets_.clear();
 
@@ -1078,10 +1081,15 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
       std::move(live_conversion_frozen_flagged_);
   std::vector<converter::Segments::LiveAlertSpanDiff> saved_alert_diffs =
       std::move(live_conversion_frozen_alert_diffs_);
+  std::vector<LiveReviewToggleEntry> saved_review_toggles =
+      std::move(live_conversion_last_review_toggles_);
   size_t saved_reviewed_count = live_conversion_reviewed_count_;
   std::string saved_frozen_key = std::move(live_conversion_frozen_key_);
   std::vector<size_t> saved_frozen_split_offsets =
       std::move(live_conversion_frozen_split_offsets_);
+  std::optional<size_t> saved_zenzai_alert_origin_chars =
+      live_conversion_zenzai_alert_origin_chars_;
+  bool saved_auto_commit_deferred = live_conversion_auto_commit_deferred_;
   bool saved_auto_commit_pending = auto_commit_pending_;
 
   // Normalize the current state by resetting the previous state.
@@ -1111,10 +1119,14 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
     live_conversion_frozen_segments_ = std::move(saved_frozen_segments);
     live_conversion_frozen_flagged_ = std::move(saved_frozen_flagged);
     live_conversion_frozen_alert_diffs_ = std::move(saved_alert_diffs);
+    live_conversion_last_review_toggles_ = std::move(saved_review_toggles);
     live_conversion_reviewed_count_ = saved_reviewed_count;
     live_conversion_frozen_key_ = std::move(saved_frozen_key);
     live_conversion_frozen_split_offsets_ =
         std::move(saved_frozen_split_offsets);
+    live_conversion_zenzai_alert_origin_chars_ =
+        saved_zenzai_alert_origin_chars;
+    live_conversion_auto_commit_deferred_ = saved_auto_commit_deferred;
     auto_commit_pending_ = saved_auto_commit_pending;
 
     std::optional<composer::Composer> effective_composer_storage;
@@ -1132,9 +1144,12 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
         live_conversion_frozen_segments_.clear();
         live_conversion_frozen_flagged_.clear();
         live_conversion_frozen_alert_diffs_.clear();
+        live_conversion_last_review_toggles_.clear();
         live_conversion_reviewed_count_ = 0;
         live_conversion_frozen_key_.clear();
         live_conversion_frozen_split_offsets_.clear();
+        live_conversion_zenzai_alert_origin_chars_.reset();
+        live_conversion_auto_commit_deferred_ = false;
         auto_commit_pending_ = false;
         effective_composer_storage.reset();
         effective_composer = &composer;
@@ -1440,15 +1455,56 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
     candidate_list_visible_ = false;
     InitializeSelectedCandidateIndices();
 
+    const size_t current_pred_chars = Util::CharsLen(live_conversion_key_);
+    const size_t min_zenzai_confirm_chars =
+        static_cast<size_t>((std::max(threshold, 0) + 1) / 2);
+
     // Immediately verify newly frozen segments with Zenzai (both when
     // auto-commit is disabled—to highlight/replace immediately upon prefix
     // freezing—and when auto-commit is enabled—to gate next-keystroke commit).
     if (froze_new_segments) {
+      bool has_newly_zenzai_flagged = false;
       const bool has_newly_flagged = ReviewNewlyFrozenLiveSegments(
           *effective_composer, effective_context, &root_cfg,
           /*composer_already_split=*/step_split_offsets.empty(),
-          /*already_full_converted=*/froze_from_full_active);
-      auto_commit_pending_ = auto_commit_enabled && !has_newly_flagged;
+          /*already_full_converted=*/froze_from_full_active,
+          &has_newly_zenzai_flagged);
+      if (has_newly_zenzai_flagged) {
+        live_conversion_zenzai_alert_origin_chars_ = current_pred_chars;
+        live_conversion_auto_commit_deferred_ = false;
+        auto_commit_pending_ = false;
+      } else if (has_newly_flagged) {
+        // Pure typo warning keeps the existing immediate pause behavior.
+        live_conversion_auto_commit_deferred_ = false;
+        auto_commit_pending_ = false;
+      } else if (!auto_commit_enabled) {
+        live_conversion_zenzai_alert_origin_chars_.reset();
+        live_conversion_auto_commit_deferred_ = false;
+        auto_commit_pending_ = false;
+      } else if (live_conversion_zenzai_alert_origin_chars_.has_value() &&
+                 current_pred_chars <
+                     *live_conversion_zenzai_alert_origin_chars_ +
+                         min_zenzai_confirm_chars) {
+        live_conversion_auto_commit_deferred_ = true;
+        auto_commit_pending_ = false;
+      } else {
+        live_conversion_zenzai_alert_origin_chars_.reset();
+        live_conversion_auto_commit_deferred_ = false;
+        auto_commit_pending_ = true;
+      }
+    } else if (live_conversion_auto_commit_deferred_) {
+      if (!auto_commit_enabled) {
+        live_conversion_zenzai_alert_origin_chars_.reset();
+        live_conversion_auto_commit_deferred_ = false;
+        auto_commit_pending_ = false;
+      } else if (!live_conversion_zenzai_alert_origin_chars_.has_value() ||
+                 current_pred_chars >=
+                     *live_conversion_zenzai_alert_origin_chars_ +
+                         min_zenzai_confirm_chars) {
+        live_conversion_zenzai_alert_origin_chars_.reset();
+        live_conversion_auto_commit_deferred_ = false;
+        auto_commit_pending_ = true;
+      }
     }
     return true;
   }
@@ -1574,9 +1630,12 @@ bool EngineConverter::Predict(const composer::Composer& composer,
   live_conversion_frozen_segments_.clear();
   live_conversion_frozen_flagged_.clear();
   live_conversion_frozen_alert_diffs_.clear();
+  live_conversion_last_review_toggles_.clear();
   live_conversion_reviewed_count_ = 0;
   live_conversion_frozen_key_.clear();
   live_conversion_frozen_split_offsets_.clear();
+  live_conversion_zenzai_alert_origin_chars_.reset();
+  live_conversion_auto_commit_deferred_ = false;
   auto_commit_pending_ = false;
   live_conversion_presented_ = false;
   conversion_segment_resized_ = false;
@@ -2672,9 +2731,12 @@ void EngineConverter::ResetState() {
   live_conversion_frozen_segments_.clear();
   live_conversion_frozen_flagged_.clear();
   live_conversion_frozen_alert_diffs_.clear();
+  live_conversion_last_review_toggles_.clear();
   live_conversion_reviewed_count_ = 0;
   live_conversion_frozen_key_.clear();
   live_conversion_frozen_split_offsets_.clear();
+  live_conversion_zenzai_alert_origin_chars_.reset();
+  live_conversion_auto_commit_deferred_ = false;
   auto_commit_pending_ = false;
   live_conversion_presented_ = false;
   conversion_segment_resized_ = false;
@@ -2787,7 +2849,7 @@ bool EngineConverter::TryCrossBoundaryEnglishFallback(
   std::vector<size_t> split_offsets =
       EnglishFallbackRewriter::FindCrossBoundarySplitOffsets(
           original_request.composer(), segments_, original_request,
-          base_preedit_offset);
+          base_preedit_offset, /*respect_fixed_boundaries=*/false);
   if (split_offsets.empty()) {
     return false;
   }
@@ -3817,7 +3879,10 @@ size_t EngineConverter::CalculateFrontHalfSegmentsCount(
 bool EngineConverter::ReviewNewlyFrozenLiveSegments(
     const composer::Composer& composer, const commands::Context& context,
     const GruPenaltyConfig* root_cfg, bool composer_already_split,
-    bool already_full_converted) {
+    bool already_full_converted, bool* out_any_zenzai_flagged) {
+  if (out_any_zenzai_flagged) {
+    *out_any_zenzai_flagged = false;
+  }
   if (live_conversion_reviewed_count_ >=
       live_conversion_frozen_segments_.size()) {
     return false;
@@ -3967,6 +4032,9 @@ bool EngineConverter::ReviewNewlyFrozenLiveSegments(
   const bool any_new_flagged = converter_->ReviewLiveAutoCommit(
       review_request, old_reviewed, active_right_context,
       &review_segments, &new_flagged);
+  if (out_any_zenzai_flagged) {
+    *out_any_zenzai_flagged = any_new_flagged;
+  }
   const bool typo_alert_enabled = cfg.enable_typo_live_alert;
   bool any_typo_flagged = false;
   std::vector<converter::Segments::LiveAlertSpanDiff> typo_alert_diffs;
@@ -4050,6 +4118,8 @@ bool EngineConverter::ReviewNewlyFrozenLiveSegments(
       }
       live_conversion_frozen_split_offsets_ = std::move(filtered_raw_splits);
     }
+    live_conversion_last_review_toggles_.clear();
+    const size_t diff_start_idx = live_conversion_frozen_alert_diffs_.size();
     if (!review_segments.live_alert_diffs().empty()) {
       for (const auto& diff : review_segments.live_alert_diffs()) {
         live_conversion_frozen_alert_diffs_.push_back(diff);
@@ -4091,6 +4161,144 @@ bool EngineConverter::ReviewNewlyFrozenLiveSegments(
       }
       flush();
     }
+    const size_t diff_end_idx = live_conversion_frozen_alert_diffs_.size();
+    const size_t frozen_count = live_conversion_frozen_segments_.size();
+    size_t search_cursor = old_reviewed;
+    for (size_t di = diff_start_idx; di < diff_end_idx; ++di) {
+      auto& diff = live_conversion_frozen_alert_diffs_[di];
+      if (diff.left_label == "補正" || diff.reading.empty() ||
+          diff.zenzai_value.empty() || diff.gru_value.empty() ||
+          diff.zenzai_value == diff.gru_value) {
+        continue;
+      }
+      for (size_t start_i = search_cursor; start_i < frozen_count;) {
+        const Segment& start_seg = live_conversion_frozen_segments_[start_i];
+        const size_t start_span =
+            start_seg.candidates_size() > 0
+                ? std::max<size_t>(
+                      1, start_seg.candidate(0).effective_converted_segment_count())
+                : 1;
+        if (start_i >= live_conversion_frozen_flagged_.size() ||
+            !live_conversion_frozen_flagged_[start_i] ||
+            (start_seg.candidates_size() > 0 &&
+             (start_seg.candidate(0).attributes &
+              converter::Attribute::TYPING_CORRECTION) != 0)) {
+          start_i += std::min(start_span, frozen_count - start_i);
+          continue;
+        }
+        std::string acc_key;
+        std::string acc_top;
+        std::string acc_c1;
+        size_t end_i = start_i;
+        bool matched = false;
+        while (end_i < frozen_count &&
+               end_i < live_conversion_frozen_flagged_.size() &&
+               live_conversion_frozen_flagged_[end_i]) {
+          const Segment& fseg = live_conversion_frozen_segments_[end_i];
+          if (fseg.candidates_size() > 0 &&
+              (fseg.candidate(0).attributes &
+               converter::Attribute::TYPING_CORRECTION) != 0) {
+            break;
+          }
+          const size_t seg_span =
+              fseg.candidates_size() > 0
+                  ? std::max<size_t>(
+                        1, fseg.candidate(0).effective_converted_segment_count())
+                  : 1;
+          const size_t next_end = std::min(end_i + seg_span, frozen_count);
+          if (seg_span > 1 && fseg.candidates_size() > 0 &&
+              !fseg.candidate(0).key.empty()) {
+            acc_key.append(fseg.candidate(0).key);
+          } else {
+            acc_key.append(fseg.key());
+          }
+          const absl::string_view c0_val =
+              fseg.candidates_size() > 0
+                  ? absl::string_view(fseg.candidate(0).value)
+                  : absl::string_view(fseg.key());
+          const absl::string_view c1_val =
+              fseg.candidates_size() >= 2
+                  ? absl::string_view(fseg.candidate(1).value)
+                  : c0_val;
+          acc_top.append(c0_val);
+          acc_c1.append(c1_val);
+          end_i = next_end;
+          if (acc_key == diff.reading) {
+            matched = true;
+            break;
+          }
+          if (acc_key.size() >= diff.reading.size()) {
+            break;
+          }
+        }
+        if (matched) {
+          LiveReviewToggleEntry entry;
+          entry.seg_start = start_i;
+          entry.seg_end = end_i;
+          entry.diff_index = di;
+          entry.initial_zenzai_active = (acc_top == diff.zenzai_value);
+          entry.original_segments.assign(
+              live_conversion_frozen_segments_.begin() + start_i,
+              live_conversion_frozen_segments_.begin() + end_i);
+          entry.alternate_segments = entry.original_segments;
+
+          const bool aligned_swappable =
+              (acc_top == diff.zenzai_value && acc_c1 == diff.gru_value) ||
+              (acc_top == diff.gru_value && acc_c1 == diff.zenzai_value);
+          if (aligned_swappable) {
+            for (Segment& alt_seg : entry.alternate_segments) {
+              if (alt_seg.candidates_size() >= 2) {
+                std::swap(*alt_seg.mutable_candidate(0),
+                          *alt_seg.mutable_candidate(1));
+              }
+            }
+          } else {
+            // Unaligned multi-segment diff (e.g. GRU-priority cross-boundary
+            // Zenzai suggestion): synthesize a single multi-slot candidate
+            // covering [start_i, end_i) so indices stay aligned.
+            Segment& alt_head = entry.alternate_segments[0];
+            uint16_t lid = 0;
+            uint16_t rid = 0;
+            int32_t cost = 0;
+            int32_t wcost = 0;
+            int32_t structure_cost = 0;
+            if (entry.original_segments[0].candidates_size() > 0) {
+              const auto& c0 = entry.original_segments[0].candidate(0);
+              lid = c0.lid;
+              cost = c0.cost;
+              wcost = c0.wcost;
+              structure_cost = c0.structure_cost;
+            }
+            if (entry.original_segments.back().candidates_size() > 0) {
+              rid = entry.original_segments.back().candidate(0).rid;
+            }
+            const std::string alt_val = entry.initial_zenzai_active
+                                            ? diff.gru_value
+                                            : diff.zenzai_value;
+            alt_head.clear_candidates();
+            converter::Candidate* cand = alt_head.add_candidate();
+            cand->key = diff.reading;
+            cand->content_key = diff.reading;
+            cand->value = alt_val;
+            cand->content_value = alt_val;
+            cand->lid = lid;
+            cand->rid = rid;
+            cand->cost = cost;
+            cand->wcost = wcost;
+            cand->structure_cost = structure_cost;
+            cand->converted_segment_count =
+                static_cast<uint32_t>(end_i - start_i);
+          }
+
+          diff.left_label = entry.initial_zenzai_active ? "Zenz✓" : "Zenz";
+          diff.right_label = entry.initial_zenzai_active ? "GRU" : "GRU✓";
+          live_conversion_last_review_toggles_.push_back(std::move(entry));
+          search_cursor = end_i;
+          break;
+        }
+        start_i += std::min(start_span, frozen_count - start_i);
+      }
+    }
     for (auto& td : typo_alert_diffs) {
       live_conversion_frozen_alert_diffs_.push_back(std::move(td));
     }
@@ -4124,9 +4332,12 @@ bool EngineConverter::PopPendingAutoCommit(
     live_conversion_frozen_segments_.clear();
     live_conversion_frozen_flagged_.clear();
     live_conversion_frozen_alert_diffs_.clear();
+    live_conversion_last_review_toggles_.clear();
     live_conversion_reviewed_count_ = 0;
     live_conversion_frozen_key_.clear();
     live_conversion_frozen_split_offsets_.clear();
+    live_conversion_zenzai_alert_origin_chars_.reset();
+    live_conversion_auto_commit_deferred_ = false;
     auto_commit_pending_ = false;
   };
 
@@ -4294,11 +4505,54 @@ bool EngineConverter::PopPendingAutoCommit(
   live_conversion_frozen_segments_.clear();
   live_conversion_frozen_flagged_.clear();
   live_conversion_frozen_alert_diffs_.clear();
+  live_conversion_last_review_toggles_.clear();
   live_conversion_reviewed_count_ = 0;
   live_conversion_frozen_key_.clear();
   live_conversion_frozen_split_offsets_.clear();
+  live_conversion_zenzai_alert_origin_chars_.reset();
+  live_conversion_auto_commit_deferred_ = false;
   auto_commit_pending_ = false;
 
+  return true;
+}
+
+bool EngineConverter::ToggleLiveReviewCandidates() {
+  if (!live_conversion_active_ || state_ != SUGGESTION ||
+      live_conversion_last_review_toggles_.empty()) {
+    return false;
+  }
+  bool toggled_any = false;
+  for (auto& entry : live_conversion_last_review_toggles_) {
+    const size_t expected_len = entry.seg_end - entry.seg_start;
+    if (entry.seg_end > live_conversion_frozen_segments_.size() ||
+        entry.original_segments.size() != expected_len ||
+        entry.alternate_segments.size() != expected_len ||
+        entry.diff_index >= live_conversion_frozen_alert_diffs_.size()) {
+      continue;
+    }
+    entry.using_alternate = !entry.using_alternate;
+    const auto& src = entry.using_alternate ? entry.alternate_segments
+                                            : entry.original_segments;
+    for (size_t k = 0; k < expected_len; ++k) {
+      live_conversion_frozen_segments_[entry.seg_start + k] = src[k];
+    }
+    const bool zenzai_active = entry.using_alternate
+                                   ? !entry.initial_zenzai_active
+                                   : entry.initial_zenzai_active;
+    auto& diff = live_conversion_frozen_alert_diffs_[entry.diff_index];
+    diff.left_label = zenzai_active ? "Zenz✓" : "Zenz";
+    diff.right_label = zenzai_active ? "GRU" : "GRU✓";
+    toggled_any = true;
+  }
+  if (!toggled_any) {
+    return false;
+  }
+  if (config::GruConfigManager::GetCachedRootConfig()
+          .enable_live_conversion_auto_commit) {
+    live_conversion_zenzai_alert_origin_chars_.reset();
+    live_conversion_auto_commit_deferred_ = false;
+    auto_commit_pending_ = true;
+  }
   return true;
 }
 

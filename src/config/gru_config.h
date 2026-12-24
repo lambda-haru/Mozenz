@@ -30,6 +30,8 @@
 #ifndef MOZC_CONFIG_GRU_CONFIG_H_
 #define MOZC_CONFIG_GRU_CONFIG_H_
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <map>
 #include <set>
@@ -42,6 +44,17 @@ namespace mozc {
 
 namespace commands {
 class Context;
+}
+
+// Computes the effective user segment history bonus scaled by usage count.
+// Curve: 1 -> 0.50x, 2 -> 0.67x, 4 -> 0.83x, 8+ -> 1.00x (capped).
+inline double ComputeEffectiveUserHistoryBonus(double base_bonus,
+                                               uint32_t count) {
+  const double b = std::max(0.0, base_bonus);
+  const uint32_t c = std::max<uint32_t>(1, count);
+  const double factor =
+      std::min(1.0, 0.5 + 0.5 * (std::log2(static_cast<double>(c)) / 3.0));
+  return b * factor;
 }
 
 struct GruPenaltyConfig {
@@ -65,7 +78,7 @@ struct GruPenaltyConfig {
   double hiragana_length_power = 1.0;
   double emoji_penalty = 15000.0;
   double alphabet_multiplier = 2.0;
-  double user_history_bonus = 1200.0;
+  double user_history_bonus = 1800.0;
   bool enable_resegmentation = true;
   double resegment_threshold = 400.0;
   bool enable_online_learning = true;

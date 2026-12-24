@@ -72,7 +72,12 @@ class UserSegmentHistoryRewriter : public RewriterInterface {
 
   struct Score {
     constexpr void Update(const Score other) {
-      score = std::max(score, other.score);
+      if (other.score > score) {
+        score = other.score;
+        count = other.count;
+      } else if (other.score == score && other.score > 0) {
+        count = std::max(count, other.count);
+      }
       last_access_time = std::max(last_access_time, other.last_access_time);
     }
 
@@ -83,7 +88,9 @@ class UserSegmentHistoryRewriter : public RewriterInterface {
       return a.score > b.score;
     }
 
-    uint32_t score, last_access_time;
+    uint32_t score = 0;
+    uint32_t last_access_time = 0;
+    uint32_t count = 0;
   };
 
   struct ScoreCandidate : public Score {

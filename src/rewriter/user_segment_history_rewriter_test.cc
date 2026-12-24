@@ -2455,5 +2455,67 @@ TEST_F(UserSegmentHistoryRewriterTest,
   EXPECT_OK(FileUtil::FileExists(db_path));
 }
 
+TEST_F(UserSegmentHistoryRewriterTest,
+       UsageCountAccumulatesAndSelectsTopWeightFeature) {
+  std::unique_ptr<UserSegmentHistoryRewriter> rewriter(
+      CreateUserSegmentHistoryRewriter());
+  rewriter->Clear();
+  const ConversionRequest convreq = CreateConversionRequest();
+
+  auto learn_one_seg = [&](bool reranked) {
+    Segments segments;
+    InitSegments(&segments, 1);
+    segments.mutable_segment(0)->move_candidate(2, 0);
+    if (reranked) {
+      segments.mutable_segment(0)->mutable_candidate(0)->attributes |=
+          converter::Attribute::RERANKED;
+    }
+    segments.mutable_segment(0)->set_segment_type(Segment::FIXED_VALUE);
+    rewriter->Finish(convreq, segments);
+  };
+
+  // First commit (reranked): count == 1.
+  learn_one_seg(/*reranked=*/true);
+  {
+    Segments probe;
+    InitSegments(&probe, 1);
+    ASSERT_TRUE(rewriter->Rewrite(convreq, &probe));
+    EXPECT_EQ(probe.segment(0).candidate(0).value, "candidate2");
+    EXPECT_EQ(probe.segment(0).candidate(0).user_history_count, 1u);
+  }
+
+  // Normal commits (without RERANKED) also increment count.
+  learn_one_seg(/*reranked=*/false);
+  learn_one_seg(/*reranked=*/false);
+  {
+    Segments probe;
+    InitSegments(&probe, 1);
+    ASSERT_TRUE(rewriter->Rewrite(convreq, &probe));
+    EXPECT_EQ(probe.segment(0).candidate(0).value, "candidate2");
+    EXPECT_EQ(probe.segment(0).candidate(0).user_history_count, 3u);
+  }
+
+  // A brand-new 2-segment bigram entry records count == 1; Rewrite on 2
+  // segments must use the highest-weight matched feature's count (1), not the
+  // unigram's count (3).
+  {
+    Segments segments;
+    InitSegments(&segments, 2);
+    segments.mutable_segment(1)->move_candidate(2, 0);
+    segments.mutable_segment(1)->mutable_candidate(0)->attributes |=
+        converter::Attribute::RERANKED;
+    segments.mutable_segment(0)->set_segment_type(Segment::FIXED_VALUE);
+    segments.mutable_segment(1)->set_segment_type(Segment::FIXED_VALUE);
+    rewriter->Finish(convreq, segments);
+  }
+  {
+    Segments probe;
+    InitSegments(&probe, 2);
+    ASSERT_TRUE(rewriter->Rewrite(convreq, &probe));
+    EXPECT_EQ(probe.segment(1).candidate(0).value, "candidate2");
+    EXPECT_EQ(probe.segment(1).candidate(0).user_history_count, 1u);
+  }
+}
+
 }  // namespace
 }  // namespace mozc

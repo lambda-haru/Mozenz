@@ -158,6 +158,8 @@ class Candidate {
   // lengths of key, value, content key and content value.
   InnerSegmentBoundary inner_segment_boundary;
   // LINT.ThenChange(//converter/segments_matchers.h)
+  // Usage count propagated by UserSegmentHistoryRewriter (0 = unset / 1).
+  uint32_t user_history_count = 0;
 #ifdef MOZC_CANDIDATE_DEBUG
   void Dlog(absl::string_view filename, int line,
             absl::string_view message) const;

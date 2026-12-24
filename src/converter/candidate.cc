@@ -60,6 +60,7 @@ void Candidate::Clear() {
   content_key.clear();
   consumed_key_size = 0;
   converted_segment_count = 1;
+  user_history_count = 0;
   prefix.clear();
   suffix.clear();
   description.clear();

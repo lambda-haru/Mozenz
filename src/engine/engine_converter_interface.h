@@ -225,6 +225,12 @@ class EngineConverterInterface {
     return false;
   }
 
+  // Toggles all Zenzai warning diffs in the most recent frozen live-conversion
+  // batch between GRU and Zenzai candidates without leaving live conversion
+  // (SUGGESTION) mode. Returns false when no toggleable Zenzai diff exists in
+  // the most recent frozen batch.
+  virtual bool ToggleLiveReviewCandidates() { return false; }
+
   // Revert the last "Commit" operation
   virtual void Revert() = 0;
 

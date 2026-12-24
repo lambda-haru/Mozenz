@@ -1124,7 +1124,8 @@ bool EnglishFallbackRewriter::MatchBestWordAtOffset(
 
 std::vector<size_t> EnglishFallbackRewriter::FindCrossBoundarySplitOffsets(
     const composer::ComposerData& composer, const Segments& segments,
-    const ConversionRequest& request, size_t base_preedit_offset) {
+    const ConversionRequest& request, size_t base_preedit_offset,
+    bool respect_fixed_boundaries) {
   if (request.request_type() != ConversionRequest::CONVERSION ||
       request.config().preedit_method() == config::Config::KANA ||
       segments.conversion_segments_size() == 0) {
@@ -1155,10 +1156,26 @@ std::vector<size_t> EnglishFallbackRewriter::FindCrossBoundarySplitOffsets(
   seg_metrics.reserve(segments.conversion_segments_size());
   size_t cur_pos = base_preedit_offset;
   for (size_t i = 0; i < segments.conversion_segments_size(); ++i) {
-    seg_metrics.push_back(BuildSegmentMetrics(
-        segments.conversion_segment(i), cur_pos, spans,
-        config.english_fallback_cost_threshold));
-    cur_pos += seg_metrics.back().preedit_len;
+    const Segment& seg = segments.conversion_segment(i);
+    SegmentEligibilityMetrics m = BuildSegmentMetrics(
+        seg, cur_pos, spans, config.english_fallback_cost_threshold);
+    if (!respect_fixed_boundaries &&
+        seg.segment_type() == Segment::FIXED_BOUNDARY) {
+      // Do not cross segments already rewritten to an English fallback
+      // candidate in Pass 1 (e.g. "profile" in "profilega" must not be
+      // sliced by "leg" into "profileg" + "あ").
+      constexpr uint32_t kFallbackMask =
+          converter::Attribute::ENGLISH |
+          converter::Attribute::DISABLE_RESCORING;
+      const bool is_english_fallback =
+          seg.candidates_size() > 0 &&
+          (seg.candidate(0).attributes & kFallbackMask) == kFallbackMask;
+      if (!is_english_fallback) {
+        m.is_free = true;
+      }
+    }
+    seg_metrics.push_back(m);
+    cur_pos += m.preedit_len;
   }
   const size_t max_seg_preedit_end = cur_pos;
 

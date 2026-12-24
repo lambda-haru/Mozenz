@@ -201,6 +201,7 @@ class EngineConverter : public EngineConverterInterface {
       const composer::Composer& composer, const commands::Context& context,
       size_t* consumed_key_chars,
       std::vector<size_t>* out_split_raw_offsets = nullptr) override;
+  bool ToggleLiveReviewCandidates() override;
 
   // Reverts the last "Commit" operation
   void Revert() override;
@@ -484,18 +485,31 @@ class EngineConverter : public EngineConverterInterface {
   // Runs Zenzai verification on newly frozen live-conversion segments
   // starting at live_conversion_reviewed_count_, updating
   // live_conversion_frozen_segments_ and live_conversion_frozen_flagged_.
-  // Returns true if any segment was flagged as discrepant.
+  // Returns true if any segment was flagged as discrepant. When non-null,
+  // `*out_any_zenzai_flagged` is set to true only if ReviewLiveAutoCommit
+  // itself reported new Zenzai discrepancies (excluding pure typo alerts).
   bool ReviewNewlyFrozenLiveSegments(
       const composer::Composer& composer, const commands::Context& context,
       const GruPenaltyConfig* root_cfg = nullptr,
       bool composer_already_split = false,
-      bool already_full_converted = false);
+      bool already_full_converted = false,
+      bool* out_any_zenzai_flagged = nullptr);
   void TrimSessionPrecedingText();
   void AppendToSessionPrecedingText(absl::string_view text);
   const commands::Context& ResolveContextWithPrecedingText(
       const commands::Context& context, commands::Context* storage) const;
 
   // Live conversion state.
+  struct LiveReviewToggleEntry {
+    size_t seg_start = 0;
+    size_t seg_end = 0;
+    size_t diff_index = 0;
+    bool using_alternate = false;
+    bool initial_zenzai_active = false;
+    std::vector<Segment> original_segments;
+    std::vector<Segment> alternate_segments;
+  };
+
   bool live_conversion_active_ = false;
   std::string live_conversion_key_;
   std::string live_conversion_tail_;
@@ -503,9 +517,12 @@ class EngineConverter : public EngineConverterInterface {
   std::vector<bool> live_conversion_frozen_flagged_;
   std::vector<converter::Segments::LiveAlertSpanDiff>
       live_conversion_frozen_alert_diffs_;
+  std::vector<LiveReviewToggleEntry> live_conversion_last_review_toggles_;
   size_t live_conversion_reviewed_count_ = 0;
   std::string live_conversion_frozen_key_;
   std::vector<size_t> live_conversion_frozen_split_offsets_;
+  std::optional<size_t> live_conversion_zenzai_alert_origin_chars_;
+  bool live_conversion_auto_commit_deferred_ = false;
   bool auto_commit_pending_ = false;
   std::string live_session_preceding_text_;
 

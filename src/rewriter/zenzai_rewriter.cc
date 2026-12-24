@@ -92,10 +92,10 @@ bool HasUserSegmentHistoryAttr(const Segment::Candidate& cand) {
           converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0;
 }
 
-double ComputeHistoryBonus(const GruPenaltyConfig& config,
-                           size_t history_segment_count) {
-  return std::max(0.0, config.user_history_bonus) *
-         static_cast<double>(history_segment_count);
+double ComputeCandidateHistoryBonus(const GruPenaltyConfig& config,
+                                    const Segment::Candidate& cand) {
+  return ComputeEffectiveUserHistoryBonus(config.user_history_bonus,
+                                          cand.user_history_count);
 }
 
 double ApplyScriptMultiplierToLogProb(float log_prob, double multiplier) {
@@ -673,15 +673,18 @@ void UpdateZenzaiCandidateDescription(Segment::Candidate* cand, float zenzai_lp,
                                       float gru_delta, double combined_cost,
                                       absl::string_view tag_prefix = "ZENZ:",
                                       bool has_user_history = false,
-                                      double history_bonus = 0.0) {
+                                      double history_bonus = 0.0,
+                                      uint32_t user_history_count = 0) {
   if (cand == nullptr) {
     return;
   }
   std::string hist_tag;
   if (has_user_history) {
-    hist_tag = (history_bonus > 0.0)
-                   ? absl::StrFormat("[HIST-%.0f]", history_bonus)
-                   : "[HIST]";
+    const uint32_t disp_count = std::max<uint32_t>(1, user_history_count);
+    hist_tag =
+        (history_bonus > 0.0)
+            ? absl::StrFormat("[HIST-%.0f(x%u)]", history_bonus, disp_count)
+            : absl::StrFormat("[HIST(x%u)]", disp_count);
   }
   std::string tag =
       (std::abs(gru_delta) >= 1e-3f)
@@ -1602,6 +1605,7 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
       size_t orig_order = 0;
       bool has_user_history = false;
       double history_bonus = 0.0;
+      uint32_t user_history_count = 0;
     };
     std::vector<SingleEntry> entries;
     std::vector<std::string> cand_texts;
@@ -1715,9 +1719,14 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
       entries[e].gru_delta = gru_deltas[e];
       entries[e].has_user_history =
           HasUserSegmentHistoryAttr(*entries[e].cand_ptr);
+      entries[e].user_history_count =
+          entries[e].has_user_history
+              ? std::max<uint32_t>(1, entries[e].cand_ptr->user_history_count)
+              : 0;
       entries[e].history_bonus =
-          entries[e].has_user_history ? ComputeHistoryBonus(snap.config, 1)
-                                      : 0.0;
+          entries[e].has_user_history
+              ? ComputeCandidateHistoryBonus(snap.config, *entries[e].cand_ptr)
+              : 0.0;
       entries[e].combined_cost =
           static_cast<double>(entries[e].cand_ptr->cost) + pen -
           gamma * ApplyScriptMultiplierToLogProb(entries[e].zenzai_lp, mult) -
@@ -1763,7 +1772,8 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
         UpdateZenzaiCandidateDescription(
             seg->mutable_candidate(static_cast<int>(i)), entries[i].zenzai_lp,
             entries[i].gru_delta, entries[i].combined_cost, "ZENZ:",
-            entries[i].has_user_history, entries[i].history_bonus);
+            entries[i].has_user_history, entries[i].history_bonus,
+            entries[i].user_history_count);
       }
     }
 
@@ -2202,7 +2212,7 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
     }
     const double m_span = ComputeWeightedSpanScriptMultiplier(
         gru_rewriter_, snap.config, paths[p].segment_values);
-    size_t hist_count = 0;
+    double total_hist_bonus = 0.0;
     for (size_t offset = 0; offset < num_segs; ++offset) {
       const Segment& seg = segments->segment(span_start + offset);
       const std::string& val = paths[p].segment_values[offset];
@@ -2213,7 +2223,7 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
         }
         if (cand.value == val) {
           if (HasUserSegmentHistoryAttr(cand)) {
-            ++hist_count;
+            total_hist_bonus += ComputeCandidateHistoryBonus(snap.config, cand);
           }
           break;
         }
@@ -2224,7 +2234,7 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
             paths[p].total_viterbi_cost, paths[p].total_penalty,
             *score_res.log_probs[p], m_span, gru_deltas[p], gamma,
             alpha_delta) -
-        ComputeHistoryBonus(snap.config, hist_count);
+        total_hist_bonus;
     ranked.push_back({p, cost});
   }
   if (ranked.empty()) {
@@ -2285,7 +2295,10 @@ ZenzaiRewriter::SpanRerankOutcome ZenzaiRewriter::RerankSpanWithZenzai(
             UpdateZenzaiCandidateDescription(
                 placed, *score_res.log_probs[path_idx], gru_deltas[path_idx],
                 ranked[r].cost, "ZENZ:", has_hist,
-                has_hist ? ComputeHistoryBonus(snap.config, 1) : 0.0);
+                has_hist ? ComputeCandidateHistoryBonus(snap.config, *placed)
+                         : 0.0,
+                has_hist ? std::max<uint32_t>(1, placed->user_history_count)
+                         : 0);
           }
           ++next_pos;
           break;

@@ -279,6 +279,7 @@ struct CandidateScore {
   double penalty_val = 0.0;
   bool has_user_history = false;
   double history_bonus = 0.0;
+  uint32_t user_history_count = 0;
   bool within_cost_diff = true;
   bool is_best = false;
 };
@@ -288,8 +289,10 @@ bool HasUserSegmentHistoryAttr(const Segment::Candidate& cand) {
           converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) != 0;
 }
 
-double GetUserHistoryBonus(const GruPenaltyConfig& config) {
-  return std::max(0.0, config.user_history_bonus);
+double GetUserHistoryBonus(const GruPenaltyConfig& config,
+                           const Segment::Candidate& cand) {
+  return ComputeEffectiveUserHistoryBonus(config.user_history_bonus,
+                                          cand.user_history_count);
 }
 
 size_t ComputeEffectivePrefixChars(const std::string& hist_prefix,
@@ -445,7 +448,6 @@ std::vector<CandidateScore> EvaluateSegmentCandidates(
     out_next_contexts->resize(num_eval);
   }
 
-  const double hist_bonus = GetUserHistoryBonus(penalty_config);
   for (size_t i = 0; i < num_eval; ++i) {
     const auto& cand = seg.candidate(i);
     const bool is_emoji = IsCandidateEmoji(cand);
@@ -465,7 +467,10 @@ std::vector<CandidateScore> EvaluateSegmentCandidates(
     cs.penalty_type = penalty_res.type;
     cs.penalty_val = penalty_res.penalty;
     cs.has_user_history = has_hist;
-    cs.history_bonus = has_hist ? hist_bonus : 0.0;
+    cs.user_history_count =
+        has_hist ? std::max<uint32_t>(1, cand.user_history_count) : 0;
+    cs.history_bonus =
+        has_hist ? GetUserHistoryBonus(penalty_config, cand) : 0.0;
     cs.within_cost_diff = within;
     scored.push_back(cs);
   }
@@ -493,7 +498,8 @@ void UpdateCandidateDescription(Segment::Candidate* cand,
                                 bool within_cost_diff,
                                 bool is_promoted,
                                 bool has_user_history = false,
-                                double history_bonus = 0.0) {
+                                double history_bonus = 0.0,
+                                uint32_t user_history_count = 0) {
   std::string penalty_tag;
   if (penalty_type == PenaltyType::KATAKANA && penalty_val > 0.0) {
     penalty_tag = absl::StrFormat("[K+%.0f]", penalty_val);
@@ -502,9 +508,11 @@ void UpdateCandidateDescription(Segment::Candidate* cand,
   }
   std::string hist_tag;
   if (has_user_history) {
-    hist_tag = (history_bonus > 0.0)
-                   ? absl::StrFormat("[HIST-%.0f]", history_bonus)
-                   : "[HIST]";
+    const uint32_t disp_count = std::max<uint32_t>(1, user_history_count);
+    hist_tag =
+        (history_bonus > 0.0)
+            ? absl::StrFormat("[HIST-%.0f(x%u)]", history_bonus, disp_count)
+            : absl::StrFormat("[HIST(x%u)]", disp_count);
   }
 
   std::string tag = (penalty_type == PenaltyType::EMOJI)
@@ -578,7 +586,8 @@ bool SortSegmentCandidates(Segment* seg,
                                  effective_alpha, scored[i].penalty_type,
                                  scored[i].penalty_val, scored[i].within_cost_diff,
                                  is_promoted, scored[i].has_user_history,
-                                 scored[i].history_bonus);
+                                 scored[i].history_bonus,
+                                 scored[i].user_history_count);
     }
   }
 
@@ -1816,7 +1825,7 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
               cand, scored[0].gru_score, scored[0].combined_cost, alpha_eff,
               scored[0].penalty_type, scored[0].penalty_val,
               scored[0].within_cost_diff, false, scored[0].has_user_history,
-              scored[0].history_bonus);
+              scored[0].history_bonus, scored[0].user_history_count);
         }
       }
       return false;
@@ -1879,8 +1888,6 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
   auto compare_beam_paths = [](const BeamPath& a, const BeamPath& b) {
     return a.eval_score < b.eval_score;
   };
-  const double hist_bonus = GetUserHistoryBonus(penalty_config);
-
   const size_t base_prefix_chars = Util::CharsLen(prefix_context);
   const gruscorer::GruContext init_context =
       ComputePrefixContext(*model_, *indexer_, prefix_context, "");
@@ -1915,7 +1922,9 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
         const PenaltyResult penalty_res =
             CalculatePenalty(cand, /*is_emoji=*/false, penalty_config);
         const double cand_hist_bonus =
-            HasUserSegmentHistoryAttr(cand) ? hist_bonus : 0.0;
+            HasUserSegmentHistoryAttr(cand)
+                ? GetUserHistoryBonus(penalty_config, cand)
+                : 0.0;
         const double eval = static_cast<double>(cand.cost) +
                             penalty_res.penalty - cand_hist_bonus;
         BeamPath bp;
@@ -2010,7 +2019,9 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
           const PenaltyResult penalty_res =
               CalculatePenalty(cand, /*is_emoji=*/false, penalty_config);
           const double cand_hist_bonus =
-              HasUserSegmentHistoryAttr(cand) ? hist_bonus : 0.0;
+              HasUserSegmentHistoryAttr(cand)
+                  ? GetUserHistoryBonus(penalty_config, cand)
+                  : 0.0;
           const double cand_eval = static_cast<double>(cand.cost) +
                                    penalty_res.penalty - cand_hist_bonus;
           BeamPath nb;
@@ -2067,7 +2078,9 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
       // Fallback if all top-5 candidates exceed min_cost + kMaxCostDiff.
       const auto& cand = seg.candidate(0);
       const double cand_hist_bonus =
-          HasUserSegmentHistoryAttr(cand) ? hist_bonus : 0.0;
+          HasUserSegmentHistoryAttr(cand)
+              ? GetUserHistoryBonus(penalty_config, cand)
+              : 0.0;
       for (const auto& path : beam) {
         BeamPath nb;
         nb.indices = path.indices;
@@ -2179,7 +2192,10 @@ bool GruRewriter::RerankSegmentsWithBeamSearch(
           cs.penalty_type = penalty_res.type;
           cs.penalty_val = penalty_res.penalty;
           cs.has_user_history = has_hist;
-          cs.history_bonus = has_hist ? hist_bonus : 0.0;
+          cs.user_history_count =
+              has_hist ? std::max<uint32_t>(1, cand.user_history_count) : 0;
+          cs.history_bonus =
+              has_hist ? GetUserHistoryBonus(penalty_config, cand) : 0.0;
           cs.within_cost_diff = within;
           cs.combined_cost = static_cast<double>(cs.viterbi_cost) -
                              (alpha_eff * cs.gru_score) + cs.penalty_val -

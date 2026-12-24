@@ -89,9 +89,14 @@ class EnglishFallbackRewriter : public RewriterInterface {
   // raw byte offsets where the Composer chunks should be separated.
   // `base_preedit_offset` is the composer preedit offset corresponding to the
   // start of `segments.conversion_segment(0)`.
+  // When `respect_fixed_boundaries` is false (used right after initial
+  // StartConversion before any manual user resize), automatic
+  // FIXED_BOUNDARY segments created by rewriters may still be crossed, while
+  // FIXED_VALUE segments remain protected.
   static std::vector<size_t> FindCrossBoundarySplitOffsets(
       const composer::ComposerData& composer, const Segments& segments,
-      const ConversionRequest& request, size_t base_preedit_offset = 0);
+      const ConversionRequest& request, size_t base_preedit_offset = 0,
+      bool respect_fixed_boundaries = true);
 
  private:
   void InitBaseDictionary();

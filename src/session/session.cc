@@ -136,6 +136,28 @@ bool IsPureSpaceKey(const commands::KeyEvent& key) {
   return true;
 }
 
+bool IsShiftSpaceKey(const commands::KeyEvent& key) {
+  if (key.has_key_code()) {
+    return false;
+  }
+  if (!key.has_special_key() ||
+      key.special_key() != commands::KeyEvent::SPACE) {
+    return false;
+  }
+  bool has_shift = false;
+  for (int i = 0; i < key.modifier_keys_size(); ++i) {
+    const auto mod = key.modifier_keys(i);
+    if (mod == commands::KeyEvent::SHIFT ||
+        mod == commands::KeyEvent::LEFT_SHIFT ||
+        mod == commands::KeyEvent::RIGHT_SHIFT) {
+      has_shift = true;
+    } else {
+      return false;
+    }
+  }
+  return has_shift;
+}
+
 // Set session state to the given state and also update related status.
 void SetSessionState(const ImeContext::State state, ImeContext* context) {
   const ImeContext::State prev_state = context->state();
@@ -707,6 +729,14 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
 }
 
 bool Session::SendKeyCompositionState(commands::Command* command) {
+  if (IsShiftSpaceKey(command->input().key()) &&
+      context_->converter().CheckState(EngineConverterInterface::SUGGESTION) &&
+      context_->mutable_converter()->ToggleLiveReviewCandidates()) {
+    command->mutable_output()->set_consumed(true);
+    Output(command);
+    return true;
+  }
+
   keymap::CompositionState::Commands key_command;
   const keymap::KeyMapManager* keymap = &context_->GetKeyMapManager();
   const bool result =
