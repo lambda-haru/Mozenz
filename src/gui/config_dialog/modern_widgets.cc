@@ -75,6 +75,12 @@ ToggleSwitch::ToggleSwitch(QWidget* parent) : QAbstractButton(parent) {
   anim_timer_->setInterval(16);
   QObject::connect(anim_timer_, &QTimer::timeout, this,
                    &ToggleSwitch::OnAnimTick);
+  // Drive animations from toggled() rather than checkStateSet(): Qt skips
+  // checkStateSet() while QAbstractButtonPrivate::blockRefresh is set during
+  // real mouse-release clicks. SetCheckedImmediate() blocks signals so it snaps
+  // without animating.
+  QObject::connect(this, &QAbstractButton::toggled, this,
+                   &ToggleSwitch::AnimateTo);
 }
 
 QSize ToggleSwitch::sizeHint() const { return QSize(42, 24); }
@@ -101,10 +107,13 @@ void ToggleSwitch::SetCheckedImmediate(bool checked) {
 void ToggleSwitch::checkStateSet() {
   QAbstractButton::checkStateSet();
   if (signalsBlocked()) {
+    if (anim_timer_ != nullptr && anim_timer_->isActive()) {
+      anim_timer_->stop();
+    }
     handle_pos_ = isChecked() ? 1.0 : 0.0;
+    start_pos_ = handle_pos_;
+    target_pos_ = handle_pos_;
     update();
-  } else {
-    AnimateTo(isChecked());
   }
 }
 
@@ -120,7 +129,7 @@ void ToggleSwitch::AnimateTo(bool checked) {
     update();
     return;
   }
-  anim_clock_.restart();
+  anim_clock_.start();
   anim_timer_->start();
 }
 

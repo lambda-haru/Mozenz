@@ -35,8 +35,10 @@
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
+#include <QElapsedTimer>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMouseEvent>
 #include <QPalette>
 #include <QPushButton>
 #include <QSlider>
@@ -371,6 +373,79 @@ TEST_F(ConfigDialogUiTest,
     EXPECT_FALSE(adv.has_unapplied_edits());
     EXPECT_TRUE(adv.applied_to_disk());
   }
+}
+
+TEST_F(ConfigDialogUiTest, ToggleSwitchClickAndSetCheckedAnimateHandlePosition) {
+  int argc = 1;
+  char arg0[] = "config_dialog_test";
+  char* argv[] = {arg0, nullptr};
+  auto app = GuiUtil::InitQt(argc, argv);
+
+  ToggleSwitch toggle;
+  toggle.SetCheckedImmediate(false);
+  toggle.show();
+  QApplication::processEvents();
+  EXPECT_FALSE(toggle.isChecked());
+  EXPECT_DOUBLE_EQ(toggle.handlePosition(), 0.0);
+
+  auto wait_ms = [](int ms) {
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < ms) {
+      QApplication::processEvents(QEventLoop::AllEvents, 20);
+    }
+  };
+
+  // User click must animate handlePosition to 1.0, not just flip color.
+  toggle.click();
+  EXPECT_TRUE(toggle.isChecked());
+  wait_ms(220);
+  EXPECT_DOUBLE_EQ(toggle.handlePosition(), 1.0);
+
+  // Clicking again must animate handlePosition back to 0.0.
+  toggle.click();
+  EXPECT_FALSE(toggle.isChecked());
+  wait_ms(220);
+  EXPECT_DOUBLE_EQ(toggle.handlePosition(), 0.0);
+
+  // Programmatic setChecked must also animate handlePosition.
+  toggle.setChecked(true);
+  EXPECT_TRUE(toggle.isChecked());
+  wait_ms(220);
+  EXPECT_DOUBLE_EQ(toggle.handlePosition(), 1.0);
+
+  // SetCheckedImmediate snaps without waiting for animation.
+  toggle.SetCheckedImmediate(false);
+  EXPECT_FALSE(toggle.isChecked());
+  EXPECT_DOUBLE_EQ(toggle.handlePosition(), 0.0);
+
+  // Also test mouse click on a ToggleSwitch inside ConfigDialog.
+  ConfigDialog dialog(nullptr);
+  dialog.show();
+  auto* nav = dialog.findChild<QListWidget*>("SidebarNav");
+  ASSERT_NE(nav, nullptr);
+  nav->setCurrentRow(1);  // AI & Live Conversion page.
+  QApplication::processEvents();
+
+  auto* typo_toggle = dialog.findChild<ToggleSwitch*>("TypoCorrectionToggle");
+  ASSERT_NE(typo_toggle, nullptr);
+  const bool initial = typo_toggle->isChecked();
+  const qreal initial_pos = typo_toggle->handlePosition();
+  EXPECT_DOUBLE_EQ(initial_pos, initial ? 1.0 : 0.0);
+
+  const QPointF center(typo_toggle->width() / 2.0,
+                       typo_toggle->height() / 2.0);
+  QMouseEvent press(QEvent::MouseButtonPress, center,
+                    typo_toggle->mapToGlobal(center), Qt::LeftButton,
+                    Qt::LeftButton, Qt::NoModifier);
+  QMouseEvent release(QEvent::MouseButtonRelease, center,
+                      typo_toggle->mapToGlobal(center), Qt::LeftButton,
+                      Qt::NoButton, Qt::NoModifier);
+  QApplication::sendEvent(typo_toggle, &press);
+  QApplication::sendEvent(typo_toggle, &release);
+  EXPECT_EQ(typo_toggle->isChecked(), !initial);
+  wait_ms(220);
+  EXPECT_DOUBLE_EQ(typo_toggle->handlePosition(), initial ? 0.0 : 1.0);
 }
 
 }  // namespace
