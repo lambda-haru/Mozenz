@@ -7,7 +7,6 @@
 
 **Mozenz** は、オープンソース日本語入力エンジン [Mozc](https://github.com/google/mozc) に **Zenzai（`zenz-v3.2` / `llama.cpp`）** と **超軽量 GRU ニューラル言語モデル** のハイブリッド変換、リアルタイム・ライブ変換、ローマ字タイポ補正、オンライン個人学習を統合した独立日本語入力システムです。
 
-<!-- TODO: ライブ変換・Live Alert・Shift+Space 切替のデモ GIF を docs/images/demo-live-conversion.gif に配置してください -->
 ![Mozenz ライブ変換 & Live Alert デモ](docs/images/demo-live-conversion.gif)
 
 ---
