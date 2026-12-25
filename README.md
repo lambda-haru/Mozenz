@@ -1,57 +1,113 @@
-# [Mozenz - Zenzai + GRU Neural Language Model Integrated Mozc](https://github.com/lambda-haru/Mozenz)
+# [Mozenz](https://github.com/lambda-haru/Mozenz)
 
 [![Linux](https://github.com/lambda-haru/Mozenz/actions/workflows/linux.yaml/badge.svg)](https://github.com/lambda-haru/Mozenz/actions/workflows/linux.yaml)
 [![macOS](https://github.com/lambda-haru/Mozenz/actions/workflows/macos.yaml/badge.svg)](https://github.com/lambda-haru/Mozenz/actions/workflows/macos.yaml)
 [![Windows](https://github.com/lambda-haru/Mozenz/actions/workflows/windows.yaml/badge.svg)](https://github.com/lambda-haru/Mozenz/actions/workflows/windows.yaml)
 [![License](https://img.shields.io/badge/License-BSD_3--Clause-blue.svg)](LICENSE)
 
-**Mozenz** は、オープンソースかな漢字変換エンジン [Mozc](https://github.com/google/mozc) に、**Zenzai (`zenz-v3.2` / `llama.cpp`)** と **文字単位 GRU ニューラル言語モデル（GRU Scorer）** のハイブリッド適応ルーティング、および **リアルタイム・ライブ変換** を統合した独立日本語入力システムです。
+**Mozenz** は、オープンソース日本語入力エンジン [Mozc](https://github.com/google/mozc) に **Zenzai（`zenz-v3.2` / `llama.cpp`）** と **超軽量 GRU ニューラル言語モデル** のハイブリッド変換、リアルタイム・ライブ変換、ローマ字タイポ補正、オンライン個人学習を統合した独立日本語入力システムです。
+
+<!-- TODO: ライブ変換・Live Alert・Shift+Space 切替のデモ GIF を docs/images/demo-live-conversion.gif に配置してください -->
+![Mozenz ライブ変換 & Live Alert デモ](docs/images/demo-live-conversion.gif)
 
 ---
 
 ## 主な特徴
 
-- **Zenzai + GRU ハイブリッド適応変換 (`auto` / `zenzai` / `gru`)**:
-  - **通常変換（Space 等）**: Zenzai (`zenz-v3.2-small` GGUF) を優先使用し、GRU の Top-1 変換結果をドラフトとした **Speculative Verification（投機的検証）** により高速・高精度な文脈変換を行います。
-  - **ライブ変換**: まず超軽量な GRU で即座に応答し、レイテンシ EMA・入力長・文節数・先行文脈長・GRU 信頼度マージンに応じて Zenzai へ自動エスカレーションします（セッション内ヒステリシス付き）。
-- **ライブ変換 & 高度な入力制御**: 入力と同時にリアルタイムでインライン自動変換。長文入力時の**前文節固定**（計算量抑制）、**段階的自動確定（Auto-Commit）**、**末尾ひらがな除外（遅延変換）**、文節区切り記号 `/` の表示にも対応しています。
-- **インプロセス推論 & オンライン個人学習**:
-  - **Zenzai (`llama.cpp`)**: OpenMP ランタイム非依存の静的リンク構成（CPU SIMD / macOS Metal 対応）。`zenz-v3` プロンプト仕様（v1/v2/v2.5/v3 切替対応）と個人 N-gram モデル（`zenzai_user_ngram_<profile>.bin`）によるオンライン学習・インスタント昇格・直後 `Revert` ロールバックに対応。
-  - **GRU Scorer**: 前後の文脈や先行入力テキスト（最大32文字）を文字単位 GRU（大域的ビームサーチ）で評価し、同音異義語選択・文節再分割・フォールバック・ドラフト生成を担当。確定履歴からリアルタイム微調整も行います。
-- **文脈プロファイル & アプリ連動自動切り替え**: 用途別の6種類の組み込みプロファイル（`default` / `business` / `coding` / `casual` / `creative` / `instant`）に加え、**プロファイルの自由な新規追加・複製・削除**に対応。プロファイルごとに Zenzai プロンプト情報（Topic/Style 等）・Zenzai 個人 N-gram・GRU 重み・Mozc 変換履歴 DB を完全分離し、アクティブアプリやウィンドウ単位で自動切替します。
-- **インラインコマンド候補**: 通常変換中に「`プロファイル` / `profile`」「`エンジン` / `ぜんざい` / `zenzai`」「`インスタント` / `instant`」を変換するだけで、プロファイル切替・変換エンジンモード切替（`auto`/`zenzai`/`gru`）・インスタント速習モードの ON/OFF をキーボード操作のみで完結できます。
-- **英語自動フォールバック**: 日本語モードのまま英単語（例: `mergesuru` → `merge` + `する`）を入力した場合でも、内蔵英単語辞書とユーザー登録単語から英単語候補を自動復元します（ライブ変換中も動作）。
-- **変換統計・マルチプラットフォーム・完全独立共存**: Zenzai / GRU のエンジン別ルーティング統計を含む変換統計、macOS SwiftUI 専用 UI、Linux（Fcitx5）サーバーレス直結動作に対応し、標準 Mozc や MoGRU とは設定・モジュール・識別子レベルで完全に独立して共存できます。
+- **Zenzai + GRU ハイブリッド変換 & ライブ変換・Live Alert**
+  入力中は超軽量な GRU がリアルタイムにライブ変換し、文節固定や自動確定のタイミングで Zenzai が文脈を検証します。変換候補に差異や誤打の疑いがある場合は **Live Alert カード** で通知し、`Shift+Space` でその場で候補を切り替えられます。通常変換（`Space`）でも Zenzai と GRU の協調により高精度かつ軽快に変換します。
+- **ローマ字タイポ補正 & 英語自動フォールバック**
+  母音抜け・隣接キー誤打・打ち順入れ替え・二重打ちなどのローマ字ミスを自動検出・補正します（QWERTY / Dvorak / Colemak / 大西配列・カスタム配列対応）。また、日本語モードのまま英単語を入力しても自動で英単語を復元します（例: `mergesuru` → `merge` + `する`）。
+- **文脈プロファイル & アプリ/ウィンドウ自動切替・インラインコマンド**
+  `default` / `business` / `coding` / `casual` / `creative` / `instant` の 6 種の組み込みプロファイルに加え、カスタムプロファイルの作成・削除に対応。アプリやウィンドウ単位で自動切替でき、変換操作だけで切り替えられるインラインコマンドも備えています。
+- **使うほど馴染むオンライン個人学習 & インスタント速習**
+  確定履歴から GRU と Zenzai 個人 N-gram をオンライン学習し、プロファイルごとに履歴 DB と学習データを完全分離します。1 回の確定で即座に記憶する **インスタント速習モード** や、誤確定直後の `Revert` ロールバックにも対応しています。
+- **モダン設定画面 & 5 段階パフォーマンスプリセット**
+  ライト / ダークテーマ対応の 4 ページ構成サイドバー UI を採用。「超軽量」から「最高精度」までの **5 段階スライダー** で PC 性能や好みに合わせて簡単に調整でき、さらに細かい調整を行いたい方向けの 9 タブ詳細設定も用意しています。
+- **マルチプラットフォーム & 完全独立共存**
+  Windows / macOS（SwiftUI 専用 UI・Metal 対応）/ Linux（Fcitx5 サーバーレス直結・GNOME Shell 拡張対応）に対応。設定・識別子・モデル配置先が独立しているため、標準 Mozc や MoGRU と同一環境にそのまま共存できます。
 
 ---
 
 ## インストール
 
-[Releases](https://github.com/lambda-haru/Mozenz/releases) からお使いの OS に合わせたインストーラをダウンロードして実行してください（ビルド不要・GRU + Zenzai GGUF モデル同梱）。
+[Releases](https://github.com/lambda-haru/Mozenz/releases) からお使いの OS に合わせたパッケージをダウンロードして実行してください（ビルド不要・GRU + Zenzai GGUF モデル同梱）。
 
 ### Windows
-`Mozenz-windows-x64.msi`（ARM64 環境は `Mozenz-windows-arm64.msi`）を実行してインストールしてください（または `Mozenz-windows-*.zip` を展開して `install.ps1` を実行することも可能です）。
+`Mozenz-windows-x64.msi`（ARM64 環境は `Mozenz-windows-arm64.msi`）を実行してインストールします。
+ZIP 版（`Mozenz-windows-*.zip`）を展開し、付属の `install.ps1` を実行して導入することも可能です。
 
 ### macOS
-`Mozenz-macOS-arm64.pkg` を実行してインストールしてください（または `Mozenz-macOS-arm64.zip` を展開して `install.sh` を実行することも可能です）。
+`Mozenz-macOS-arm64.pkg` を実行してインストールします。
+ZIP 版（`Mozenz-macOS-arm64.zip`）を展開し、付属の `install.sh` を実行して導入することも可能です。
 
 ### Linux (Fcitx5)
 `Mozenz-linux.zip` を展開し、付属の `install.sh` を実行してください（`sudo` 不要・`~/.local` に導入されます）。
+
 ```bash
 unzip Mozenz-linux.zip
 cd Mozenz-linux
 ./install.sh
 ```
 
+---
+
+## クイックスタート（まず試してほしいこと）
+
+インストール後、入力ソースで **Mozenz** を選んだら、まずは次の 3 ステップを試してみてください。
+
+### 1. そのまま入力して「ライブ変換 & Live Alert」を体験する
+文字を打ち進めるだけで、リアルタイムに自然な日本語へ自動変換されます。
+- 長めの文を入力して文節が固定されるとき、Zenzai の検証で別案やタイポ疑いが見つかると **Live Alert カード** が表示されます。
+- そのまま **`Shift+Space`** を押すと、通常変換モードに入らずに GRU 候補と Zenzai 候補をその場で切り替えられます。
+- 細かく候補を選びたいときは、いつものように **`Space`** で通常変換へ移行できます。
+
+### 2. 変換操作だけで設定を変える「インラインコマンド」を試す
+通常変換（`Space`）で次のキーワードを変換・確定すると、設定画面を開かずにその場で切り替えられます。
+- `ぷろふぁいる`（または `profile`）: プロファイル切替・現在のアプリの自動登録・ウィンドウ記憶の解除
+- `えんじん`（または `ぜんざい` / `engine`）: 変換エンジンモード切替（`auto` / `zenzai` / `gru`）
+- `いんすたんと`（または `instant`）: インスタント速習モードの ON / OFF
+
+<!-- TODO: 「ぷろふぁいる」や「えんじん」のインラインコマンド候補スクリーンショットを docs/images/inline-command.png に配置してください -->
+![インラインコマンド候補](docs/images/inline-command.png)
+
+### 3. 設定画面で 5 段階プリセットを自分の PC に合わせる
+GUI 設定ツール（Windows: プロパティ / macOS: 環境設定 / Linux: Fcitx5 設定）を開き、サイドバーの **「AI・ライブ変換」** から 5 段階のパフォーマンスプリセット（`UltraLight` 〜 `MaxAccuracy`）を選べます。
+- 変更は再起動不要で即座に反映されます。
+- さらに細かなパラメータやモデル差し替えを行いたい場合は、サイドバーの **「詳細設定...」** から 9 タブ構成のエキスパート設定を開けます。
+
+---
+
+## 詳細ドキュメント & 設定ファイルの場所
+
+より詳しい機能解説や設定項目・環境変数の一覧は、以下のドキュメントを参照してください。
+
+- **[詳細機能ガイド (`docs/features.md`)](docs/features.md)**: ライブ変換・Live Alert・タイポ補正・英語自動フォールバック・GRU Proxy-Tuning・オンライン学習・プロファイル管理・インラインコマンド・統計ログ・プラットフォーム固有機能の詳細
+- **[設定・環境変数リファレンス (`docs/configurations.md`)](docs/configurations.md)**: `mozenz_config.ini` の全設定キー・デフォルト値・5 段階プリセット対応表・組み込みプロファイル一覧・環境変数オーバーライド
+
+### 設定ファイル・モデル配置先
+
+| 項目 | Linux | macOS | Windows |
+| :--- | :--- | :--- | :--- |
+| 設定・学習データ保存先 | `~/.config/mozenz/`<br>(`$XDG_CONFIG_HOME/mozenz/`) | `~/Library/Application Support/Mozenz/` | `%USERPROFILE%\AppData\LocalLow\Mozenz\` |
+| 設定ファイル | `mozenz_config.ini` | `mozenz_config.ini` | `mozenz_config.ini` |
+| 同梱モデル配置先 | `~/.local/share/mozenz/models/` | `/Library/Input Methods/Mozenz.app/Contents/Resources/models/`<br>*(または `~/Library/Input Methods/...`)* | `C:\Program Files\Mozenz\models\` |
+
+> `mozenz_config.ini` の編集は最短 1 秒間隔で自動検知・ホットリロードされます。また、設定ディレクトリ・識別子・モジュール名はすべて独立しているため、標準 Mozc や MoGRU と安全に共存できます。
+
+---
+
+## 開発者向け
+
 <details>
-<summary>ソースコードから自前ビルドする場合（開発者向け）</summary>
+<summary>ソースコードから自前ビルドする場合</summary>
 
 ```bash
 # 1. Zenzai GGUF モデル（small / xsmall）を models/ にダウンロード & SHA-256 検証
 python3 scripts/download_zenzai_models.py --models small,xsmall
 
 # 2. ビルド
-# Linux (Fcitx5)
+# Linux (Fcitx5・サーバーレス直結)
 cd src
 bazelisk build -c opt //unix/fcitx5:fcitx5-mozenz.so //gui/tool:mozc_tool --//unix/fcitx5:use_server=False
 
@@ -63,142 +119,6 @@ bazelisk build package --config release_build
 cd src
 bazelisk build package --config release_build
 ```
-</details>
-
----
-
-## 設定 & モデル切り替え
-
-### GUI 設定ツール（3タブ構成）
-
-GUI 設定ツール（Linux: Fcitx5 設定、macOS: 環境設定、Windows: プロパティ）には、Mozenz 専用の 3 つのタブがあります（再起動不要で即座に反映）。
-
-1. **Mozenz設定** (`Mozenz`): Zenzai 統合設定（エンジンモード `auto`/`zenzai`/`gru`・プロンプトバージョン・ライブ変換レイテンシ予算・スレッド/GPU レイヤー・プロファイル別 Topic/Style）、ライブ変換制御、プロファイルの選択・追加・削除・アプリ連動設定、ユーザー追加英単語、モデルファイル指定、エンジン別統計閲覧・リセット
-2. **ビームサーチ・ペナルティ** (`Beam Search & Penalty`): GRU スコア重み、文字種別ペナルティ、文節再分割、英語フォールバック閾値、GRU スコア表示切替
-3. **モデル・学習** (`Model & Learning`): オンライン継続学習の学習率・学習モード・L2正則化、インスタント速習モード、個人学習モデル（GRU + Zenzai 個人 N-gram）のリセット
-
-### Zenzai / 高精度 GRU モデルについて
-
-- **Zenzai GGUF モデル**: 標準では導入済みモデルディレクトリから `zenz-v3.2-small-Q5_K_M.gguf`（未配置時は `zenz-v3.2-xsmall-Q5_K_M.gguf`）を自動検出し、`zenzai_model_path` で任意パスへの差し替えも可能です。GGUF 未配置時は自動的に GRU フォールバックで動作します。
-- **GRU 高精度モデル ($H=256$) への切り替え**: 「Mozenz設定」タブのモデルファイル設定で以下をセットで指定します（再起動不要）：
-  - ベースモデル: `grumodel_new.bin`
-  - 文字辞書: `chardata_new.bin`
-
-### 設定ファイル・モデル配置先 & 共存仕様
-
-| 項目 | Linux | macOS | Windows |
-| :--- | :--- | :--- | :--- |
-| 設定・学習データ保存先 | `~/.config/mozenz/`<br>(`$XDG_CONFIG_HOME/mozenz/`) | `~/Library/Application Support/Mozenz/` | `%USERPROFILE%\AppData\LocalLow\Mozenz\` |
-| 設定ファイル | `mozenz_config.ini` | `mozenz_config.ini` | `mozenz_config.ini` |
-| 同梱モデル配置先 | `~/.local/share/mozenz/models/` | `/Library/Input Methods/Mozenz.app/Contents/Resources/models/`<br>*(または `~/Library/Input Methods/...`)* | `C:\Program Files\Mozenz\models\` |
-
-- **ホットリロード**: `mozenz_config.ini` の更新は最短1秒間隔で自動検知して再読み込みされます。
-- **完全独立 & 共存（Mozc / MoGRU 対応）**:
-  - Linux Fcitx5: 独立したアドオン/IM（トレイ表示 `あ(Z)`）、`mozenzState`、GNOME Shell 拡張 UUID (`mozenz-app-tracker@lambda-haru.github.io`)、専用設定ディレクトリ（`~/.config/mozenz/`）を使用します。
-  - macOS: 独立したアプリ名・Bundle ID (`org.mozenz.inputmethod.Japanese`)・LaunchAgents・設定ディレクトリを使用します。
-  - Windows: Mozenz 固有の COM/TSF CLSID・Profile GUID・レジストリキー・IPC パイプ・`UpgradeCode` を持つため、標準 Mozc や MoGRU と同一環境に同時インストール・併用できます。
-
----
-
-## 詳細機能ガイド
-
-### 1. ライブ変換の高度な制御
-
-- **前文節固定（計算量抑制）** (`enable_live_conversion_prefix_freezing = true`, `live_conversion_length_threshold = 24`): 確定ひらがな文字数が閾値に達すると前半分程度の文節を固定し、長文入力時の変換コストを抑えます。固定境界には全角スラッシュ `／` を表示でき、バックスペース等で固定部へ戻ると自動的に固定が解除され再変換されます。
-- **段階的自動確定（Auto-Commit）** (`enable_live_conversion_auto_commit = false`): 前文節が固定された状態で次のキー入力を行うと、固定済み文節を自動で確定し、ユーザー履歴・GRU オンライン学習・変換統計へも反映します。
-- **末尾ひらがな除外（遅延変換）** (`live_conversion_excluded_hiragana_characters = 0`, GUI 範囲 `0`〜`10`): 入力中ローマ字末尾だけでなく、直近 N 文字のひらがなをライブ変換対象から除外し、入力途中のちらつきを抑えます。
-- **文節区切り `/` 表示**: 通常変換時（`show_segment_separator_in_conversion = false`）とライブ変換時（`show_segment_separator_in_live_conversion = false`）のそれぞれで文節区切り表示を切り替えられます。
-- **通常変換への即時移行**: ライブ変換中に `Space` キーを押すと、即座に候補ウィンドウを開いて通常変換へ移行します。
-
-### 2. GRU ニューラル変換・ペナルティ・再評価
-
-- **文節区切り再編成（Resegmentation）** (`enable_resegmentation = true`, `resegment_threshold = 600.0`): 3〜60文字の変換に対し、形態素解析（Viterbi）の不自然な文節境界を GRU の文全体スコアで評価・再分割します。
-- **文節移動・候補変更時の動的再評価（Focus 再ランキング）**: 複数文節の変換中に前の文節で別候補を選択すると、選択内容を文脈として後続文節の候補順位および文節区切りを動的に再計算します。先行確定テキスト（最大32文字）も文脈に利用されます。
-- **文字種ペナルティ調整**: 変換の傾向を細かく調整できます（`katakana_multiplier = 1.30`, `hiragana_multiplier = 1.10`, `hiragana_length_power = 1.00`, 英数字・数値向けの `alphabet_multiplier = 2.00`, `emoji_penalty = 15000.0`）。なお、1文字のひらがな助詞はひらがなペナルティから自動免除されます。`alphabet_multiplier` は英字を含む候補および純粋な数値表記（`2`, `２`, `1,000`, `3.14` 等）に適用されます。
-- **GRU スコア内訳表示** (`show_gru_score = true`): 候補ウィンドウの説明欄に `GRU:<score>[E:<combined_cost>]*` などのスコア内訳を表示します。
-
-### 3. 英語自動フォールバック
-
-- **英単語の自動復元**: 日本語ローマ字入力のまま英単語を打って変換コストが閾値以上（`english_fallback_cost_threshold = 15000.0`, 最小単語長 `english_fallback_min_word_length = 3`）になった場合、バイナリ内蔵の英単語辞書（`google-10000-english.txt`、外部ファイル利用可）から最長一致で英単語候補を生成し、必要に応じて文節の統合・分割を行います（例: `mergesuru` → `merge` + `する`）。
-- **ライブ変換対応** (`enable_live_conversion_english_fallback = true`): ライブ変換中でも英単語フォールバックが機能します。
-- **ユーザー追加英単語 & 大文字小文字保持**: GUI・`mozenz_config.ini`（`user_english_words`）・`user_english_words.txt`・環境変数 `MOZC_GRU_USER_ENGLISH_WORDS` で独自の英単語（社内用語や固有名詞など）を追加でき、大文字・小文字を含んだ表記も候補として保持されます。
-
-### 4. オンライン継続学習 & インスタント速習モード
-
-- **学習モード選択** (`online_learning_mode`):
-  - `output_only`（デフォルト）: 出力射影層のみを更新します。高速かつ一般的な日本語知識が壊れにくい方式です。
-  - `full` / `full_bptt`: Embedding や GRU セルを含めた全層を BPTT で更新します。
-- **インスタント速習モード** (`enable_instant_mode = false`, `instant_learning_rate = 0.80`, `instant_max_weight_delta = 2.0`):
-  - 出力層更新（`output_only`）への固定・重み変化量クランプ・即時ファイル保存を組み合わせることで、既存の言語能力を壊さずに**1回の確定だけで即座に次回から最上位候補へ昇格**させやすくする機能です。
-- **忘却防止と安全な運用**:
-  - **L2 アンカー正則化**（`online_learning_weight_decay = 0.001`）と勾配ノルムクリッピング、定期保存（`online_learning_save_interval = 5` 回ごと＋Sync 時・アトミック保存）により重み崩壊を防止します。
-  - **誤確定時の学習取り消し（Revert ロールバック）**: 確定直後に取消操作（`Revert`）を行うと、直前学習ステップのスナップショットを自動復元して誤学習を打ち消します。
-  - **ベースモデルハッシュ照合**: 64-bit FNV-1a ハッシュにより、別のベースモデルへ切り替えた際に非互換な個人重みファイルが誤読込されるのを防ぎます。
-  - **シークレットモード保護**: シークレットモード時はオンライン学習を自動でスキップします。
-
-### 5. コンテキストプロファイル & アプリ連動自動切り替え
-
-用途ごとにパラメータや学習状態を切り替えられる **6種類の組み込みプロファイル** に加え、**プロファイルの自由な新規追加・複製・削除**に対応しています。
-
-| プロファイル名 | 用途・特徴 | 主なプリセット調整内容 |
-| :--- | :--- | :--- |
-| `default` | 標準設定 | バランス重視のデフォルト値 |
-| `business` | ビジネス文書向け | `emoji_penalty=30000.0`, `katakana_multiplier=1.40`, `alphabet_multiplier=2.00`, `online_learning_rate=0.02`, `online_learning_weight_decay=0.005`, `resegment_threshold=800.0` |
-| `coding` | 開発・技術文書向け | `alphabet_multiplier=1.00`, `katakana_multiplier=1.10`, `english_fallback_cost_threshold=10000.0`, `online_learning_rate=0.08`, `resegment_threshold=500.0` |
-| `casual` (`sns`) | チャット・SNS 向け | `emoji_penalty=0.0`, `katakana_multiplier=1.00`, `hiragana_multiplier=1.00`, `online_learning_rate=0.10` |
-| `creative` | 創作・文芸向け | `gru_score_weight=1200.0`, `resegment_threshold=400.0`, `katakana_multiplier=1.20` |
-| `instant` | 即時適応重視 | `enable_instant_mode=true`, `instant_learning_rate=0.80`, `instant_max_weight_delta=2.0`, `online_learning_rate=0.80`, `online_learning_mode=output_only` |
-
-- **プロファイルの自由な追加 & 複製（カスタムプロファイル作成）**:
-  - GUI 設定ツールの「Mozenz設定」タブにある「**追加...**」ボタンから、半角英数字（`_`, `-` 含む）で任意のプロファイルを自由に追加できます。
-  - 新規プロファイル作成時は、**現在表示中のプロファイルの設定値がそのまま初期値として複製・引き継がれる**ため、好みのプリセット（`coding` や `business` 等）をベースにした独自の派生プロファイルを簡単に作成可能です。
-  - 設定ファイル（`mozenz_config.ini`）に `[profile.<名前>]` セクション（または `[<名前>]`）を直接追記することでも作成できます。
-- **プロファイルの安全な削除 & データクリーンアップ**:
-  - 不要になったプロファイルは「**削除**」ボタンから削除できます（`default` プロファイルは保護されており削除不可）。
-  - 削除確認時に「**このプロファイル専用の学習データ・変換履歴ファイルも完全に削除する**」を有効にすると、ディスク上に保存されている専用の学習ファイル（`grumodel_user_<profile>.bin`, `zenzai_user_ngram_<profile>.bin`）および各種履歴 DB（`segment_<profile>.db`, `boundary_<profile>.db`, `.history_<profile>.db`）もまとめて安全に消去されます。
-  - 削除したプロファイルがアプリ自動切り替え（`app_profile_map`）に登録されていた場合は関連付けが自動的に解除され、削除対象が現在のアクティブプロファイルだった場合は即座に `default` へ安全にフォールバックします。
-  - `business` や `creative` などの組み込みプロファイルも不要であれば削除（非表示）でき、設定ファイルの `deleted_profiles` に記録されます（再度「追加...」で同じ名前を指定することでいつでも初期設定値で復元可能）。
-- **学習・変換履歴の完全分離**:
-  - プロファイルごとに GRU 個人重み（`grumodel_user_<profile>.bin`）と Zenzai 個人 N-gram（`zenzai_user_ngram_<profile>.bin`）だけでなく、Mozc 本体の変換履歴・文節境界・予測履歴 DB（`segment_<profile>.db`, `boundary_<profile>.db`, `.history_<profile>.db` 等）も個別に分離保存されるため、用途ごとの変換癖が混ざりません。
-- **アクティブアプリ連動切り替え** (`enable_app_profile_switching = true`, デフォルト `app_profile_map = "code:coding,cursor:coding,slack:business,discord:casual"`):
-  - Fcitx5 等のアクティブアプリ名（`gnome-shell` / `kwin_wayland` / `mutter` / `weston` / `xwayland` / `ibus-portal` 等のコンポジタ・プロキシは自動除外）、GNOME + Wayland 環境向けの同梱 GNOME Shell 拡張機能（[`src/unix/gnome_extension/`](src/unix/gnome_extension/README.md)）、または環境変数 `MOZENZ_APP_NAME` / `MOZC_CURRENT_APP` に応じてプロファイルを自動切替します。追加したカスタムプロファイルも紐付け可能です。
-- **ウィンドウごとのプロファイル記憶・フォーカス連動切替** (`enable_window_profile_memory = true`):
-  - 新規ウィンドウはアプリ登録（`app_profile_map`）または設定画面の `current_profile` で開始し、そのウィンドウ内でインラインコマンドによりプロファイルを切り替えると、グローバル設定（`mozenz_config.ini` の `current_profile`）を上書きせずに **そのウィンドウ専用** としてセッション内メモリに記憶します。
-  - 別のウィンドウへフォーカスを切り替えると各ウィンドウに記憶されたプロファイル（未指定のウィンドウは `app_profile_map` / `current_profile`）へ自動的に切り替わります。
-  - GNOME + Wayland（同梱 GNOME Shell 拡張機能のルートウィンドウ ID + `WindowClosed` シグナル）、X11 / 非 GNOME Linux（Fcitx5 `ic->uuid()` フォールバック）、macOS（`CGWindowID`）、Windows（TSF ルートオーナー `HWND`）に対応し、子ダイアログは親ウィンドウの設定を継承し、ウィンドウ終了時に自動クリーンアップされます。
-
-### 6. インラインコマンド候補（変換操作だけで設定変更）
-
-通常変換中（誤確定防止のためライブ変換中は非表示）に以下の読みを入力して変換・確定すると、GUI を開かずに即時実行・設定更新が行われます。
-
-| 読み・キーワード | 生成されるコマンド候補 | 動作 |
-| :--- | :--- | :--- |
-| `ぷろふぁいる` / `プロファイル` / `profile` | `Mozenz: プロファイル切替 [<profile>]`<br>*(有効な全プロファイル：組み込み & 追加したカスタムプロファイル)* | ウィンドウ記憶有効かつウィンドウ ID 取得時は現在のウィンドウにのみ切替・記憶（無効/未取得時は `current_profile` を切替・保存） |
-| 同上（現在ウィンドウに記憶プロファイルあり） | `Mozenz: このウィンドウのプロファイル記憶を解除` | 現在のウィンドウの手動記憶を解除し、アプリ登録 / デフォルト設定へ戻す |
-| 同上（アクティブアプリ名取得可能時） | `Mozenz: 現在のアプリ (<app>) を [<profile>] に登録` | 現在のアプリを指定プロファイルへ自動登録し、現在ウィンドウの手動記憶を解除 |
-| `えんじん` / `エンジン` / `engine` / `ぜんざい` / `zenzai` | `Mozenz: エンジン切替 [auto]` / `[zenzai]` / `[gru]` | ハイブリッド適応ルーティングのエンジンモードを即時切替 |
-| `いんすたんと` / `インスタント` / `instant` | `Mozenz: インスタント速習モード ON` / `OFF` | インスタント速習モードのトグル |
-
-### 7. 変換正確率統計 & 詳細履歴ログ
-
-- **変換正確率統計** (`enable_conversion_stats = true`): ライブ変換正確率、Space 変換の Top-1 正確率（文単位 / 文節単位）、文節リサイズ回数、総確定回数・総文字数、および **Zenzai / GRU エンジン別ルーティング回数・Zenzai 採用回数**を集計し、設定ディレクトリ内の `conversion_stats.json` に自動保存します。GUI の「Mozenz設定」タブから閲覧・最新化・リセットが可能です。
-- **詳細変換履歴ログ** (`enable_conversion_history_log = false`): 有効化すると確定ごとの変換履歴を設定ディレクトリ内の `conversion_history.tsv` へ追記保存します。
-
-### 8. 入力体験の改善とプラットフォーム・高速化
-
-- **Shift キー解放時の即座なローマ字復帰**: Shift キーを押して一時的に半角英数（ASCII）モードへ入った後、Shift を離して次の英字を入力すると即座に元のローマ字入力モードへ復帰します。
-- **句読点の統一と学習正規化**: カスタムローマ字テーブル使用時も句読点設定（`、` / `。`・`，` / `．` 等）に準拠し、辞書参照時は数値間を除いて出力スタイルを維持します。GRU 学習・推論内部（`CharIndex`）でも `,`/`.`/`，`/`．`/`､`/`｡` を `、` / `。` へ統一正規化します。
-- **macOS SwiftUI 専用 UI & Metal アクセラレーション**: macOS 版では SwiftUI ベースのネイティブ候補ウィンドウおよび用例情報（Infolist）ウィンドウを備え、`zenzai_gpu_layers = -1` により `llama.cpp` Metal オフロードも自動利用します。
-- **Linux (Fcitx5) サーバーレス直結動作**: `use_server=False` により別プロセスの `mozc_server` を立てずにインプロセスで動作し、`config1.db` および `mozenz_config.ini` のタイムスタンプ（mtime）監視により設定変更を自動リロードします（OpenMP ランタイム非依存ビルド）。
-- **SIMD / FP16 高速化**: x86_64（AVX2 + FMA）および ARM64（NEON + ARMv8.2-A FP16）によるベクトル演算・FP16 推論・入力ゲート事前計算に対応しています（環境変数 `MOGRU_DISABLE_FP16=1` で GRU FP16 推論を無効化可能）。
-
-<details>
-<summary>環境変数オーバーライド（MOZC_ZENZAI_* / MOZC_GRU_* 等）について</summary>
-
-テストや一時的な運用向けに、`mozenz_config.ini` の各設定項目を環境変数で上書きできます：
-- **Zenzai / ハイブリッド制御**: `MOZC_NEURAL_ENGINE_MODE`, `MOZC_ZENZAI_ENABLE`, `MOZC_ZENZAI_MODEL_PATH`, `MOZC_ZENZAI_PROMPT_VERSION`, `MOZC_ZENZAI_USER_NGRAM_PATH`
-- **GRU / 共通制御**: `MOZC_GRU_PROFILE`, `MOZC_GRU_USER_ENGLISH_WORDS`, `MOZC_GRU_ENABLE_CONVERSION_STATS`, `MOZC_GRU_CONVERSION_STATS_PATH`, `MOZC_GRU_ENABLE_CONVERSION_HISTORY_LOG` など（詳細は `docs/configurations.md` 参照）
-- **アプリ識別・ランタイム**: `MOZENZ_APP_NAME` / `MOZC_CURRENT_APP`, `MOGRU_DISABLE_FP16=1`
 
 </details>
 

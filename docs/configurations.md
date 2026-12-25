@@ -332,20 +332,36 @@ highlighted keys are different points from the Japanese layout.
 If the `engine.layout` is set to `default` or other values, the above mapping
 for the Japanese layout is used.
 
-## Zenzai & Hybrid Engine Configuration (`mozenz_config.ini`)
+## Mozenz Configuration (`mozenz_config.ini`)
 
-Mozenz stores neural engine and profile settings in `mozenz_config.ini` under the
-user configuration directory:
+Mozenz stores neural engine, live conversion, typo correction, online learning,
+and profile settings in `mozenz_config.ini` under the user configuration
+directory (auto-reloaded on modification with a 1-second throttle):
 
 - Linux: `~/.config/mozenz/mozenz_config.ini` (`$XDG_CONFIG_HOME/mozenz/mozenz_config.ini`)
 - macOS: `~/Library/Application Support/Mozenz/mozenz_config.ini`
 - Windows: `%USERPROFILE%\AppData\LocalLow\Mozenz\mozenz_config.ini`
 
+### 5-Stage Compute Tier Presets (GUI "AI & Live" Slider)
+
+The modern GUI configuration dialog provides a 5-stage Compute Tier slider
+(plus automatic `Custom` detection when manually customized):
+
+| Tier | `neural_engine_mode` | Zenzai Model | GRU Model | `live_conversion_length_threshold` | Rerank / Beam | Live / Conv Timeout (ms) |
+| --- | --- | --- | --- | --- | --- | --- |
+| `UltraLight` | `gru` | *(unused)* | standard | `12` | `4` / `4` | `120` / `500` |
+| `Light` | `auto` | `zenz-v3.2-xsmall-Q5_K_M.gguf` | standard | `16` | `4` / `4` | `80` / `350` |
+| `Balanced` *(default)* | `auto` | `zenz-v3.2-small-Q5_K_M.gguf` *(auto)* | standard | `20` *(untouched factory default `24` also maps here)* | `6` / `6` | `120` / `500` |
+| `HighQuality` | `auto` | `zenz-v3.2-small-Q5_K_M.gguf` *(auto)* | `grumodel_new.bin` + `chardata_new.bin` | `24` | `6` / `6` | `120` / `500` |
+| `MaxAccuracy` | `zenzai` | `zenz-v3.2-small-Q5_K_M.gguf` *(auto)* | `grumodel_new.bin` + `chardata_new.bin` | `28` | `8` / `8` | `180` / `800` |
+
+### Zenzai & Hybrid Engine Settings
+
 | Key | Default | Description |
 | --- | --- | --- |
 | `neural_engine_mode` | `auto` | Engine routing policy: `auto` (adaptive Zenzai + GRU), `zenzai` (always Zenzai when model loaded), `gru` (GRU only). |
 | `enable_zenzai_rewriter` | `true` | Enables or disables the Zenzai GGUF rewriter stage. |
-| `zenzai_model_path` | *(empty)* | Explicit path to a Zenzai `.gguf` file; empty auto-discovers `zenz-v3.2-small-Q5_K_M.gguf` / `zenz-v3.2-xsmall-Q5_K_M.gguf`. |
+| `zenzai_model_path` | *(empty)* | Explicit path to a Zenzai `.gguf` file; empty auto-discovers `zenz-v3.2-small-Q5_K_M.gguf` (fallback: `zenz-v3.2-xsmall-Q5_K_M.gguf`). |
 | `zenzai_prompt_version` | `v3` | Prompt encoding version (`v1`, `v2`, `v2.5`, `v3`). |
 | `zenzai_profile` | *(empty)* | Per-profile Zenzai persona / profile tag (`zenz-v3`). |
 | `zenzai_topic` | *(empty)* | Per-profile domain topic hint (`zenz-v3`). |
@@ -355,16 +371,129 @@ user configuration directory:
 | `zenzai_max_right_context_chars` | `32` | Maximum following right-context characters passed to Zenzai. |
 | `zenzai_threads` | `0` | Worker thread count for `llama.cpp` inference (`0` = automatic). |
 | `zenzai_gpu_layers` | `-1` | GPU offload layer count (`-1` = automatic; Metal on macOS). |
-| `zenzai_live_latency_budget_ms` | `35` | Adaptive latency budget (ms) for escalating live conversion to Zenzai. |
-| `zenzai_live_timeout_ms` | `80` | Soft timeout (ms) per Zenzai live conversion decode pass. |
-| `zenzai_conversion_timeout_ms` | `300` | Soft timeout (ms) per normal conversion decode pass. |
-| `zenzai_live_escalation_min_chars` | `4` | Minimum Kana character length before live conversion considers Zenzai escalation. |
-| `zenzai_live_low_confidence_margin` | `250.0` | GRU top-1 minus top-2 score margin threshold below which live conversion escalates to Zenzai. |
+| `zenzai_live_timeout_ms` | `120` | Soft timeout (ms) per Zenzai live review/verification decode pass. |
+| `zenzai_conversion_timeout_ms` | `500` | Soft timeout (ms) per normal conversion decode pass. |
+| `zenzai_score_weight` | `1200.0` | Weight applied to Zenzai batch log-probability candidate scoring. |
+| `enable_zenzai_gru_delta` | `true` | Enables GRU Proxy-Tuning ($\Delta_{\text{GRU}}$) combining personal GRU adaptation with Zenzai reranking. |
+| `zenzai_gru_delta_weight` | `400.0` | Weight for the $\Delta_{\text{GRU}}$ personal adaptation delta in Zenzai reranking. |
+| `zenzai_max_rerank_candidates` | `6` | Maximum candidates scored per batch in Zenzai reranking. |
+| `zenzai_max_beam_candidates` | `6` | Maximum beam candidates forwarded to Zenzai reranking. |
+| `enable_zenzai_generation_fallback` | `true` | Enables conditional Zenzai free generation fallback during normal conversion. |
+| `enable_zenzai_live_generation_fallback` | `true` | Enables conditional Zenzai generation fallback during live review. |
+| `zenzai_gen_trigger_log_prob_per_char` | `-0.55` | Log-probability-per-char threshold below which generation fallback triggers. |
+| `zenzai_gen_trigger_viterbi_cost` | `9000` | Viterbi cost threshold above which generation fallback triggers. |
+| `zenzai_gen_promotion_cost_penalty` | `1000.0` | Cost margin required to promote a generated fallback candidate. |
 | `enable_zenzai_personalization` | `true` | Enables per-profile token-ID `PersonalNgramModel` learning and scoring. |
-| `zenzai_personalization_scale` | `1.5` | Logit boost multiplier for learned N-gram transitions. |
+| `zenzai_personalization_scale` | `2.0` | Logit boost multiplier for learned N-gram transitions. |
+| `zenzai_personalization_learning_rate` | `1.0` | Update rate for Zenzai personal N-gram counts. |
 | `zenzai_instant_boost` | `4.0` | Extra boost when `enable_instant_mode` is active for the profile. |
 | `zenzai_user_ngram_path` | *(empty)* | Override path for `zenzai_user_ngram[_<profile>].bin`. |
+| `zenzai_live_latency_budget_ms` | `35` | *(Legacy / compatibility)* Former per-keystroke live escalation latency budget (ms). |
+| `zenzai_live_escalation_min_chars` | `4` | *(Legacy / compatibility)* Former minimum Kana length for per-keystroke live escalation. |
+| `zenzai_live_low_confidence_margin` | `250.0` | *(Legacy / compatibility)* Former GRU confidence margin for per-keystroke live escalation. |
 
-Environment overrides: `MOZC_NEURAL_ENGINE_MODE`, `MOZC_ZENZAI_ENABLE`,
-`MOZC_ZENZAI_MODEL_PATH`, `MOZC_ZENZAI_PROMPT_VERSION`,
-`MOZC_ZENZAI_USER_NGRAM_PATH`, `MOZENZ_APP_NAME`.
+### Live Conversion & Live Alert Settings
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `enable_live_conversion` | `true` | Enables real-time inline live conversion. |
+| `enable_live_conversion_prefix_freezing` | `true` | Freezes prefix segments when preedit reaches `live_conversion_length_threshold`. |
+| `live_conversion_length_threshold` | `24` | Hiragana length threshold for prefix freezing. |
+| `enable_live_conversion_auto_commit` | `false` | Automatically commits frozen prefix segments on subsequent keystrokes. |
+| `live_conversion_auto_commit_priority` | `gru` | Priority engine when Zenzai review disagrees with GRU (`gru` = keep GRU & show alert, `zenzai` = replace with Zenzai & highlight). |
+| `live_conversion_excluded_hiragana_characters` | `0` | Number of trailing Hiragana characters excluded from live conversion (`0`–`10`). |
+| `show_segment_separator_in_conversion` | `false` | Displays `/` segment separators during normal conversion. |
+| `show_segment_separator_in_live_conversion` | `false` | Displays `/` segment separators during live conversion. |
+| `enable_shift_immediate_japanese_return` | `true` | Immediately returns to Romaji/Japanese mode on the next key after releasing Shift from temporary ASCII mode. |
+
+### Romaji Typo Detection & Correction Settings
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `enable_typo_correction` | `true` | Master toggle for romaji typo detection and correction. |
+| `enable_live_typo_correction` | `true` | Enables low-latency high-confidence auto-fix during live conversion. |
+| `enable_typo_context_detection` | `false` | Enables Stage 2 context-anomaly typo detection using GRU log-probability. |
+| `enable_typo_live_alert` | `true` | Displays a Live Alert warning card for ambiguous suspected typos during live conversion. |
+| `typo_max_edit_distance` | `2` | Maximum edit distance considered for typo repair candidates. |
+| `typo_edit_cost_weight` | `2400.0` | Cost weight per keyboard-distance edit unit. |
+| `typo_trigger_viterbi_cost` | `5000` | Stage 1 Viterbi cost threshold to trigger typo repair search. |
+| `typo_context_trigger_log_prob_per_char` | `-3.4` | Stage 2 GRU log-probability-per-char threshold for context anomaly detection. |
+| `typo_auto_fix_margin` | `1800.0` | Score margin required to auto-fix a typo in live conversion. |
+| `typo_alert_margin` | `600.0` | Score margin required to raise a Live Alert for a suspected typo. |
+| `typo_suggest_margin` | `1500.0` | Score margin required to surface a correction candidate in normal conversion. |
+| `typo_live_budget_ms` | `5` | Time budget (ms) for live-conversion typo repair. |
+| `typo_max_viterbi_candidates_live` | `4` | Maximum Viterbi candidates evaluated per typo repair in live conversion. |
+| `typo_max_viterbi_candidates_conv` | `8` | Maximum Viterbi candidates evaluated per typo repair in normal conversion. |
+| `typo_enable_zenzai_refinement` | `true` | Refines typo correction candidates using Zenzai in normal conversion. |
+| `typo_keyboard_layout` | `qwerty` | Physical keyboard layout for adjacency distances (`qwerty`, `dvorak`, `colemak`, `onishi`, `custom`). |
+| `typo_custom_keyboard_rows` | *(empty)* | 3-row key layout for `custom` keyboard layout, separated by `|` or newlines. |
+| `typo_custom_vowel_keys` | *(empty)* | Manual override for vowel keys in custom romaji tables (empty = auto-detect from active table). |
+| `typo_custom_yoon_keys` | *(empty)* | Manual override for yoon keys in custom romaji tables (empty = auto-detect from active table). |
+
+### GRU Scorer, Penalties, English Fallback & User History
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `enable_gru_rewriter` | `true` | Enables or disables the GRU neural language model rewriter. |
+| `gru_model_path` | *(empty)* | Base GRU model file (default: `grumodel.bin`; high-accuracy: `grumodel_new.bin`). |
+| `gru_chardata_path` | *(empty)* | Character dictionary file (default: `chardata.bin`; high-accuracy: `chardata_new.bin`). |
+| `gru_user_model_path` | *(empty)* | Override path for `grumodel_user[_<profile>].bin`. |
+| `gru_score_weight` | `800.0` | Base weight (`alpha`) for GRU language model scores. |
+| `enable_auto_alpha` | `true` | Adaptively tunes `alpha` per profile within `[0.25x, 2.5x]` of `gru_score_weight`. |
+| `show_gru_score` | `false` | Displays GRU / combined cost / history bonus breakdown in candidate descriptions. |
+| `katakana_multiplier` | `1.3` | Cost multiplier for Katakana candidates. |
+| `hiragana_multiplier` | `1.1` | Cost multiplier for Hiragana candidates (1-char particles exempt). |
+| `hiragana_length_power` | `1.0` | Length exponent applied to Hiragana penalty. |
+| `alphabet_multiplier` | `2.0` | Cost multiplier for alphabetic and pure numeric candidates. |
+| `emoji_penalty` | `15000.0` | Flat cost penalty for emoji candidates. |
+| `user_history_bonus` | `1800.0` | Maximum bonus for learned user segment history (log-scaled by usage count: `1 → 0.50x`, `2 → 0.67x`, `4 → 0.83x`, `8+ → 1.00x`). |
+| `enable_resegmentation` | `true` | Enables GRU-based segment boundary resegmentation (3–60 chars). |
+| `resegment_threshold` | `400.0` | Score improvement threshold required to adopt a resegmented boundary. |
+| `enable_english_fallback` | `true` | Enables automatic English word restoration in Japanese mode. |
+| `english_fallback_cost_threshold` | `15000.0` | Conversion cost threshold to trigger English fallback. |
+| `english_fallback_min_word_length` | `3` | Minimum English word length for automatic fallback. |
+| `enable_live_conversion_english_fallback` | `true` | Enables English fallback during live conversion. |
+| `user_english_words` | *(empty)* | Comma-separated custom English words (case-preserving). |
+
+### Online Learning, Profiles & Statistics
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `enable_online_learning` | `true` | Enables online continual learning from committed conversions. |
+| `online_learning_mode` | `output_only` | `output_only` (fast, safe) or `full` / `full_bptt` (all layers). |
+| `online_learning_rate` | `0.10` | Learning rate for online GRU updates. |
+| `online_learning_weight_decay` | `0.001` | L2 anchor regularization toward base weights. |
+| `online_learning_save_interval` | `5` | Number of commits between atomic weight saves. |
+| `enable_instant_mode` | `false` | Enables one-shot fast adaptation mode (`output_only`, weight clamp, immediate save). |
+| `instant_learning_rate` | `0.80` | Learning rate used in instant mode. |
+| `instant_max_weight_delta` | `2.0` | Maximum per-weight delta clamp in instant mode. |
+| `current_profile` | `default` | Active global profile name. |
+| `enable_app_profile_switching` | `true` | Automatically switches profile based on the active application. |
+| `enable_window_profile_memory` | `true` | Remembers inline-command profile overrides per window without mutating `current_profile`. |
+| `app_profile_map` | `code:coding,cursor:coding,slack:business,discord:casual` | Comma-separated `app:profile` mappings. |
+| `show_profile_in_mode_indicator` | `true` | Displays the active profile name in the mode indicator. |
+| `enable_conversion_stats` | `true` | Collects conversion accuracy and neural routing stats in `conversion_stats.json`. |
+| `conversion_stats_path` | *(empty)* | Override path for `conversion_stats.json`. |
+| `enable_conversion_history_log` | `false` | Appends per-commit logs to `conversion_history.tsv`. |
+
+### Built-in Profile Presets
+
+| Profile | Overrides on top of Base Config |
+| --- | --- |
+| `default` | Uses base defaults |
+| `business` | `zenzai_style="丁寧なビジネス文書"`, `emoji_penalty=30000.0`, `katakana_multiplier=1.40`, `alphabet_multiplier=2.00`, `online_learning_rate=0.02`, `online_learning_weight_decay=0.005`, `resegment_threshold=800.0` |
+| `coding` | `zenzai_topic="プログラミング・技術"`, `alphabet_multiplier=1.00`, `katakana_multiplier=1.10`, `english_fallback_cost_threshold=10000.0`, `online_learning_rate=0.08`, `resegment_threshold=500.0`, `enable_typo_context_detection=false`, `typo_auto_fix_margin=2400.0` |
+| `casual` | `zenzai_style="カジュアルな日常会話"`, `emoji_penalty=0.0`, `katakana_multiplier=1.00`, `hiragana_multiplier=1.00`, `online_learning_rate=0.10` |
+| `creative` | `zenzai_style="小説・文芸"`, `gru_score_weight=1200.0`, `resegment_threshold=300.0`, `katakana_multiplier=1.20` |
+| `instant` | `enable_instant_mode=true`, `instant_learning_rate=0.80`, `instant_max_weight_delta=2.0`, `online_learning_rate=0.80`, `online_learning_mode="output_only"` |
+
+### Environment Variable Overrides
+
+Settings in `mozenz_config.ini` can be temporarily overridden via environment variables:
+
+- **Zenzai / Hybrid Engine**: `MOZC_NEURAL_ENGINE_MODE`, `MOZC_ZENZAI_ENABLE`, `MOZC_ZENZAI_MODEL_PATH`, `MOZC_ZENZAI_PROMPT_VERSION`, `MOZC_ZENZAI_USER_NGRAM_PATH`
+- **Live Conversion / Alert**: `MOZC_GRU_ENABLE_LIVE_CONVERSION`, `MOZC_GRU_ENABLE_LIVE_CONVERSION_PREFIX_FREEZING`, `MOZC_GRU_ENABLE_LIVE_CONVERSION_AUTO_COMMIT`, `MOZC_LIVE_CONVERSION_AUTO_COMMIT_PRIORITY`, `MOZC_GRU_LIVE_CONVERSION_LENGTH_THRESHOLD`, `MOZC_GRU_LIVE_CONVERSION_EXCLUDED_HIRAGANA_CHARACTERS`, `MOZC_GRU_SHOW_SEGMENT_SEPARATOR_IN_CONVERSION`, `MOZC_GRU_SHOW_SEGMENT_SEPARATOR_IN_LIVE_CONVERSION`, `MOZC_GRU_ENABLE_SHIFT_IMMEDIATE_JAPANESE_RETURN`
+- **Typo Correction**: `MOZC_TYPO_ENABLE`, `MOZC_TYPO_LIVE_ENABLE`, `MOZC_TYPO_CONTEXT_ENABLE`, `MOZC_TYPO_LIVE_ALERT`
+- **GRU / Scoring / History / English Fallback**: `MOZC_GRU_ENABLE_REWRITER`, `MOZC_GRU_MODEL_PATH`, `MOZC_GRU_CHARDATA_PATH`, `MOZC_GRU_USER_MODEL_PATH`, `MOZC_GRU_SCORE_WEIGHT`, `MOZC_GRU_ENABLE_AUTO_ALPHA`, `MOZC_GRU_SHOW_SCORE`, `MOZC_GRU_KATAKANA_MULTIPLIER`, `MOZC_GRU_HIRAGANA_MULTIPLIER`, `MOZC_GRU_HIRAGANA_LENGTH_POWER`, `MOZC_GRU_ALPHABET_MULTIPLIER`, `MOZC_GRU_USER_HISTORY_BONUS`, `MOZC_GRU_ENABLE_RESEGMENTATION`, `MOZC_GRU_RESEGMENT_THRESHOLD`, `MOZC_GRU_ENABLE_ENGLISH_FALLBACK`, `MOZC_GRU_ENGLISH_FALLBACK_COST_THRESHOLD`, `MOZC_GRU_ENGLISH_FALLBACK_MIN_WORD_LENGTH`, `MOZC_GRU_ENABLE_LIVE_CONVERSION_ENGLISH_FALLBACK`, `MOZC_GRU_USER_ENGLISH_WORDS`
+- **Learning / Profiles / Stats**: `MOZC_GRU_ENABLE_ONLINE_LEARNING`, `MOZC_GRU_ONLINE_LEARNING_MODE`, `MOZC_GRU_ONLINE_LEARNING_RATE`, `MOZC_GRU_INSTANT_MODE`, `MOZC_GRU_INSTANT_LEARNING_RATE`, `MOZC_GRU_PROFILE`, `MOZC_GRU_ENABLE_WINDOW_PROFILE_MEMORY`, `MOZC_GRU_SHOW_PROFILE_IN_MODE_INDICATOR`, `MOZC_GRU_ENABLE_CONVERSION_STATS`, `MOZC_GRU_CONVERSION_STATS_PATH`, `MOZC_GRU_ENABLE_CONVERSION_HISTORY_LOG`
+- **App Detection / Runtime**: `MOZENZ_APP_NAME` / `MOZC_CURRENT_APP`, `MOGRU_DISABLE_FP16=1`
