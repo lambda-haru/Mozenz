@@ -70,6 +70,24 @@ TEST(PromptBuilderTest, DetectsAndStripsControlTokens) {
   EXPECT_EQ(StripZenzaiControlTokens("あ\uEE00い\uEE07う"), "あいう");
 }
 
+TEST(PromptBuilderTest, BuildsReadingFreeContextPrompt) {
+  PromptInput input;
+  input.version = PromptVersion::kV3;
+  input.topic = "プログラミング・技術";
+  input.left_context = "新しい";
+  input.right_context = "を作成する";
+  input.reading_hiragana = "のて";
+
+  EXPECT_EQ(BuildZenzaiReadingFreePrompt(input),
+            "\uEE04プログラミング・技術\uEE02新しい\uEE07を作成する\uEE01");
+
+  input.version = PromptVersion::kV2;
+  EXPECT_EQ(BuildZenzaiReadingFreePrompt(input), "\uEE02新しい\uEE01");
+
+  input.version = PromptVersion::kV1;
+  EXPECT_EQ(BuildZenzaiReadingFreePrompt(input), "\uEE01");
+}
+
 }  // namespace
 }  // namespace zenzai
 }  // namespace mozc

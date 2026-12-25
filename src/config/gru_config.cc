@@ -1023,6 +1023,10 @@ std::map<std::string, GruPenaltyConfig> GruConfigManager::GetBuiltinDefaultProfi
   business.emoji_penalty = 30000.0;
   business.katakana_multiplier = 1.40;
   business.alphabet_multiplier = 2.00;
+  business.english_fallback_context_trigger_gru_lp = -5.2;
+  business.english_fallback_promote_margin = 3.5;
+  business.english_fallback_suggest_margin = 1.5;
+  business.english_fallback_live_promote_margin = 5.5;
   business.online_learning_rate = 0.02000;
   business.online_learning_weight_decay = 0.00500;
   business.resegment_threshold = 800.0;
@@ -1035,6 +1039,10 @@ std::map<std::string, GruPenaltyConfig> GruConfigManager::GetBuiltinDefaultProfi
   coding.alphabet_multiplier = 1.00;
   coding.katakana_multiplier = 1.10;
   coding.english_fallback_cost_threshold = 10000.0;
+  coding.english_fallback_context_trigger_gru_lp = -4.0;
+  coding.english_fallback_promote_margin = 1.5;
+  coding.english_fallback_suggest_margin = 0.0;
+  coding.english_fallback_live_promote_margin = 3.5;
   coding.online_learning_rate = 0.08000;
   coding.resegment_threshold = 500.0;
   coding.zenzai_topic = "プログラミング・技術";
@@ -1231,6 +1239,18 @@ GruPenaltyConfig GruConfigManager::GetEffectiveProfileConfig(
     eff.online_learning_weight_decay = p.online_learning_weight_decay;
     eff.enable_english_fallback = p.enable_english_fallback;
     eff.english_fallback_cost_threshold = p.english_fallback_cost_threshold;
+    eff.enable_english_fallback_scoring = p.enable_english_fallback_scoring;
+    eff.english_fallback_context_trigger_zenzai_lp =
+        p.english_fallback_context_trigger_zenzai_lp;
+    eff.english_fallback_context_trigger_gru_lp =
+        p.english_fallback_context_trigger_gru_lp;
+    eff.english_fallback_promote_margin = p.english_fallback_promote_margin;
+    eff.english_fallback_suggest_margin = p.english_fallback_suggest_margin;
+    eff.english_fallback_live_promote_margin =
+        p.english_fallback_live_promote_margin;
+    eff.english_fallback_low_cost_min_word_length =
+        p.english_fallback_low_cost_min_word_length;
+    eff.english_fallback_user_word_bonus = p.english_fallback_user_word_bonus;
     if (!p.user_english_words.empty()) {
       eff.user_english_words = p.user_english_words;
     }
@@ -1264,6 +1284,18 @@ GruPenaltyConfig GruConfigManager::GetEffectiveProfileConfig(
     eff.online_learning_weight_decay = p.online_learning_weight_decay;
     eff.enable_english_fallback = p.enable_english_fallback;
     eff.english_fallback_cost_threshold = p.english_fallback_cost_threshold;
+    eff.enable_english_fallback_scoring = p.enable_english_fallback_scoring;
+    eff.english_fallback_context_trigger_zenzai_lp =
+        p.english_fallback_context_trigger_zenzai_lp;
+    eff.english_fallback_context_trigger_gru_lp =
+        p.english_fallback_context_trigger_gru_lp;
+    eff.english_fallback_promote_margin = p.english_fallback_promote_margin;
+    eff.english_fallback_suggest_margin = p.english_fallback_suggest_margin;
+    eff.english_fallback_live_promote_margin =
+        p.english_fallback_live_promote_margin;
+    eff.english_fallback_low_cost_min_word_length =
+        p.english_fallback_low_cost_min_word_length;
+    eff.english_fallback_user_word_bonus = p.english_fallback_user_word_bonus;
     eff.user_english_words = p.user_english_words;
     eff.enable_instant_mode = p.enable_instant_mode;
     eff.instant_learning_rate = p.instant_learning_rate;
@@ -1947,6 +1979,31 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
       "# 【ライブ変換時の英単語自動フォールバックの有効化】 (初期値: true)\n"
       "enable_live_conversion_english_fallback = %s\n"
       "\n"
+      "# 【Zenzai/GRUスコアによる英単語フォールバック判定の有効化】 (初期値: true)\n"
+      "# - 曖昧な英語フォールバックの誤爆抑制と低コストかな英単語の文脈救済を行います。\n"
+      "enable_english_fallback_scoring = %s\n"
+      "\n"
+      "# 【低コストかな英単語救済のZenzai文脈トリガー (文字あたり対数確率)】 (初期値: -0.85)\n"
+      "english_fallback_context_trigger_zenzai_lp = %.2f\n"
+      "\n"
+      "# 【低コストかな英単語救済のGRU文脈トリガー (文字あたり対数確率)】 (初期値: -4.50)\n"
+      "english_fallback_context_trigger_gru_lp = %.2f\n"
+      "\n"
+      "# 【通常変換・Zenzai検証での英単語Top-1昇格スコア余裕】 (初期値: 2.50)\n"
+      "english_fallback_promote_margin = %.2f\n"
+      "\n"
+      "# 【通常変換での英単語Top-2候補提示スコア余裕】 (初期値: 0.50)\n"
+      "english_fallback_suggest_margin = %.2f\n"
+      "\n"
+      "# 【ライブ変換毎打鍵(GRU)での低コスト英単語Top-1昇格スコア余裕】 (初期値: 4.50)\n"
+      "english_fallback_live_promote_margin = %.2f\n"
+      "\n"
+      "# 【低コストかな英単語救済の最小単語長】 (初期値: 4)\n"
+      "english_fallback_low_cost_min_word_length = %d\n"
+      "\n"
+      "# 【ユーザー追加英単語に対するスコアボーナス】 (初期値: 3.00)\n"
+      "english_fallback_user_word_bonus = %.2f\n"
+      "\n"
       "# 【ユーザー追加英単語リスト】 (カンマ区切り)\n"
       "# - 英語フォールバック対象として追加登録する英単語（例: kubernetes, terraform, rebase）\n"
       "user_english_words = %s\n"
@@ -2023,6 +2080,14 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
       config.english_fallback_cost_threshold,
       config.english_fallback_min_word_length,
       config.enable_live_conversion_english_fallback ? "true" : "false",
+      config.enable_english_fallback_scoring ? "true" : "false",
+      config.english_fallback_context_trigger_zenzai_lp,
+      config.english_fallback_context_trigger_gru_lp,
+      config.english_fallback_promote_margin,
+      config.english_fallback_suggest_margin,
+      config.english_fallback_live_promote_margin,
+      config.english_fallback_low_cost_min_word_length,
+      config.english_fallback_user_word_bonus,
       SanitizeIniSingleLine(absl::StrJoin(config.user_english_words, ", ")),
       config.enable_conversion_stats ? "true" : "false",
       SanitizeIniSingleLine(config.conversion_stats_path),
@@ -2297,6 +2362,54 @@ std::string GruConfigManager::FormatConfigIni(const GruPenaltyConfig& config) {
                     config.english_fallback_cost_threshold,
                     baseline.english_fallback_cost_threshold)) {
       result += absl::StrFormat("english_fallback_cost_threshold = %.1f\n", p.english_fallback_cost_threshold);
+    }
+    if (should_emit(p.enable_english_fallback_scoring,
+                    config.enable_english_fallback_scoring,
+                    baseline.enable_english_fallback_scoring)) {
+      result += absl::StrFormat("enable_english_fallback_scoring = %s\n",
+                                p.enable_english_fallback_scoring ? "true" : "false");
+    }
+    if (should_emit(p.english_fallback_context_trigger_zenzai_lp,
+                    config.english_fallback_context_trigger_zenzai_lp,
+                    baseline.english_fallback_context_trigger_zenzai_lp)) {
+      result += absl::StrFormat("english_fallback_context_trigger_zenzai_lp = %.2f\n",
+                                p.english_fallback_context_trigger_zenzai_lp);
+    }
+    if (should_emit(p.english_fallback_context_trigger_gru_lp,
+                    config.english_fallback_context_trigger_gru_lp,
+                    baseline.english_fallback_context_trigger_gru_lp)) {
+      result += absl::StrFormat("english_fallback_context_trigger_gru_lp = %.2f\n",
+                                p.english_fallback_context_trigger_gru_lp);
+    }
+    if (should_emit(p.english_fallback_promote_margin,
+                    config.english_fallback_promote_margin,
+                    baseline.english_fallback_promote_margin)) {
+      result += absl::StrFormat("english_fallback_promote_margin = %.2f\n",
+                                p.english_fallback_promote_margin);
+    }
+    if (should_emit(p.english_fallback_suggest_margin,
+                    config.english_fallback_suggest_margin,
+                    baseline.english_fallback_suggest_margin)) {
+      result += absl::StrFormat("english_fallback_suggest_margin = %.2f\n",
+                                p.english_fallback_suggest_margin);
+    }
+    if (should_emit(p.english_fallback_live_promote_margin,
+                    config.english_fallback_live_promote_margin,
+                    baseline.english_fallback_live_promote_margin)) {
+      result += absl::StrFormat("english_fallback_live_promote_margin = %.2f\n",
+                                p.english_fallback_live_promote_margin);
+    }
+    if (should_emit(p.english_fallback_low_cost_min_word_length,
+                    config.english_fallback_low_cost_min_word_length,
+                    baseline.english_fallback_low_cost_min_word_length)) {
+      result += absl::StrFormat("english_fallback_low_cost_min_word_length = %d\n",
+                                p.english_fallback_low_cost_min_word_length);
+    }
+    if (should_emit(p.english_fallback_user_word_bonus,
+                    config.english_fallback_user_word_bonus,
+                    baseline.english_fallback_user_word_bonus)) {
+      result += absl::StrFormat("english_fallback_user_word_bonus = %.2f\n",
+                                p.english_fallback_user_word_bonus);
     }
     if (should_emit(p.user_english_words, config.user_english_words,
                     baseline.user_english_words)) {
@@ -2789,6 +2902,46 @@ void GruConfigManager::EnsureConfigFileExists(const std::string& path) {
         "\n# 【ライブ変換時の英単語自動フォールバックの有効化】 (初期値: true)\n"
         "enable_live_conversion_english_fallback = true\n";
   }
+  if (content.find("enable_english_fallback_scoring") == std::string::npos) {
+    append_content +=
+        "\n# 【Zenzai/GRUスコアによる英単語フォールバック判定の有効化】 (初期値: true)\n"
+        "enable_english_fallback_scoring = true\n";
+  }
+  if (content.find("english_fallback_context_trigger_zenzai_lp") == std::string::npos) {
+    append_content +=
+        "\n# 【低コストかな英単語救済のZenzai文脈トリガー (文字あたり対数確率)】 (初期値: -0.85)\n"
+        "english_fallback_context_trigger_zenzai_lp = -0.85\n";
+  }
+  if (content.find("english_fallback_context_trigger_gru_lp") == std::string::npos) {
+    append_content +=
+        "\n# 【低コストかな英単語救済のGRU文脈トリガー (文字あたり対数確率)】 (初期値: -4.50)\n"
+        "english_fallback_context_trigger_gru_lp = -4.50\n";
+  }
+  if (content.find("english_fallback_promote_margin") == std::string::npos) {
+    append_content +=
+        "\n# 【通常変換・Zenzai検証での英単語Top-1昇格スコア余裕】 (初期値: 2.50)\n"
+        "english_fallback_promote_margin = 2.50\n";
+  }
+  if (content.find("english_fallback_suggest_margin") == std::string::npos) {
+    append_content +=
+        "\n# 【通常変換での英単語Top-2候補提示スコア余裕】 (初期値: 0.50)\n"
+        "english_fallback_suggest_margin = 0.50\n";
+  }
+  if (content.find("english_fallback_live_promote_margin") == std::string::npos) {
+    append_content +=
+        "\n# 【ライブ変換毎打鍵(GRU)での低コスト英単語Top-1昇格スコア余裕】 (初期値: 4.50)\n"
+        "english_fallback_live_promote_margin = 4.50\n";
+  }
+  if (content.find("english_fallback_low_cost_min_word_length") == std::string::npos) {
+    append_content +=
+        "\n# 【低コストかな英単語救済の最小単語長】 (初期値: 4)\n"
+        "english_fallback_low_cost_min_word_length = 4\n";
+  }
+  if (content.find("english_fallback_user_word_bonus") == std::string::npos) {
+    append_content +=
+        "\n# 【ユーザー追加英単語に対するスコアボーナス】 (初期値: 3.00)\n"
+        "english_fallback_user_word_bonus = 3.00\n";
+  }
   if (content.find("user_english_words") == std::string::npos) {
     append_content +=
         "\n# 【ユーザー追加英単語リスト】 (カンマ区切り)\n"
@@ -3179,6 +3332,18 @@ void ApplyConfigKeyValue(GruPenaltyConfig* config,
     if (absl::SimpleAtob(val, &b)) config->enable_live_conversion_english_fallback = b;
     return;
   }
+  if (key == "enable_english_fallback_scoring") {
+    bool b = true;
+    if (absl::SimpleAtob(val, &b)) config->enable_english_fallback_scoring = b;
+    return;
+  }
+  if (key == "english_fallback_low_cost_min_word_length") {
+    int32_t min_len = 4;
+    if (absl::SimpleAtoi(val, &min_len) && min_len >= 1) {
+      config->english_fallback_low_cost_min_word_length = min_len;
+    }
+    return;
+  }
   if (key == "user_english_words") {
     config->user_english_words.clear();
     for (absl::string_view w : absl::StrSplit(val, absl::ByAnyChar(",\r\n;"))) {
@@ -3494,6 +3659,20 @@ void ApplyConfigKeyValue(GruPenaltyConfig* config,
       config->zenzai_instant_boost = std::max(0.0, d);
     } else if (key == "english_fallback_cost_threshold") {
       config->english_fallback_cost_threshold = d;
+    } else if (key == "english_fallback_context_trigger_zenzai_lp") {
+      config->english_fallback_context_trigger_zenzai_lp =
+          std::clamp(d, -20.0, 0.0);
+    } else if (key == "english_fallback_context_trigger_gru_lp") {
+      config->english_fallback_context_trigger_gru_lp =
+          std::clamp(d, -30.0, 0.0);
+    } else if (key == "english_fallback_promote_margin") {
+      config->english_fallback_promote_margin = std::clamp(d, -20.0, 50.0);
+    } else if (key == "english_fallback_suggest_margin") {
+      config->english_fallback_suggest_margin = std::clamp(d, -20.0, 50.0);
+    } else if (key == "english_fallback_live_promote_margin") {
+      config->english_fallback_live_promote_margin = std::clamp(d, -20.0, 50.0);
+    } else if (key == "english_fallback_user_word_bonus") {
+      config->english_fallback_user_word_bonus = std::clamp(d, 0.0, 50.0);
     } else if (key == "gru_score_weight" || key == "score_weight") {
       config->gru_score_weight = std::max(0.0, d);
     } else if (key == "katakana_multiplier") {
@@ -3797,6 +3976,55 @@ void ApplyEnvOverridesToSingleConfig(GruPenaltyConfig* config,
   if (const char* e = std::getenv("MOZC_GRU_ENABLE_LIVE_CONVERSION_ENGLISH_FALLBACK")) {
     bool b = true;
     if (absl::SimpleAtob(e, &b)) config->enable_live_conversion_english_fallback = b;
+  }
+  if (const char* e = std::getenv("MOZC_ENGLISH_FALLBACK_SCORING_ENABLE")) {
+    bool b = true;
+    if (absl::SimpleAtob(e, &b)) config->enable_english_fallback_scoring = b;
+  }
+  if (const char* e = std::getenv("MOZC_ENGLISH_FALLBACK_CONTEXT_TRIGGER_ZENZAI_LP")) {
+    double d = 0.0;
+    if (absl::SimpleAtod(e, &d) && std::isfinite(d)) {
+      config->english_fallback_context_trigger_zenzai_lp =
+          std::clamp(d, -20.0, 0.0);
+    }
+  }
+  if (const char* e = std::getenv("MOZC_ENGLISH_FALLBACK_CONTEXT_TRIGGER_GRU_LP")) {
+    double d = 0.0;
+    if (absl::SimpleAtod(e, &d) && std::isfinite(d)) {
+      config->english_fallback_context_trigger_gru_lp =
+          std::clamp(d, -30.0, 0.0);
+    }
+  }
+  if (const char* e = std::getenv("MOZC_ENGLISH_FALLBACK_PROMOTE_MARGIN")) {
+    double d = 0.0;
+    if (absl::SimpleAtod(e, &d) && std::isfinite(d)) {
+      config->english_fallback_promote_margin = std::clamp(d, -20.0, 50.0);
+    }
+  }
+  if (const char* e = std::getenv("MOZC_ENGLISH_FALLBACK_SUGGEST_MARGIN")) {
+    double d = 0.0;
+    if (absl::SimpleAtod(e, &d) && std::isfinite(d)) {
+      config->english_fallback_suggest_margin = std::clamp(d, -20.0, 50.0);
+    }
+  }
+  if (const char* e = std::getenv("MOZC_ENGLISH_FALLBACK_LIVE_PROMOTE_MARGIN")) {
+    double d = 0.0;
+    if (absl::SimpleAtod(e, &d) && std::isfinite(d)) {
+      config->english_fallback_live_promote_margin = std::clamp(d, -20.0, 50.0);
+    }
+  }
+  if (const char* e = std::getenv("MOZC_ENGLISH_FALLBACK_LOW_COST_MIN_WORD_LENGTH")) {
+    int32_t val_int = 4;
+    if (absl::SimpleAtoi(e, &val_int)) {
+      config->english_fallback_low_cost_min_word_length =
+          std::max<int32_t>(1, val_int);
+    }
+  }
+  if (const char* e = std::getenv("MOZC_ENGLISH_FALLBACK_USER_WORD_BONUS")) {
+    double d = 0.0;
+    if (absl::SimpleAtod(e, &d) && std::isfinite(d)) {
+      config->english_fallback_user_word_bonus = std::clamp(d, 0.0, 50.0);
+    }
   }
   if (const char* e = std::getenv("MOZC_GRU_USER_ENGLISH_WORDS")) {
     config->user_english_words.clear();

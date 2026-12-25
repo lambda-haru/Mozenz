@@ -1804,6 +1804,7 @@ mozc_cc_library(
     srcs = ["gru_rewriter.cc"],
     hdrs = ["gru_rewriter.h"],
     deps = [
+        ":english_fallback_rewriter",
         ":rewriter_interface",
         ":typo_corrector",
         "//base:file_util",
@@ -1860,6 +1861,7 @@ mozc_cc_library(
     srcs = ["zenzai_rewriter.cc"],
     hdrs = ["zenzai_rewriter.h"],
     deps = [
+        ":english_fallback_rewriter",
         ":gru_rewriter",
         ":rewriter_interface",
         ":typo_corrector",
@@ -1905,6 +1907,8 @@ mozc_cc_test(
     deps = [
         ":gru_rewriter",
         ":zenzai_rewriter",
+        "//composer",
+        "//composer:table",
         "//converter:attribute",
         "//converter:immutable_converter_interface",
         "//converter:inner_segment",
@@ -2060,6 +2064,21 @@ mozc_cc_binary(
         "@com_google_absl//absl/flags:parse",
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:str_format",
+    ],
+)
+
+mozc_cc_binary(
+    name = "english_fallback_eval_bench",
+    srcs = ["english_fallback_eval_bench.cc"],
+    deps = [
+        "//base:util",
+        "//gru_scorer",
+        "//gru_scorer:charindex",
+        "//zenzai:prompt_builder",
+        "//zenzai:zenzai_engine",
+        "@com_google_absl//absl/flags:flag",
+        "@com_google_absl//absl/flags:parse",
         "@com_google_absl//absl/strings:str_format",
     ],
 )

@@ -453,6 +453,14 @@ The modern GUI configuration dialog provides a 5-stage Compute Tier slider
 | `english_fallback_cost_threshold` | `15000.0` | Conversion cost threshold to trigger English fallback. |
 | `english_fallback_min_word_length` | `3` | Minimum English word length for automatic fallback. |
 | `enable_live_conversion_english_fallback` | `true` | Enables English fallback during live conversion. |
+| `enable_english_fallback_scoring` | `true` | Enables Zenzai/GRU neural score verification (false-positive suppression) and Stage-2 low-cost kana English rescue. |
+| `english_fallback_context_trigger_zenzai_lp` | `-0.85` | Stage-2 Zenzai per-char log-prob threshold to trigger low-cost kana English rescue. |
+| `english_fallback_context_trigger_gru_lp` | `-4.5` | Stage-2 GRU per-char log-prob threshold to trigger low-cost kana English rescue. |
+| `english_fallback_promote_margin` | `2.5` | Hybrid log-prob advantage margin required for Top-1 promotion in normal conversion and Zenzai live review. |
+| `english_fallback_suggest_margin` | `0.5` | Hybrid log-prob advantage margin required for Top-2 suggestion in normal conversion. |
+| `english_fallback_live_promote_margin` | `4.5` | Stricter GRU log-prob advantage margin for low-cost kana English Top-1 promotion during per-keystroke live conversion. |
+| `english_fallback_low_cost_min_word_length` | `4` | Minimum English word length for Stage-2 low-cost pure-kana rescue. |
+| `english_fallback_user_word_bonus` | `3.0` | Extra log-prob advantage bonus for words in `user_english_words` / `user_english_words.txt`. |
 | `user_english_words` | *(empty)* | Comma-separated custom English words (case-preserving). |
 
 ### Online Learning, Profiles & Statistics
@@ -481,8 +489,8 @@ The modern GUI configuration dialog provides a 5-stage Compute Tier slider
 | Profile | Overrides on top of Base Config |
 | --- | --- |
 | `default` | Uses base defaults |
-| `business` | `zenzai_style="丁寧なビジネス文書"`, `emoji_penalty=30000.0`, `katakana_multiplier=1.40`, `alphabet_multiplier=2.00`, `online_learning_rate=0.02`, `online_learning_weight_decay=0.005`, `resegment_threshold=800.0` |
-| `coding` | `zenzai_topic="プログラミング・技術"`, `alphabet_multiplier=1.00`, `katakana_multiplier=1.10`, `english_fallback_cost_threshold=10000.0`, `online_learning_rate=0.08`, `resegment_threshold=500.0`, `enable_typo_context_detection=false`, `typo_auto_fix_margin=2400.0` |
+| `business` | `zenzai_style="丁寧なビジネス文書"`, `emoji_penalty=30000.0`, `katakana_multiplier=1.40`, `alphabet_multiplier=2.00`, `english_fallback_context_trigger_gru_lp=-5.2`, `english_fallback_promote_margin=3.5`, `english_fallback_suggest_margin=1.5`, `english_fallback_live_promote_margin=5.5`, `online_learning_rate=0.02`, `online_learning_weight_decay=0.005`, `resegment_threshold=800.0` |
+| `coding` | `zenzai_topic="プログラミング・技術"`, `alphabet_multiplier=1.00`, `katakana_multiplier=1.10`, `english_fallback_cost_threshold=10000.0`, `english_fallback_context_trigger_gru_lp=-4.0`, `english_fallback_promote_margin=1.5`, `english_fallback_suggest_margin=0.0`, `english_fallback_live_promote_margin=3.5`, `online_learning_rate=0.08`, `resegment_threshold=500.0`, `enable_typo_context_detection=false`, `typo_auto_fix_margin=2400.0` |
 | `casual` | `zenzai_style="カジュアルな日常会話"`, `emoji_penalty=0.0`, `katakana_multiplier=1.00`, `hiragana_multiplier=1.00`, `online_learning_rate=0.10` |
 | `creative` | `zenzai_style="小説・文芸"`, `gru_score_weight=1200.0`, `resegment_threshold=300.0`, `katakana_multiplier=1.20` |
 | `instant` | `enable_instant_mode=true`, `instant_learning_rate=0.80`, `instant_max_weight_delta=2.0`, `online_learning_rate=0.80`, `online_learning_mode="output_only"` |
@@ -494,6 +502,6 @@ Settings in `mozenz_config.ini` can be temporarily overridden via environment va
 - **Zenzai / Hybrid Engine**: `MOZC_NEURAL_ENGINE_MODE`, `MOZC_ZENZAI_ENABLE`, `MOZC_ZENZAI_MODEL_PATH`, `MOZC_ZENZAI_PROMPT_VERSION`, `MOZC_ZENZAI_USER_NGRAM_PATH`
 - **Live Conversion / Alert**: `MOZC_GRU_ENABLE_LIVE_CONVERSION`, `MOZC_GRU_ENABLE_LIVE_CONVERSION_PREFIX_FREEZING`, `MOZC_GRU_ENABLE_LIVE_CONVERSION_AUTO_COMMIT`, `MOZC_LIVE_CONVERSION_AUTO_COMMIT_PRIORITY`, `MOZC_GRU_LIVE_CONVERSION_LENGTH_THRESHOLD`, `MOZC_GRU_LIVE_CONVERSION_EXCLUDED_HIRAGANA_CHARACTERS`, `MOZC_GRU_SHOW_SEGMENT_SEPARATOR_IN_CONVERSION`, `MOZC_GRU_SHOW_SEGMENT_SEPARATOR_IN_LIVE_CONVERSION`, `MOZC_GRU_ENABLE_SHIFT_IMMEDIATE_JAPANESE_RETURN`
 - **Typo Correction**: `MOZC_TYPO_ENABLE`, `MOZC_TYPO_LIVE_ENABLE`, `MOZC_TYPO_CONTEXT_ENABLE`, `MOZC_TYPO_LIVE_ALERT`
-- **GRU / Scoring / History / English Fallback**: `MOZC_GRU_ENABLE_REWRITER`, `MOZC_GRU_MODEL_PATH`, `MOZC_GRU_CHARDATA_PATH`, `MOZC_GRU_USER_MODEL_PATH`, `MOZC_GRU_SCORE_WEIGHT`, `MOZC_GRU_ENABLE_AUTO_ALPHA`, `MOZC_GRU_SHOW_SCORE`, `MOZC_GRU_KATAKANA_MULTIPLIER`, `MOZC_GRU_HIRAGANA_MULTIPLIER`, `MOZC_GRU_HIRAGANA_LENGTH_POWER`, `MOZC_GRU_ALPHABET_MULTIPLIER`, `MOZC_GRU_USER_HISTORY_BONUS`, `MOZC_GRU_ENABLE_RESEGMENTATION`, `MOZC_GRU_RESEGMENT_THRESHOLD`, `MOZC_GRU_ENABLE_ENGLISH_FALLBACK`, `MOZC_GRU_ENGLISH_FALLBACK_COST_THRESHOLD`, `MOZC_GRU_ENGLISH_FALLBACK_MIN_WORD_LENGTH`, `MOZC_GRU_ENABLE_LIVE_CONVERSION_ENGLISH_FALLBACK`, `MOZC_GRU_USER_ENGLISH_WORDS`
+- **GRU / Scoring / History / English Fallback**: `MOZC_GRU_ENABLE_REWRITER`, `MOZC_GRU_MODEL_PATH`, `MOZC_GRU_CHARDATA_PATH`, `MOZC_GRU_USER_MODEL_PATH`, `MOZC_GRU_SCORE_WEIGHT`, `MOZC_GRU_ENABLE_AUTO_ALPHA`, `MOZC_GRU_SHOW_SCORE`, `MOZC_GRU_KATAKANA_MULTIPLIER`, `MOZC_GRU_HIRAGANA_MULTIPLIER`, `MOZC_GRU_HIRAGANA_LENGTH_POWER`, `MOZC_GRU_ALPHABET_MULTIPLIER`, `MOZC_GRU_USER_HISTORY_BONUS`, `MOZC_GRU_ENABLE_RESEGMENTATION`, `MOZC_GRU_RESEGMENT_THRESHOLD`, `MOZC_GRU_ENABLE_ENGLISH_FALLBACK`, `MOZC_GRU_ENGLISH_FALLBACK_COST_THRESHOLD`, `MOZC_GRU_ENGLISH_FALLBACK_MIN_WORD_LENGTH`, `MOZC_GRU_ENABLE_LIVE_CONVERSION_ENGLISH_FALLBACK`, `MOZC_ENGLISH_FALLBACK_SCORING_ENABLE`, `MOZC_ENGLISH_FALLBACK_CONTEXT_TRIGGER_ZENZAI_LP`, `MOZC_ENGLISH_FALLBACK_CONTEXT_TRIGGER_GRU_LP`, `MOZC_ENGLISH_FALLBACK_PROMOTE_MARGIN`, `MOZC_ENGLISH_FALLBACK_SUGGEST_MARGIN`, `MOZC_ENGLISH_FALLBACK_LIVE_PROMOTE_MARGIN`, `MOZC_ENGLISH_FALLBACK_LOW_COST_MIN_WORD_LENGTH`, `MOZC_ENGLISH_FALLBACK_USER_WORD_BONUS`, `MOZC_GRU_USER_ENGLISH_WORDS`
 - **Learning / Profiles / Stats**: `MOZC_GRU_ENABLE_ONLINE_LEARNING`, `MOZC_GRU_ONLINE_LEARNING_MODE`, `MOZC_GRU_ONLINE_LEARNING_RATE`, `MOZC_GRU_INSTANT_MODE`, `MOZC_GRU_INSTANT_LEARNING_RATE`, `MOZC_GRU_PROFILE`, `MOZC_GRU_ENABLE_WINDOW_PROFILE_MEMORY`, `MOZC_GRU_SHOW_PROFILE_IN_MODE_INDICATOR`, `MOZC_GRU_ENABLE_CONVERSION_STATS`, `MOZC_GRU_CONVERSION_STATS_PATH`, `MOZC_GRU_ENABLE_CONVERSION_HISTORY_LOG`
 - **App Detection / Runtime**: `MOZENZ_APP_NAME` / `MOZC_CURRENT_APP`, `MOGRU_DISABLE_FP16=1`

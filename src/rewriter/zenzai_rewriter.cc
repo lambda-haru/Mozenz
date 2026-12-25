@@ -64,6 +64,7 @@
 #include "converter/segments.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
+#include "rewriter/english_fallback_rewriter.h"
 #include "rewriter/gru_rewriter.h"
 #include "rewriter/typo_corrector.h"
 #include "zenzai/adaptive_router.h"
@@ -407,8 +408,15 @@ bool IsSpanCandidateSegment(const Segment& seg, bool only_free,
   }
   if (seg.candidates_size() > 0) {
     const uint32_t attrs = seg.candidate(0).attributes;
-    if ((attrs & converter::Attribute::DISABLE_RESCORING) != 0 ||
-        (attrs & converter::Attribute::COMMAND_CANDIDATE) != 0) {
+    if ((attrs & converter::Attribute::COMMAND_CANDIDATE) != 0) {
+      return false;
+    }
+    const bool is_score_english_commit =
+        allow_fixed_value &&
+        (attrs & converter::Attribute::ENGLISH) != 0 &&
+        (attrs & converter::Attribute::NO_HISTORY_LEARNING) != 0;
+    if ((attrs & converter::Attribute::DISABLE_RESCORING) != 0 &&
+        !is_score_english_commit) {
       return false;
     }
     if (!allow_fixed_value &&
@@ -1495,6 +1503,721 @@ zenzai::ZenzaiScoreResult ZenzaiRewriter::ScoreSpanCandidates(
 
   final_res.ok = (final_res.scored_count > 0);
   return final_res;
+}
+
+zenzai::ZenzaiScoreResult ZenzaiRewriter::ScoreReadingFreeCandidates(
+    const zenzai::PromptInput& prompt,
+    const std::vector<std::string>& candidates, const RuntimeSnapshot& snap,
+    int32_t timeout_ms, bool record_router_outcome,
+    bool update_latency_ema) const {
+  zenzai::ZenzaiScoreResult final_res;
+  final_res.log_probs.assign(candidates.size(), std::nullopt);
+  if (candidates.empty() || !engine_ || !snap.engine_loaded) {
+    return final_res;
+  }
+
+  const std::string prompt_key = zenzai::BuildZenzaiReadingFreePrompt(prompt);
+  std::vector<size_t> missed_orig_indices;
+  missed_orig_indices.reserve(candidates.size());
+
+  zenzai::ZenzaiScoreRequest zreq;
+  zreq.prompt = prompt;
+  zreq.raw_prompt_override = prompt_key;
+  zreq.include_eos = true;
+  zreq.timeout_ms = timeout_ms;
+  if (snap.config.enable_zenzai_personalization) {
+    zreq.personal_ngram = &personal_ngram_;
+    zreq.personalization_scale =
+        static_cast<float>(snap.config.zenzai_personalization_scale);
+  }
+
+  {
+    absl::MutexLock l(mutex_);
+    for (size_t i = 0; i < candidates.size(); ++i) {
+      if (auto cached = LookupScoreCacheLocked(prompt_key, candidates[i],
+                                               snap.ngram_epoch);
+          cached.has_value()) {
+        final_res.log_probs[i] = *cached;
+        ++final_res.scored_count;
+      } else {
+        missed_orig_indices.push_back(i);
+        zreq.candidates.push_back(candidates[i]);
+      }
+    }
+  }
+
+  if (missed_orig_indices.empty()) {
+    final_res.ok = (final_res.scored_count > 0);
+    return final_res;
+  }
+
+  const zenzai::ZenzaiScoreResult miss_res = engine_->ScoreCandidates(zreq);
+  if (record_router_outcome) {
+    router_.RecordZenzaiOutcome(miss_res.elapsed_ms, miss_res.timed_out,
+                                snap.router_config, absl::Now(),
+                                update_latency_ema);
+  }
+  final_res.timed_out = miss_res.timed_out;
+  final_res.elapsed_ms = miss_res.elapsed_ms;
+
+  {
+    absl::MutexLock l(mutex_);
+    const bool can_store = (personal_ngram_epoch_ == snap.ngram_epoch);
+    for (size_t m = 0;
+         m < missed_orig_indices.size() && m < miss_res.log_probs.size(); ++m) {
+      if (!miss_res.log_probs[m].has_value()) {
+        continue;
+      }
+      const float lp = *miss_res.log_probs[m];
+      const size_t orig_idx = missed_orig_indices[m];
+      final_res.log_probs[orig_idx] = lp;
+      ++final_res.scored_count;
+      if (can_store) {
+        StoreScoreCacheLocked(prompt_key, candidates[orig_idx],
+                              snap.ngram_epoch, lp);
+      }
+    }
+  }
+
+  final_res.ok = (final_res.scored_count > 0);
+  return final_res;
+}
+
+std::optional<double> ZenzaiRewriter::EvaluateEnglishFallbackAdvantage(
+    const zenzai::PromptInput& prompt, absl::string_view jp_text,
+    absl::string_view eng_text, absl::string_view gru_right_tail,
+    bool is_user_word, const RuntimeSnapshot& snap, int32_t timeout_ms,
+    bool update_latency_ema, bool* out_used_zenzai,
+    bool* out_timed_out) const {
+  if (jp_text.empty() || eng_text.empty()) {
+    return std::nullopt;
+  }
+  const zenzai::ZenzaiScoreResult nr_res = ScoreReadingFreeCandidates(
+      prompt, {std::string(jp_text), std::string(eng_text)}, snap, timeout_ms,
+      /*record_router_outcome=*/true, update_latency_ema);
+  if (out_timed_out != nullptr) {
+    *out_timed_out |= nr_res.timed_out;
+  }
+  if (!nr_res.ok || nr_res.log_probs.size() < 2 ||
+      !nr_res.log_probs[0].has_value() || !nr_res.log_probs[1].has_value()) {
+    return std::nullopt;
+  }
+  if (out_used_zenzai != nullptr) {
+    *out_used_zenzai = true;
+  }
+
+  const double d_nr =
+      static_cast<double>(*nr_res.log_probs[1] - *nr_res.log_probs[0]);
+  double gru_term = 0.0;
+  if (gru_rewriter_ != nullptr) {
+    const std::string jp_full = absl::StrCat(jp_text, gru_right_tail);
+    const std::string eng_full = absl::StrCat(eng_text, gru_right_tail);
+    const auto g_jp =
+        gru_rewriter_->ScoreTextWithContext(prompt.left_context, jp_full);
+    const auto g_eng =
+        gru_rewriter_->ScoreTextWithContext(prompt.left_context, eng_full);
+    if (g_jp.has_value() && g_eng.has_value()) {
+      gru_term = 2.0 * static_cast<double>(*g_eng - *g_jp);
+    }
+  }
+
+  const double user_bonus =
+      is_user_word ? snap.config.english_fallback_user_word_bonus : 0.0;
+  const double alpha_pen =
+      EnglishFallbackRewriter::ComputeAlphabetAdvantagePenalty(snap.config);
+  return d_nr + gru_term + user_bonus - alpha_pen;
+}
+
+bool ZenzaiRewriter::ApplyZenzaiEnglishFallbackScoring(
+    const ConversionRequest& request,
+    const std::vector<std::optional<float>>& seg_zenzai_lp_per_char,
+    const RuntimeSnapshot& snap, int32_t timeout_ms, bool is_live_conversion,
+    Segments* segments, bool* out_used_zenzai, bool* out_timed_out) const {
+  if (segments == nullptr || segments->conversion_segments_size() == 0 ||
+      !snap.config.enable_english_fallback ||
+      !snap.config.enable_english_fallback_scoring ||
+      request.request_type() != ConversionRequest::CONVERSION ||
+      (is_live_conversion &&
+       !snap.config.enable_live_conversion_english_fallback)) {
+    return false;
+  }
+
+  auto build_right_context = [&](size_t after_idx, size_t max_chars) {
+    std::string right;
+    size_t chars = 0;
+    for (size_t j = after_idx;
+         j < segments->segments_size() && chars < max_chars;) {
+      const Segment& s = segments->segment(j);
+      const std::string txt = SegmentTopText(s);
+      const size_t step =
+          s.candidates_size() > 0
+              ? std::max<size_t>(
+                    1, s.candidate(0).effective_converted_segment_count())
+              : 1;
+      for (ConstChar32Iterator it(txt); !it.Done() && chars < max_chars;
+           it.Next()) {
+        Util::CodepointToUtf8Append(it.Get(), &right);
+        ++chars;
+      }
+      j += step;
+    }
+    if (chars < max_chars && request.context().has_following_text()) {
+      const std::string following = request.GetSurroundingContext().second;
+      for (ConstChar32Iterator it(following); !it.Done() && chars < max_chars;
+           it.Next()) {
+        Util::CodepointToUtf8Append(it.Get(), &right);
+        ++chars;
+      }
+    }
+    return right;
+  };
+
+  auto make_context_prompt = [&](size_t seg_start,
+                                 const std::string& right_ctx) {
+    zenzai::PromptInput p;
+    p.left_context = BuildSpanLeftContext(&request, *segments, seg_start);
+    p.right_context = right_ctx;
+    p.profile = snap.config.zenzai_profile;
+    p.topic = snap.config.zenzai_topic;
+    p.style = snap.config.zenzai_style;
+    p.preference = snap.config.zenzai_preference;
+    p.version = zenzai::ParsePromptVersion(snap.config.zenzai_prompt_version);
+    p.max_left_context_chars = static_cast<size_t>(
+        std::max<int32_t>(0, snap.config.zenzai_max_left_context_chars));
+    p.max_right_context_chars = static_cast<size_t>(
+        std::max<int32_t>(0, snap.config.zenzai_max_right_context_chars));
+    return p;
+  };
+
+  const std::string prof = active_profile();
+  const double promote_thr = snap.config.english_fallback_promote_margin;
+  const double suggest_thr = snap.config.english_fallback_suggest_margin;
+
+  bool any_modified = false;
+  for (size_t i = segments->history_segments_size();
+       i < segments->segments_size();) {
+    Segment& seg = *segments->mutable_segment(i);
+    if (seg.candidates_size() == 0 ||
+        seg.segment_type() == Segment::FIXED_VALUE) {
+      ++i;
+      continue;
+    }
+    const Segment::Candidate& c0 = seg.candidate(0);
+    if ((c0.attributes & converter::Attribute::COMMAND_CANDIDATE) != 0) {
+      ++i;
+      continue;
+    }
+
+    // Pass A: Verify ambiguous Pass-1 English fallbacks (pure-kana, 'w',
+    // custom-romaji symbol). Hard ASCII anomalies remain protected.
+    if ((c0.attributes & converter::Attribute::ENGLISH) != 0) {
+      if (!EnglishFallbackRewriter::IsHardAsciiAnomalyKey(seg.key()) &&
+          seg.candidates_size() >= 2) {
+        int hist_jp_idx = -1;
+        int best_jp_idx = -1;
+        for (size_t ci = 1; ci < seg.candidates_size(); ++ci) {
+          const auto& cand = seg.candidate(ci);
+          if ((cand.attributes & (converter::Attribute::ENGLISH |
+                                  converter::Attribute::COMMAND_CANDIDATE)) !=
+              0) {
+            continue;
+          }
+          if (HasUserSegmentHistoryAttr(cand)) {
+            hist_jp_idx = static_cast<int>(ci);
+            break;
+          }
+          if (best_jp_idx < 0) {
+            best_jp_idx = static_cast<int>(ci);
+          }
+        }
+        const int jp_idx = (hist_jp_idx >= 0) ? hist_jp_idx : best_jp_idx;
+        if (jp_idx > 0) {
+          bool demote_to_jp = (hist_jp_idx >= 0);
+          std::optional<double> adv;
+          if (!demote_to_jp) {
+            const std::string right_ctx = build_right_context(
+                i + 1,
+                static_cast<size_t>(std::max<int32_t>(
+                    8, snap.config.zenzai_max_right_context_chars)));
+            const std::string gru_tail = build_right_context(i + 1, 8);
+            const zenzai::PromptInput p = make_context_prompt(i, right_ctx);
+            const bool is_user = EnglishFallbackRewriter::IsUserEnglishWord(
+                c0.value, snap.config);
+            adv = EvaluateEnglishFallbackAdvantage(
+                p, seg.candidate(jp_idx).value, c0.value, gru_tail, is_user,
+                snap, timeout_ms, /*update_latency_ema=*/is_live_conversion,
+                out_used_zenzai, out_timed_out);
+            if (adv.has_value() && *adv < promote_thr) {
+              demote_to_jp = true;
+            }
+          }
+          if (demote_to_jp) {
+            seg.move_candidate(jp_idx, 0);
+            seg.mutable_candidate(0)->attributes &=
+                ~converter::Attribute::DISABLE_RESCORING;
+            if (adv.has_value() && snap.config.show_gru_score &&
+                seg.candidates_size() > 1) {
+              const std::string tag = absl::StrFormat("ENG-Z:%+.2f", *adv);
+              Segment::Candidate* eng_c = seg.mutable_candidate(1);
+              if (eng_c->description.find("ENG-Z:") == std::string::npos) {
+                if (!eng_c->description.empty()) {
+                  eng_c->description.append(" ");
+                }
+                eng_c->description.append(tag);
+              }
+            }
+            any_modified = true;
+          } else if (adv.has_value() && snap.config.show_gru_score) {
+            const std::string tag = absl::StrFormat("ENG-Z:%+.2f", *adv);
+            Segment::Candidate* eng_c = seg.mutable_candidate(0);
+            if (eng_c->description.find("ENG-Z:") == std::string::npos) {
+              if (!eng_c->description.empty()) {
+                eng_c->description.append(" ");
+              }
+              eng_c->description.append(tag);
+            }
+          }
+        }
+      }
+      const size_t step = std::max<size_t>(
+          1, seg.candidate(0).effective_converted_segment_count());
+      i += std::min(step, segments->segments_size() - i);
+      continue;
+    }
+
+    // Pass B: Stage-2 context-triggered low-cost pure-kana English rescue.
+    if ((c0.attributes & converter::Attribute::DISABLE_RESCORING) != 0 ||
+        HasUserSegmentHistoryAttr(c0) ||
+        !Util::ContainsScriptType(seg.key(), Util::HIRAGANA)) {
+      const size_t step =
+          std::max<size_t>(1, c0.effective_converted_segment_count());
+      i += std::min(step, segments->segments_size() - i);
+      continue;
+    }
+
+    const auto match_opt = EnglishFallbackRewriter::FindEnglishMatchForSpan(
+        request, *segments, i, segments->segments_size(), snap.config,
+        static_cast<size_t>(std::max<int32_t>(
+            1, snap.config.english_fallback_low_cost_min_word_length)));
+    if (!match_opt.has_value()) {
+      const size_t step =
+          std::max<size_t>(1, c0.effective_converted_segment_count());
+      i += std::min(step, segments->segments_size() - i);
+      continue;
+    }
+
+    const auto& match = *match_opt;
+    bool has_history_in_span = false;
+    bool has_typo_in_span = false;
+    bool zenzai_triggered = false;
+    for (size_t k = match.seg_start; k < match.seg_end; ++k) {
+      const Segment& ks = segments->segment(k);
+      if (ks.candidates_size() > 0) {
+        if (HasUserSegmentHistoryAttr(ks.candidate(0))) {
+          has_history_in_span = true;
+          break;
+        }
+        if ((ks.candidate(0).attributes &
+             converter::Attribute::TYPING_CORRECTION) != 0) {
+          has_typo_in_span = true;
+        }
+      }
+      if (k < seg_zenzai_lp_per_char.size() &&
+          seg_zenzai_lp_per_char[k].has_value() &&
+          static_cast<double>(*seg_zenzai_lp_per_char[k]) <=
+              snap.config.english_fallback_context_trigger_zenzai_lp) {
+        zenzai_triggered = true;
+      }
+    }
+    if (has_history_in_span) {
+      ++i;
+      continue;
+    }
+
+    std::string jp_core;
+    std::string trailing_key;
+    EnglishFallbackRewriter::ExtractMatchJapaneseParts(
+        *segments, match, &jp_core, &trailing_key);
+    const std::string eng_display =
+        EnglishFallbackRewriter::SelectEnglishDisplayWord(match.word,
+                                                          match.original_word);
+
+    bool gru_triggered = false;
+    if (!zenzai_triggered && gru_rewriter_ != nullptr) {
+      const std::string left_ctx =
+          BuildSpanLeftContext(&request, *segments, match.seg_start);
+      const auto g_jp = gru_rewriter_->ScoreTextWithContext(left_ctx, jp_core);
+      const double gru_thr =
+          snap.config.english_fallback_context_trigger_gru_lp +
+          (match.is_user_word ? 0.5 : 0.0);
+      if (g_jp.has_value() && static_cast<double>(*g_jp) <= gru_thr) {
+        gru_triggered = true;
+      }
+    }
+
+    if (!zenzai_triggered && !gru_triggered &&
+        !(has_typo_in_span && prof == "coding")) {
+      ++i;
+      continue;
+    }
+
+    const std::string right_ctx = absl::StrCat(
+        trailing_key,
+        build_right_context(
+            match.seg_end,
+            static_cast<size_t>(std::max<int32_t>(
+                8, snap.config.zenzai_max_right_context_chars))));
+    const std::string gru_tail =
+        absl::StrCat(trailing_key, build_right_context(match.seg_end, 8));
+    const zenzai::PromptInput p = make_context_prompt(match.seg_start, right_ctx);
+    const auto adv = EvaluateEnglishFallbackAdvantage(
+        p, jp_core, eng_display, gru_tail, match.is_user_word, snap, timeout_ms,
+        /*update_latency_ema=*/is_live_conversion, out_used_zenzai,
+        out_timed_out);
+    if (!adv.has_value()) {
+      ++i;
+      continue;
+    }
+
+    const double eff_promote_thr =
+        (has_typo_in_span && prof == "coding") ? suggest_thr : promote_thr;
+    const std::string score_tag =
+        snap.config.show_gru_score ? absl::StrFormat("ENG-Z:%+.2f", *adv)
+                                   : std::string();
+
+    if (*adv >= eff_promote_thr) {
+      bool applied = false;
+      EnglishFallbackRewriter::ApplyScoreFallbackMatch(
+          request, match, immutable_converter_, /*promote_top1=*/true,
+          /*allow_boundary_change=*/true, score_tag, segments, &applied);
+      any_modified |= applied;
+      const Segment& updated = segments->segment(match.seg_start);
+      const size_t step =
+          updated.candidates_size() > 0
+              ? std::max<size_t>(
+                    1, updated.candidate(0).effective_converted_segment_count())
+              : 1;
+      i = match.seg_start +
+          std::min(step, segments->segments_size() - match.seg_start);
+      continue;
+    }
+
+    if (!is_live_conversion && *adv >= suggest_thr) {
+      bool applied = false;
+      EnglishFallbackRewriter::ApplyScoreFallbackMatch(
+          request, match, immutable_converter_, /*promote_top1=*/false,
+          /*allow_boundary_change=*/false, score_tag, segments, &applied);
+      any_modified |= applied;
+    }
+
+    ++i;
+  }
+
+  return any_modified;
+}
+
+bool ZenzaiRewriter::ReviewLiveAutoCommitEnglishFallback(
+    const ConversionRequest& request, size_t review_start_index,
+    absl::string_view right_context, bool zenzai_priority,
+    const RuntimeSnapshot& snap, Segments* segments,
+    std::vector<bool>* flagged_segments, bool* out_used_zenzai,
+    bool* out_timed_out) const {
+  if (segments == nullptr || flagged_segments == nullptr ||
+      !snap.config.enable_english_fallback ||
+      !snap.config.enable_english_fallback_scoring ||
+      !snap.config.enable_live_conversion_english_fallback ||
+      request.request_type() != ConversionRequest::CONVERSION) {
+    return false;
+  }
+
+  const size_t hist_size = segments->history_segments_size();
+  const double promote_thr = snap.config.english_fallback_promote_margin;
+
+  auto build_full_right = [&](size_t after_idx, size_t max_chars) {
+    std::string right;
+    size_t chars = 0;
+    for (size_t j = after_idx;
+         j < segments->segments_size() && chars < max_chars;) {
+      const Segment& s = segments->segment(j);
+      const std::string txt = SegmentTopText(s);
+      const size_t step =
+          s.candidates_size() > 0
+              ? std::max<size_t>(
+                    1, s.candidate(0).effective_converted_segment_count())
+              : 1;
+      for (ConstChar32Iterator it(txt); !it.Done() && chars < max_chars;
+           it.Next()) {
+        Util::CodepointToUtf8Append(it.Get(), &right);
+        ++chars;
+      }
+      j += step;
+    }
+    for (ConstChar32Iterator it(right_context); !it.Done() && chars < max_chars;
+         it.Next()) {
+      Util::CodepointToUtf8Append(it.Get(), &right);
+      ++chars;
+    }
+    if (chars < max_chars && request.context().has_following_text()) {
+      const std::string following = request.GetSurroundingContext().second;
+      for (ConstChar32Iterator it(following); !it.Done() && chars < max_chars;
+           it.Next()) {
+        Util::CodepointToUtf8Append(it.Get(), &right);
+        ++chars;
+      }
+    }
+    return right;
+  };
+
+  auto make_prompt = [&](size_t seg_start, const std::string& right_ctx) {
+    zenzai::PromptInput p;
+    p.left_context = BuildSpanLeftContext(&request, *segments, seg_start);
+    p.right_context = right_ctx;
+    p.profile = snap.config.zenzai_profile;
+    p.topic = snap.config.zenzai_topic;
+    p.style = snap.config.zenzai_style;
+    p.preference = snap.config.zenzai_preference;
+    p.version = zenzai::ParsePromptVersion(snap.config.zenzai_prompt_version);
+    p.max_left_context_chars = static_cast<size_t>(
+        std::max<int32_t>(0, snap.config.zenzai_max_left_context_chars));
+    p.max_right_context_chars = static_cast<size_t>(
+        std::max<int32_t>(0, snap.config.zenzai_max_right_context_chars));
+    return p;
+  };
+
+  bool any_flagged = false;
+  for (size_t i = hist_size + review_start_index;
+       i < segments->segments_size();) {
+    const size_t conv_idx = i - hist_size;
+    if (conv_idx >= flagged_segments->size()) {
+      break;
+    }
+    if ((*flagged_segments)[conv_idx]) {
+      ++i;
+      continue;
+    }
+    Segment& seg = *segments->mutable_segment(i);
+    if (seg.candidates_size() == 0 ||
+        seg.segment_type() == Segment::FIXED_VALUE) {
+      ++i;
+      continue;
+    }
+    const Segment::Candidate& c0 = seg.candidate(0);
+    if ((c0.attributes & converter::Attribute::COMMAND_CANDIDATE) != 0) {
+      ++i;
+      continue;
+    }
+
+    // Case 1: Audit ambiguous English Top-1 produced during live conversion.
+    if ((c0.attributes & converter::Attribute::ENGLISH) != 0) {
+      if (!EnglishFallbackRewriter::IsHardAsciiAnomalyKey(seg.key()) &&
+          seg.candidates_size() >= 2) {
+        int jp_idx = -1;
+        for (size_t ci = 1; ci < seg.candidates_size(); ++ci) {
+          const auto& cand = seg.candidate(ci);
+          if ((cand.attributes & (converter::Attribute::ENGLISH |
+                                  converter::Attribute::COMMAND_CANDIDATE)) !=
+              0) {
+            continue;
+          }
+          jp_idx = static_cast<int>(ci);
+          break;
+        }
+        if (jp_idx > 0) {
+          const std::string eng_val = c0.value;
+          const std::string jp_val = seg.candidate(jp_idx).value;
+          const std::string right_ctx = build_full_right(
+              i + 1,
+              static_cast<size_t>(std::max<int32_t>(
+                  8, snap.config.zenzai_max_right_context_chars)));
+          const std::string gru_tail = build_full_right(i + 1, 8);
+          const zenzai::PromptInput p = make_prompt(i, right_ctx);
+          const bool is_user = EnglishFallbackRewriter::IsUserEnglishWord(
+              eng_val, snap.config);
+          const auto adv = EvaluateEnglishFallbackAdvantage(
+              p, jp_val, eng_val, gru_tail, is_user, snap,
+              snap.config.zenzai_conversion_timeout_ms,
+              /*update_latency_ema=*/false, out_used_zenzai, out_timed_out);
+          if (adv.has_value() && *adv < promote_thr) {
+            if (zenzai_priority) {
+              seg.move_candidate(jp_idx, 0);
+              seg.mutable_candidate(0)->attributes &=
+                  ~converter::Attribute::DISABLE_RESCORING;
+            } else if (jp_idx != 1) {
+              seg.move_candidate(jp_idx, 1);
+            }
+            (*flagged_segments)[conv_idx] = true;
+            any_flagged = true;
+            segments->mutable_live_alert_diffs()->push_back(
+                {std::string(seg.key()), jp_val, eng_val});
+          }
+        }
+      }
+      ++i;
+      continue;
+    }
+
+    // Case 2: Stage-2 low-cost kana English rescue audit for live conversion.
+    if ((c0.attributes & converter::Attribute::DISABLE_RESCORING) != 0 ||
+        HasUserSegmentHistoryAttr(c0) ||
+        !Util::ContainsScriptType(seg.key(), Util::HIRAGANA)) {
+      ++i;
+      continue;
+    }
+
+    const auto match_opt = EnglishFallbackRewriter::FindEnglishMatchForSpan(
+        request, *segments, i, segments->segments_size(), snap.config,
+        static_cast<size_t>(std::max<int32_t>(
+            1, snap.config.english_fallback_low_cost_min_word_length)));
+    if (!match_opt.has_value()) {
+      ++i;
+      continue;
+    }
+
+    const auto& match = *match_opt;
+    bool skip_span = false;
+    for (size_t k = match.seg_start; k < match.seg_end; ++k) {
+      const size_t ck = k - hist_size;
+      if (ck >= flagged_segments->size() || (*flagged_segments)[ck]) {
+        skip_span = true;
+        break;
+      }
+      const Segment& ks = segments->segment(k);
+      if (ks.candidates_size() > 0 &&
+          HasUserSegmentHistoryAttr(ks.candidate(0))) {
+        skip_span = true;
+        break;
+      }
+    }
+    if (skip_span) {
+      ++i;
+      continue;
+    }
+
+    std::string jp_core;
+    std::string trailing_key;
+    EnglishFallbackRewriter::ExtractMatchJapaneseParts(
+        *segments, match, &jp_core, &trailing_key);
+    const std::string eng_display =
+        EnglishFallbackRewriter::SelectEnglishDisplayWord(match.word,
+                                                          match.original_word);
+
+    // Stage-2 trigger check (use GRU when available, or Zenzai reading-based
+    // score if GRU is absent).
+    bool triggered = false;
+    if (gru_rewriter_ != nullptr) {
+      const std::string left_ctx =
+          BuildSpanLeftContext(&request, *segments, match.seg_start);
+      const auto g_jp = gru_rewriter_->ScoreTextWithContext(left_ctx, jp_core);
+      const double gru_thr =
+          snap.config.english_fallback_context_trigger_gru_lp +
+          (match.is_user_word ? 0.5 : 0.0);
+      if (g_jp.has_value() && static_cast<double>(*g_jp) <= gru_thr) {
+        triggered = true;
+      }
+    } else {
+      zenzai::PromptInput ztrig = make_prompt(
+          match.seg_start,
+          absl::StrCat(trailing_key, build_full_right(match.seg_end, 16)));
+      for (size_t k = match.seg_start; k < match.seg_end; ++k) {
+        ztrig.reading_hiragana.append(segments->segment(k).key());
+      }
+      const auto zres = ScoreSpanCandidates(
+          ztrig, {absl::StrCat(jp_core, trailing_key)}, snap,
+          snap.config.zenzai_conversion_timeout_ms,
+          /*record_router_outcome=*/true, /*update_latency_ema=*/false);
+      if (zres.ok && !zres.log_probs.empty() && zres.log_probs[0].has_value()) {
+        const size_t rchars = std::max<size_t>(
+            1, Util::CharsLen(ztrig.reading_hiragana));
+        const double z_pc =
+            static_cast<double>(*zres.log_probs[0]) / static_cast<double>(rchars);
+        if (z_pc <= snap.config.english_fallback_context_trigger_zenzai_lp) {
+          triggered = true;
+        }
+      }
+    }
+
+    if (!triggered) {
+      ++i;
+      continue;
+    }
+
+    const std::string right_ctx = absl::StrCat(
+        trailing_key,
+        build_full_right(
+            match.seg_end,
+            static_cast<size_t>(std::max<int32_t>(
+                8, snap.config.zenzai_max_right_context_chars))));
+    const std::string gru_tail =
+        absl::StrCat(trailing_key, build_full_right(match.seg_end, 8));
+    const zenzai::PromptInput p = make_prompt(match.seg_start, right_ctx);
+    const auto adv = EvaluateEnglishFallbackAdvantage(
+        p, jp_core, eng_display, gru_tail, match.is_user_word, snap,
+        snap.config.zenzai_conversion_timeout_ms, /*update_latency_ema=*/false,
+        out_used_zenzai, out_timed_out);
+    if (!adv.has_value() || *adv < promote_thr) {
+      ++i;
+      continue;
+    }
+
+    std::string span_key;
+    for (size_t k = match.seg_start; k < match.seg_end; ++k) {
+      span_key.append(segments->segment(k).key());
+    }
+    const std::string eng_alert =
+        trailing_key.empty() ? eng_display : absl::StrCat(eng_display, trailing_key);
+    const std::string jp_alert =
+        trailing_key.empty() ? jp_core : absl::StrCat(jp_core, trailing_key);
+    const std::string score_tag =
+        snap.config.show_gru_score ? absl::StrFormat("ENG-Z:%+.2f", *adv)
+                                   : std::string();
+
+    if (zenzai_priority) {
+      bool applied = false;
+      const size_t span_len = match.seg_end - match.seg_start;
+      const std::ptrdiff_t delta =
+          EnglishFallbackRewriter::ApplyScoreFallbackMatch(
+              request, match, immutable_converter_, /*promote_top1=*/true,
+              /*allow_boundary_change=*/true, score_tag, segments, &applied);
+      if (applied) {
+        const size_t new_span_len = static_cast<size_t>(
+            static_cast<std::ptrdiff_t>(span_len) + delta);
+        flagged_segments->erase(
+            flagged_segments->begin() + static_cast<std::ptrdiff_t>(conv_idx),
+            flagged_segments->begin() +
+                static_cast<std::ptrdiff_t>(conv_idx + span_len));
+        flagged_segments->insert(
+            flagged_segments->begin() + static_cast<std::ptrdiff_t>(conv_idx),
+            new_span_len, false);
+        if (conv_idx < flagged_segments->size()) {
+          (*flagged_segments)[conv_idx] = true;
+        }
+        segments->mutable_live_alert_diffs()->push_back(
+            {std::move(span_key), eng_alert, jp_alert});
+        any_flagged = true;
+        i = match.seg_start + std::max<size_t>(1, new_span_len);
+        continue;
+      }
+    } else {
+      bool applied = false;
+      EnglishFallbackRewriter::ApplyScoreFallbackMatch(
+          request, match, immutable_converter_, /*promote_top1=*/false,
+          /*allow_boundary_change=*/false, score_tag, segments, &applied);
+      if (applied) {
+        for (size_t k = match.seg_start; k < match.seg_end; ++k) {
+          (*flagged_segments)[k - hist_size] = true;
+        }
+        segments->mutable_live_alert_diffs()->push_back(
+            {std::move(span_key), eng_alert, jp_alert});
+        any_flagged = true;
+        i = match.seg_end;
+        continue;
+      }
+    }
+
+    ++i;
+  }
+
+  return any_flagged;
 }
 
 std::optional<std::pair<std::string, float>>
@@ -3158,6 +3881,8 @@ bool ZenzaiRewriter::Rewrite(const ConversionRequest& request,
     const std::vector<JapaneseSpan> spans = ExtractJapaneseSpans(
         *segments, segments->history_segments_size(), /*only_free=*/false,
         /*allow_fixed_value=*/false);
+    std::vector<std::optional<float>> seg_zenzai_lp_per_char(
+        segments->segments_size(), std::nullopt);
 
     for (const JapaneseSpan& span : spans) {
       const zenzai::PromptInput prompt =
@@ -3192,6 +3917,12 @@ bool ZenzaiRewriter::Rewrite(const ConversionRequest& request,
         any_spec_hit |= res.speculative_hit;
       }
       any_modified |= res.modified;
+      if (res.best_zenzai_lp_per_char.has_value()) {
+        for (size_t k = span.start;
+             k < span.end && k < seg_zenzai_lp_per_char.size(); ++k) {
+          seg_zenzai_lp_per_char[k] = res.best_zenzai_lp_per_char;
+        }
+      }
 
       // Stage 2 Zenzai-side trigger: if Zenzai detected poor context fit on a
       // normal-conversion span not already corrected by GruRewriter, run
@@ -3227,6 +3958,21 @@ bool ZenzaiRewriter::Rewrite(const ConversionRequest& request,
           }
         }
       }
+    }
+
+    // Score-based English fallback verification (false-positive suppression)
+    // and Stage-2 low-cost pure-kana English rescue.
+    if (request.request_type() == ConversionRequest::CONVERSION &&
+        snap.config.enable_english_fallback &&
+        snap.config.enable_english_fallback_scoring &&
+        (snap.engine_mode == zenzai::EngineMode::kZenzai ||
+         !router_.is_in_cooldown())) {
+      const int32_t eng_timeout_ms =
+          is_live_conversion ? snap.config.zenzai_live_timeout_ms
+                             : snap.config.zenzai_conversion_timeout_ms;
+      any_modified |= ApplyZenzaiEnglishFallbackScoring(
+          request, seg_zenzai_lp_per_char, snap, eng_timeout_ms,
+          is_live_conversion, segments, &used_zenzai_any, &any_timed_out);
     }
   }
 
@@ -3469,9 +4215,6 @@ bool ZenzaiRewriter::ReviewLiveAutoCommit(
   const std::vector<JapaneseSpan> spans = ExtractJapaneseSpans(
       *segments, hist_size + review_start_index, /*only_free=*/false,
       /*allow_fixed_value=*/false);
-  if (spans.empty()) {
-    return false;
-  }
 
   const bool zenzai_priority =
       (snap.config.live_conversion_auto_commit_priority == "zenzai" ||
@@ -4017,6 +4760,12 @@ bool ZenzaiRewriter::ReviewLiveAutoCommit(
     idx_delta += span_seg_delta;
   }
 
+  if (ReviewLiveAutoCommitEnglishFallback(
+          request, review_start_index, right_context, zenzai_priority, snap,
+          segments, flagged_segments, &used_zenzai_any, &any_timed_out)) {
+    any_flagged = true;
+  }
+
   if (used_zenzai_any) {
     absl::MutexLock l(mutex_);
     last_used_zenzai_ = true;
@@ -4193,8 +4942,10 @@ void ZenzaiRewriter::Finish(const ConversionRequest& request,
       const Segment::Candidate& cand = seg.candidate(0);
       const bool is_typo_corr =
           (cand.attributes & converter::Attribute::TYPING_CORRECTION) != 0;
+      const bool is_english_fb =
+          (cand.attributes & converter::Attribute::ENGLISH) != 0;
       if ((cand.attributes & converter::Attribute::COMMAND_CANDIDATE) != 0 ||
-          (!is_typo_corr &&
+          (!is_typo_corr && !is_english_fb &&
            (cand.attributes & converter::Attribute::NO_HISTORY_LEARNING) != 0)) {
         skip_span = true;
         break;

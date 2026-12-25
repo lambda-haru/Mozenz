@@ -237,6 +237,32 @@ class ZenzaiRewriter : public RewriterInterface {
       const ConversionRequest& request, Segments* segments, size_t seg_idx,
       size_t span_count, const RuntimeSnapshot& snap) const;
 
+  zenzai::ZenzaiScoreResult ScoreReadingFreeCandidates(
+      const zenzai::PromptInput& prompt,
+      const std::vector<std::string>& candidates, const RuntimeSnapshot& snap,
+      int32_t timeout_ms, bool record_router_outcome,
+      bool update_latency_ema = false) const;
+
+  std::optional<double> EvaluateEnglishFallbackAdvantage(
+      const zenzai::PromptInput& prompt, absl::string_view jp_text,
+      absl::string_view eng_text, absl::string_view gru_right_tail,
+      bool is_user_word, const RuntimeSnapshot& snap, int32_t timeout_ms,
+      bool update_latency_ema, bool* out_used_zenzai,
+      bool* out_timed_out) const;
+
+  bool ApplyZenzaiEnglishFallbackScoring(
+      const ConversionRequest& request,
+      const std::vector<std::optional<float>>& seg_zenzai_lp_per_char,
+      const RuntimeSnapshot& snap, int32_t timeout_ms, bool is_live_conversion,
+      Segments* segments, bool* out_used_zenzai, bool* out_timed_out) const;
+
+  bool ReviewLiveAutoCommitEnglishFallback(
+      const ConversionRequest& request, size_t review_start_index,
+      absl::string_view right_context, bool zenzai_priority,
+      const RuntimeSnapshot& snap, Segments* segments,
+      std::vector<bool>* flagged_segments, bool* out_used_zenzai,
+      bool* out_timed_out) const;
+
   std::optional<ResizeSegmentsRequest> CheckResizeInternal(
       const ConversionRequest& request, const Segments& segments,
       bool allow_when_resized) const;

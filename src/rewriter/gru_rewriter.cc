@@ -61,6 +61,7 @@
 #include "gru_scorer/charindex.hh"
 #include "gru_scorer/gru_model.hh"
 #include "protocol/config.pb.h"
+#include "rewriter/english_fallback_rewriter.h"
 
 ABSL_FLAG(bool, enable_gru_rewriter, false, "Enable GRU neural LM rewriter.");
 ABSL_FLAG(bool, enable_gru_resegmentation, true,
@@ -1305,8 +1306,10 @@ void GruRewriter::Finish(const ConversionRequest& request,
     const Segment::Candidate& cand = seg.candidate(0);
     const bool is_typo_corr =
         (cand.attributes & converter::Attribute::TYPING_CORRECTION) != 0;
+    const bool is_english_fb =
+        (cand.attributes & converter::Attribute::ENGLISH) != 0;
     if ((cand.attributes & converter::Attribute::COMMAND_CANDIDATE) != 0 ||
-        (!is_typo_corr &&
+        (!is_typo_corr && !is_english_fb &&
          (cand.attributes & converter::Attribute::NO_HISTORY_LEARNING) != 0)) {
       return;
     }
@@ -1571,13 +1574,14 @@ bool GruRewriter::Rewrite(const ConversionRequest& request,
 
     const bool is_live_typo_mode =
         is_live_conversion || request.options().force_live_typo_mode;
+    std::string prof;
     if (request.request_type() == ConversionRequest::CONVERSION &&
         typo_corrector_) {
       absl::ReaderMutexLock rl(mutex_);
       const gruscorer::GruModel* model_ptr =
           (model_ && model_->is_loaded()) ? model_.get() : nullptr;
       const charindex::CharIndex* indexer_ptr = indexer_.get();
-      const std::string prof = active_profile_;
+      prof = active_profile_;
       if (!is_live_typo_mode) {
         modified |= typo_corrector_->ApplyNormalConversionCorrections(
             request, penalty_config, alpha_base, prof, model_ptr, indexer_ptr,
@@ -1587,6 +1591,23 @@ bool GruRewriter::Rewrite(const ConversionRequest& request,
             request, penalty_config, alpha_base, prof, model_ptr, indexer_ptr,
             segments);
       }
+    } else {
+      absl::ReaderMutexLock rl(mutex_);
+      prof = active_profile_;
+    }
+
+    // Score-based English fallback verification & Stage-2 low-cost kana rescue
+    // using GRU when Zenzai is not handling this conversion pass (e.g. `gru`
+    // mode, model unloaded/cooldown, or per-keystroke live conversion).
+    if (request.request_type() == ConversionRequest::CONVERSION &&
+        penalty_config.enable_english_fallback &&
+        penalty_config.enable_english_fallback_scoring &&
+        (!is_live_conversion ||
+         penalty_config.enable_live_conversion_english_fallback) &&
+        !ShouldYieldToZenzai(request, *segments)) {
+      modified |= ApplyGruEnglishFallbackScoring(
+          request, penalty_config, is_live_conversion, hist_prefix, prof,
+          segments);
     }
   } else {
     {
@@ -2456,6 +2477,292 @@ std::vector<float> GruRewriter::ScoreCandidateDeltas(
     deltas[i] = std::clamp(delta, -2.5f, 2.5f);
   }
   return deltas;
+}
+
+std::optional<float> GruRewriter::ScoreTextWithContext(
+    absl::string_view prefix_context, absl::string_view text) const {
+  if (text.empty()) {
+    return std::nullopt;
+  }
+  absl::ReaderMutexLock l(mutex_);
+  if (!model_ || !model_->is_loaded() || !indexer_) {
+    return std::nullopt;
+  }
+  const std::string truncated_prefix =
+      TruncatePrefixTail(std::string(prefix_context));
+  const gruscorer::GruContext ctx =
+      truncated_prefix.empty()
+          ? gruscorer::GruContext()
+          : model_->ComputeContext(*indexer_, truncated_prefix);
+  return model_->ScoreStringWithContext(*indexer_, std::string(text), ctx,
+                                        /*normalize=*/true);
+}
+
+bool GruRewriter::ApplyGruEnglishFallbackScoring(
+    const ConversionRequest& request, const GruPenaltyConfig& penalty_config,
+    bool is_live_conversion, const std::string& hist_prefix,
+    const std::string& active_profile, Segments* segments) const {
+  if (segments == nullptr || segments->conversion_segments_size() == 0) {
+    return false;
+  }
+  {
+    absl::ReaderMutexLock l(mutex_);
+    if (!model_ || !model_->is_loaded() || !indexer_) {
+      return false;
+    }
+  }
+
+  auto build_right_tail = [&](size_t after_idx, size_t max_chars) {
+    std::string tail;
+    size_t chars = 0;
+    for (size_t j = after_idx;
+         j < segments->segments_size() && chars < max_chars;) {
+      const Segment& s = segments->segment(j);
+      const std::string txt = SegmentTopText(s);
+      const size_t step =
+          s.candidates_size() > 0
+              ? std::max<size_t>(
+                    1, s.candidate(0).effective_converted_segment_count())
+              : 1;
+      for (ConstChar32Iterator it(txt); !it.Done() && chars < max_chars;
+           it.Next()) {
+        Util::CodepointToUtf8Append(it.Get(), &tail);
+        ++chars;
+      }
+      j += step;
+    }
+    if (chars < max_chars && request.context().has_following_text()) {
+      const std::string following = request.GetSurroundingContext().second;
+      for (ConstChar32Iterator it(following); !it.Done() && chars < max_chars;
+           it.Next()) {
+        Util::CodepointToUtf8Append(it.Get(), &tail);
+        ++chars;
+      }
+    }
+    return tail;
+  };
+
+  const double alpha_pen =
+      EnglishFallbackRewriter::ComputeAlphabetAdvantagePenalty(penalty_config);
+  const double promote_thr =
+      is_live_conversion ? penalty_config.english_fallback_live_promote_margin
+                         : penalty_config.english_fallback_promote_margin;
+  const double suggest_thr = penalty_config.english_fallback_suggest_margin;
+
+  bool any_modified = false;
+  std::string running_left = hist_prefix;
+  for (size_t i = segments->history_segments_size();
+       i < segments->segments_size();) {
+    Segment& seg = *segments->mutable_segment(i);
+    if (seg.candidates_size() == 0 ||
+        seg.segment_type() == Segment::FIXED_VALUE) {
+      running_left.append(SegmentTopText(seg));
+      ++i;
+      continue;
+    }
+
+    const Segment::Candidate& c0 = seg.candidate(0);
+    if ((c0.attributes & converter::Attribute::COMMAND_CANDIDATE) != 0) {
+      running_left.append(c0.value);
+      ++i;
+      continue;
+    }
+
+    // Pass A: False-positive verification for ambiguous Pass-1 English
+    // fallbacks (pure-kana, 'w'-boundary, custom-romaji symbol; hard ASCII
+    // anomalies remain protected).
+    if ((c0.attributes & converter::Attribute::ENGLISH) != 0) {
+      if (!EnglishFallbackRewriter::IsHardAsciiAnomalyKey(seg.key()) &&
+          seg.candidates_size() >= 2) {
+        int hist_jp_idx = -1;
+        int best_jp_idx = -1;
+        for (size_t ci = 1; ci < seg.candidates_size(); ++ci) {
+          const auto& cand = seg.candidate(ci);
+          if ((cand.attributes & (converter::Attribute::ENGLISH |
+                                  converter::Attribute::COMMAND_CANDIDATE)) !=
+              0) {
+            continue;
+          }
+          if (HasUserSegmentHistoryAttr(cand)) {
+            hist_jp_idx = static_cast<int>(ci);
+            break;
+          }
+          if (best_jp_idx < 0) {
+            best_jp_idx = static_cast<int>(ci);
+          }
+        }
+        const int jp_idx = (hist_jp_idx >= 0) ? hist_jp_idx : best_jp_idx;
+        if (jp_idx > 0) {
+          bool demote_to_jp = (hist_jp_idx >= 0);
+          if (!demote_to_jp) {
+            const std::string right_tail = build_right_tail(i + 1, 8);
+            const std::string eng_val = c0.value;
+            const std::string jp_val = seg.candidate(jp_idx).value;
+            const auto g_eng =
+                ScoreTextWithContext(running_left, eng_val + right_tail);
+            const auto g_jp =
+                ScoreTextWithContext(running_left, jp_val + right_tail);
+            if (g_eng.has_value() && g_jp.has_value()) {
+              const double user_bonus =
+                  EnglishFallbackRewriter::IsUserEnglishWord(eng_val,
+                                                             penalty_config)
+                      ? penalty_config.english_fallback_user_word_bonus
+                      : 0.0;
+              const double advantage =
+                  4.0 * static_cast<double>(*g_eng - *g_jp) + user_bonus -
+                  alpha_pen;
+              const double keep_thr =
+                  is_live_conversion ? suggest_thr : promote_thr;
+              if (advantage < keep_thr) {
+                demote_to_jp = true;
+              } else if (penalty_config.show_gru_score) {
+                const std::string tag =
+                    absl::StrFormat("ENG-G:%+.2f", advantage);
+                if (seg.mutable_candidate(0)->description.find("ENG-G:") ==
+                    std::string::npos) {
+                  if (!seg.mutable_candidate(0)->description.empty()) {
+                    seg.mutable_candidate(0)->description.append(" ");
+                  }
+                  seg.mutable_candidate(0)->description.append(tag);
+                }
+              }
+            }
+          }
+          if (demote_to_jp) {
+            seg.move_candidate(jp_idx, 0);
+            seg.mutable_candidate(0)->attributes &=
+                ~converter::Attribute::DISABLE_RESCORING;
+            any_modified = true;
+          }
+        }
+      }
+      const size_t step = std::max<size_t>(
+          1, seg.candidate(0).effective_converted_segment_count());
+      running_left.append(seg.candidate(0).value);
+      i += std::min(step, segments->segments_size() - i);
+      continue;
+    }
+
+    // Pass B: Stage-2 context-triggered rescue for low-cost pure-kana English.
+    if ((c0.attributes & converter::Attribute::DISABLE_RESCORING) != 0 ||
+        HasUserSegmentHistoryAttr(c0) ||
+        !Util::ContainsScriptType(seg.key(), Util::HIRAGANA)) {
+      const size_t step =
+          std::max<size_t>(1, c0.effective_converted_segment_count());
+      running_left.append(c0.value);
+      i += std::min(step, segments->segments_size() - i);
+      continue;
+    }
+
+    const auto match_opt = EnglishFallbackRewriter::FindEnglishMatchForSpan(
+        request, *segments, i, segments->segments_size(), penalty_config,
+        static_cast<size_t>(
+            std::max<int32_t>(1, penalty_config.english_fallback_low_cost_min_word_length)));
+    if (!match_opt.has_value()) {
+      const size_t step =
+          std::max<size_t>(1, c0.effective_converted_segment_count());
+      running_left.append(c0.value);
+      i += std::min(step, segments->segments_size() - i);
+      continue;
+    }
+
+    const auto& match = *match_opt;
+    bool has_history_in_span = false;
+    bool has_typo_in_span = false;
+    for (size_t k = match.seg_start; k < match.seg_end; ++k) {
+      const Segment& ks = segments->segment(k);
+      if (ks.candidates_size() > 0) {
+        if (HasUserSegmentHistoryAttr(ks.candidate(0))) {
+          has_history_in_span = true;
+          break;
+        }
+        if ((ks.candidate(0).attributes &
+             converter::Attribute::TYPING_CORRECTION) != 0) {
+          has_typo_in_span = true;
+        }
+      }
+    }
+    if (has_history_in_span) {
+      running_left.append(c0.value);
+      ++i;
+      continue;
+    }
+
+    std::string jp_core;
+    std::string trailing_key;
+    EnglishFallbackRewriter::ExtractMatchJapaneseParts(
+        *segments, match, &jp_core, &trailing_key);
+    const std::string eng_display =
+        EnglishFallbackRewriter::SelectEnglishDisplayWord(match.word,
+                                                          match.original_word);
+    const auto g_jp_only = ScoreTextWithContext(running_left, jp_core);
+    const double trigger_thr =
+        penalty_config.english_fallback_context_trigger_gru_lp +
+        (match.is_user_word ? 0.5 : 0.0);
+    if (!g_jp_only.has_value() ||
+        static_cast<double>(*g_jp_only) > trigger_thr) {
+      running_left.append(c0.value);
+      ++i;
+      continue;
+    }
+
+    const std::string right_tail =
+        trailing_key + build_right_tail(match.seg_end, 8);
+    const auto g_eng_full =
+        ScoreTextWithContext(running_left, eng_display + right_tail);
+    const auto g_jp_full =
+        ScoreTextWithContext(running_left, jp_core + right_tail);
+    if (!g_eng_full.has_value() || !g_jp_full.has_value()) {
+      running_left.append(c0.value);
+      ++i;
+      continue;
+    }
+
+    const double user_bonus =
+        match.is_user_word ? penalty_config.english_fallback_user_word_bonus
+                           : 0.0;
+    const double advantage =
+        4.0 * static_cast<double>(*g_eng_full - *g_jp_full) + user_bonus -
+        alpha_pen;
+    const double eff_promote_thr =
+        (has_typo_in_span && active_profile == "coding") ? suggest_thr
+                                                         : promote_thr;
+
+    const std::string score_tag =
+        penalty_config.show_gru_score
+            ? absl::StrFormat("ENG-G:%+.2f", advantage)
+            : std::string();
+
+    if (advantage >= eff_promote_thr) {
+      bool applied = false;
+      EnglishFallbackRewriter::ApplyScoreFallbackMatch(
+          request, match, immutable_converter_, /*promote_top1=*/true,
+          /*allow_boundary_change=*/true, score_tag, segments, &applied);
+      any_modified |= applied;
+      const Segment& updated = segments->segment(match.seg_start);
+      const size_t step =
+          updated.candidates_size() > 0
+              ? std::max<size_t>(
+                    1, updated.candidate(0).effective_converted_segment_count())
+              : 1;
+      running_left.append(SegmentTopText(updated));
+      i = match.seg_start + std::min(step, segments->segments_size() - match.seg_start);
+      continue;
+    }
+
+    if (!is_live_conversion && advantage >= suggest_thr) {
+      bool applied = false;
+      EnglishFallbackRewriter::ApplyScoreFallbackMatch(
+          request, match, immutable_converter_, /*promote_top1=*/false,
+          /*allow_boundary_change=*/false, score_tag, segments, &applied);
+      any_modified |= applied;
+    }
+
+    running_left.append(SegmentTopText(segments->segment(i)));
+    ++i;
+  }
+
+  return any_modified;
 }
 
 double GruRewriter::ComputeCandidatePenalty(

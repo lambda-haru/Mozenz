@@ -98,6 +98,65 @@ class EnglishFallbackRewriter : public RewriterInterface {
       const ConversionRequest& request, size_t base_preedit_offset = 0,
       bool respect_fixed_boundaries = true);
 
+  // Result of dictionary matching for Stage-2 score-based English fallback.
+  struct ScoreFallbackMatch {
+    std::string word;           // Raw matched ASCII word from composer spans.
+    std::string original_word;  // Dictionary entry with original casing.
+    size_t seg_start = 0;       // Full segment index in `segments`.
+    size_t seg_end = 0;         // Exclusive full segment index in `segments`.
+    size_t trailing_chars = 0;  // Trailing chars in `seg_end - 1` after word.
+    size_t preedit_chars = 0;   // Preedit chars covered by the English word.
+    bool is_user_word = false;  // True if matched in user English dictionary.
+  };
+
+  // Returns true if `key` contains unresolved Romaji ASCII letters other than
+  // 'w'/'W' (e.g., "めrげ", "あっpぇ", "かcへ"). Such hard structural anomalies
+  // stay strongly protected as English fallbacks, whereas pure-kana, 'w', or
+  // custom-Romaji symbol keys are eligible for neural score verification.
+  static bool IsHardAsciiAnomalyKey(absl::string_view key);
+
+  // Returns true if `word` is registered in `user_english_words` or
+  // `user_english_words.txt`.
+  static bool IsUserEnglishWord(absl::string_view word,
+                                const GruPenaltyConfig& config);
+
+  // Computes the log-prob-equivalent English bias penalty derived from
+  // `config.alphabet_multiplier` (`default` 2.0 -> 1.5, `coding` 1.0 -> 0.0).
+  static double ComputeAlphabetAdvantagePenalty(const GruPenaltyConfig& config);
+
+  // Resolves preferred display casing for a matched English word.
+  static std::string SelectEnglishDisplayWord(absl::string_view raw_word,
+                                              absl::string_view original_word);
+
+  // Finds a dictionary English word starting at full segment index `seg_idx`
+  // within `[seg_idx, max_seg_end)` for Stage-2 context-triggered rescue.
+  // Base dictionary matches require at least `base_min_word_length` characters;
+  // user dictionary matches use `config.english_fallback_min_word_length`.
+  static std::optional<ScoreFallbackMatch> FindEnglishMatchForSpan(
+      const ConversionRequest& request, const Segments& segments,
+      size_t seg_idx, size_t max_seg_end, const GruPenaltyConfig& config,
+      size_t base_min_word_length);
+
+  // Extracts the Japanese text covered by `match` (excluding any trailing
+  // suffix) and the trailing suffix key (if `match.trailing_chars > 0`).
+  static void ExtractMatchJapaneseParts(const Segments& segments,
+                                        const ScoreFallbackMatch& match,
+                                        std::string* out_jp_core,
+                                        std::string* out_trailing_key);
+
+  // Applies a score-verified English fallback match to `segments`.
+  // When `promote_top1` is true and `allow_boundary_change` is true, FREE
+  // multi-segment or trailing-particle spans are merged/split cleanly;
+  // otherwise a candidate (possibly multi-segment via converted_segment_count)
+  // is inserted at index 0 (promote) or index 1 (suggest).
+  // Returns the net change in `segments->segments_size()` (0, negative on
+  // merge, +1 on single-segment split) and sets `*out_modified` when changed.
+  static std::ptrdiff_t ApplyScoreFallbackMatch(
+      const ConversionRequest& request, const ScoreFallbackMatch& match,
+      const ImmutableConverterInterface* immutable_converter,
+      bool promote_top1, bool allow_boundary_change,
+      absl::string_view score_tag, Segments* segments, bool* out_modified);
+
  private:
   void InitBaseDictionary();
   void MaybeUpdateUserDictionary(const GruPenaltyConfig& config,

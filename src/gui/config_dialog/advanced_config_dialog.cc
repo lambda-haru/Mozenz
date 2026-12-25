@@ -983,6 +983,22 @@ void AdvancedConfigDialog::SetupMogruUi() {
         "フォールバック発動コスト閾値 (english_fallback_cost_threshold):"));
     englishFallbackMinWordLengthLabel->setText(QString::fromUtf8(
         "対象最小英単語長 (english_fallback_min_word_length):"));
+    enableEnglishFallbackScoringCheckBox->setText(QString::fromUtf8(
+        "Zenzai / GRU スコアによる誤爆抑制・低コストかな英単語救済を有効にする"));
+    englishFallbackContextTriggerZenzaiLpLabel->setText(QString::fromUtf8(
+        "低コスト救済 Zenzai文脈トリガー lp/文字 (english_fallback_context_trigger_zenzai_lp):"));
+    englishFallbackContextTriggerGruLpLabel->setText(QString::fromUtf8(
+        "低コスト救済 GRU文脈トリガー lp/文字 (english_fallback_context_trigger_gru_lp):"));
+    englishFallbackPromoteMarginLabel->setText(QString::fromUtf8(
+        "通常変換・Zenzai検証 Top-1昇格スコア余裕 (english_fallback_promote_margin):"));
+    englishFallbackSuggestMarginLabel->setText(QString::fromUtf8(
+        "通常変換 Top-2候補提示スコア余裕 (english_fallback_suggest_margin):"));
+    englishFallbackLivePromoteMarginLabel->setText(QString::fromUtf8(
+        "ライブ変換毎打鍵(GRU) Top-1昇格スコア余裕 (english_fallback_live_promote_margin):"));
+    englishFallbackLowCostMinWordLengthLabel->setText(QString::fromUtf8(
+        "低コストかな救済 最小単語長 (english_fallback_low_cost_min_word_length):"));
+    englishFallbackUserWordBonusLabel->setText(QString::fromUtf8(
+        "ユーザー追加英単語スコアボーナス (english_fallback_user_word_bonus):"));
     userEnglishWordsLabel->setText(QString::fromUtf8(
         "ユーザー追加英単語リスト (1行に1単語、またはカンマ区切り):"));
 
@@ -1217,6 +1233,8 @@ void AdvancedConfigDialog::SetupMogruUi() {
                    });
   QObject::connect(enableEnglishFallbackCheckBox, &QCheckBox::toggled, this,
                    [this](bool) { UpdateZenzaiAndLiveUiStates(); });
+  QObject::connect(enableEnglishFallbackScoringCheckBox, &QCheckBox::toggled,
+                   this, [this](bool) { UpdateZenzaiAndLiveUiStates(); });
   QObject::connect(enableTypoCorrectionCheckBox, &QCheckBox::toggled, this,
                    [this](bool) { UpdateZenzaiAndLiveUiStates(); });
   QObject::connect(enableLiveTypoCorrectionCheckBox, &QCheckBox::toggled, this,
@@ -1290,10 +1308,20 @@ void AdvancedConfigDialog::UpdateZenzaiAndLiveUiStates() {
   liveConversionExcludedHiraganaCharactersSpinBox->setEnabled(live_enabled);
 
   const bool en_fallback = enableEnglishFallbackCheckBox->isChecked();
+  const bool en_scoring =
+      en_fallback && enableEnglishFallbackScoringCheckBox->isChecked();
   enableLiveConversionEnglishFallbackCheckBox->setEnabled(live_enabled &&
                                                           en_fallback);
   englishFallbackCostThresholdSpinBox->setEnabled(en_fallback);
   englishFallbackMinWordLengthSpinBox->setEnabled(en_fallback);
+  enableEnglishFallbackScoringCheckBox->setEnabled(en_fallback);
+  englishFallbackContextTriggerZenzaiLpSpinBox->setEnabled(en_scoring);
+  englishFallbackContextTriggerGruLpSpinBox->setEnabled(en_scoring);
+  englishFallbackPromoteMarginSpinBox->setEnabled(en_scoring);
+  englishFallbackSuggestMarginSpinBox->setEnabled(en_scoring);
+  englishFallbackLivePromoteMarginSpinBox->setEnabled(en_scoring && live_enabled);
+  englishFallbackLowCostMinWordLengthSpinBox->setEnabled(en_scoring);
+  englishFallbackUserWordBonusSpinBox->setEnabled(en_scoring);
   userEnglishWordsPlainTextEdit->setEnabled(en_fallback);
 
   const bool typo_on = enableTypoCorrectionCheckBox->isChecked();
@@ -1416,6 +1444,22 @@ void AdvancedConfigDialog::SaveWidgetsToProfile(GruPenaltyConfig* p) const {
   p->enable_english_fallback = enableEnglishFallbackCheckBox->isChecked();
   p->english_fallback_cost_threshold =
       englishFallbackCostThresholdSpinBox->value();
+  p->enable_english_fallback_scoring =
+      enableEnglishFallbackScoringCheckBox->isChecked();
+  p->english_fallback_context_trigger_zenzai_lp =
+      englishFallbackContextTriggerZenzaiLpSpinBox->value();
+  p->english_fallback_context_trigger_gru_lp =
+      englishFallbackContextTriggerGruLpSpinBox->value();
+  p->english_fallback_promote_margin =
+      englishFallbackPromoteMarginSpinBox->value();
+  p->english_fallback_suggest_margin =
+      englishFallbackSuggestMarginSpinBox->value();
+  p->english_fallback_live_promote_margin =
+      englishFallbackLivePromoteMarginSpinBox->value();
+  p->english_fallback_low_cost_min_word_length =
+      englishFallbackLowCostMinWordLengthSpinBox->value();
+  p->english_fallback_user_word_bonus =
+      englishFallbackUserWordBonusSpinBox->value();
   p->enable_online_learning = enableGruOnlineLearningCheckBox->isChecked();
   p->online_learning_mode =
       (gruOnlineLearningModeComboBox->currentIndex() == 1) ? "full"
@@ -1503,6 +1547,14 @@ void AdvancedConfigDialog::PopulateWidgetsFromProfile(
   gruUserHistoryBonusSpinBox->blockSignals(true);
   enableEnglishFallbackCheckBox->blockSignals(true);
   englishFallbackCostThresholdSpinBox->blockSignals(true);
+  enableEnglishFallbackScoringCheckBox->blockSignals(true);
+  englishFallbackContextTriggerZenzaiLpSpinBox->blockSignals(true);
+  englishFallbackContextTriggerGruLpSpinBox->blockSignals(true);
+  englishFallbackPromoteMarginSpinBox->blockSignals(true);
+  englishFallbackSuggestMarginSpinBox->blockSignals(true);
+  englishFallbackLivePromoteMarginSpinBox->blockSignals(true);
+  englishFallbackLowCostMinWordLengthSpinBox->blockSignals(true);
+  englishFallbackUserWordBonusSpinBox->blockSignals(true);
   userEnglishWordsPlainTextEdit->blockSignals(true);
   enableTypoCorrectionCheckBox->blockSignals(true);
   enableLiveTypoCorrectionCheckBox->blockSignals(true);
@@ -1560,6 +1612,22 @@ void AdvancedConfigDialog::PopulateWidgetsFromProfile(
   enableEnglishFallbackCheckBox->setChecked(p.enable_english_fallback);
   englishFallbackCostThresholdSpinBox->setValue(
       p.english_fallback_cost_threshold);
+  enableEnglishFallbackScoringCheckBox->setChecked(
+      p.enable_english_fallback_scoring);
+  englishFallbackContextTriggerZenzaiLpSpinBox->setValue(
+      p.english_fallback_context_trigger_zenzai_lp);
+  englishFallbackContextTriggerGruLpSpinBox->setValue(
+      p.english_fallback_context_trigger_gru_lp);
+  englishFallbackPromoteMarginSpinBox->setValue(
+      p.english_fallback_promote_margin);
+  englishFallbackSuggestMarginSpinBox->setValue(
+      p.english_fallback_suggest_margin);
+  englishFallbackLivePromoteMarginSpinBox->setValue(
+      p.english_fallback_live_promote_margin);
+  englishFallbackLowCostMinWordLengthSpinBox->setValue(
+      std::clamp<int>(p.english_fallback_low_cost_min_word_length, 1, 20));
+  englishFallbackUserWordBonusSpinBox->setValue(
+      p.english_fallback_user_word_bonus);
   userEnglishWordsPlainTextEdit->setPlainText(
       QString::fromUtf8(FormatUserEnglishWords(p.user_english_words).c_str()));
 
@@ -1678,6 +1746,14 @@ void AdvancedConfigDialog::PopulateWidgetsFromProfile(
   gruUserHistoryBonusSpinBox->blockSignals(false);
   enableEnglishFallbackCheckBox->blockSignals(false);
   englishFallbackCostThresholdSpinBox->blockSignals(false);
+  enableEnglishFallbackScoringCheckBox->blockSignals(false);
+  englishFallbackContextTriggerZenzaiLpSpinBox->blockSignals(false);
+  englishFallbackContextTriggerGruLpSpinBox->blockSignals(false);
+  englishFallbackPromoteMarginSpinBox->blockSignals(false);
+  englishFallbackSuggestMarginSpinBox->blockSignals(false);
+  englishFallbackLivePromoteMarginSpinBox->blockSignals(false);
+  englishFallbackLowCostMinWordLengthSpinBox->blockSignals(false);
+  englishFallbackUserWordBonusSpinBox->blockSignals(false);
   userEnglishWordsPlainTextEdit->blockSignals(false);
   enableTypoCorrectionCheckBox->blockSignals(false);
   enableLiveTypoCorrectionCheckBox->blockSignals(false);

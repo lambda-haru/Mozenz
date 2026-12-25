@@ -1003,7 +1003,9 @@ ZenzaiScoreResult LlamaZenzaiEngine::ScoreCandidates(
 
   ZenzaiScoreResult result;
   result.log_probs.assign(req.candidates.size(), std::nullopt);
-  if (req.prompt.reading_hiragana.empty() || req.candidates.empty()) {
+  if ((!req.raw_prompt_override.has_value() &&
+       req.prompt.reading_hiragana.empty()) ||
+      req.candidates.empty()) {
     return result;
   }
 
@@ -1013,7 +1015,9 @@ ZenzaiScoreResult LlamaZenzaiEngine::ScoreCandidates(
     return result;
   }
 
-  const std::string prompt_str = BuildZenzaiPrompt(req.prompt);
+  const std::string prompt_str = req.raw_prompt_override.has_value()
+                                     ? *req.raw_prompt_override
+                                     : BuildZenzaiPrompt(req.prompt);
   std::vector<int32_t> prompt_tokens =
       TokenizeLocked(prompt_str, /*add_special=*/true, /*parse_special=*/true);
   if (prompt_tokens.empty()) {
@@ -1023,10 +1027,16 @@ ZenzaiScoreResult LlamaZenzaiEngine::ScoreCandidates(
   const size_t max_prompt_tokens =
       static_cast<size_t>(std::max<int32_t>(32, n_ctx_ - 64));
   if (prompt_tokens.size() > max_prompt_tokens) {
-    PromptInput trimmed = req.prompt;
-    trimmed.left_context.clear();
-    trimmed.right_context.clear();
-    prompt_tokens = TokenizeLocked(BuildZenzaiPrompt(trimmed), true, true);
+    if (req.raw_prompt_override.has_value()) {
+      prompt_tokens.erase(
+          prompt_tokens.begin() + 1,
+          prompt_tokens.end() - static_cast<std::ptrdiff_t>(max_prompt_tokens - 1));
+    } else {
+      PromptInput trimmed = req.prompt;
+      trimmed.left_context.clear();
+      trimmed.right_context.clear();
+      prompt_tokens = TokenizeLocked(BuildZenzaiPrompt(trimmed), true, true);
+    }
     if (prompt_tokens.empty() ||
         prompt_tokens.size() >= static_cast<size_t>(n_ctx_ - 8)) {
       return result;
@@ -1055,7 +1065,7 @@ ZenzaiScoreResult LlamaZenzaiEngine::ScoreCandidates(
     });
   }
 
-  const bool has_eog = !eog_tokens_.empty();
+  const bool has_eog = req.include_eos && !eog_tokens_.empty();
   const auto deadline =
       req.timeout_ms > 0
           ? start_tp + std::chrono::milliseconds(req.timeout_ms)

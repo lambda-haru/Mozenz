@@ -44,6 +44,7 @@
 #include "absl/container/flat_hash_set.h"
 #include "absl/log/log.h"
 #include "absl/strings/ascii.h"
+#include "absl/strings/match.h"
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
 #include "absl/time/clock.h"
@@ -935,6 +936,7 @@ void EnglishFallbackRewriter::AddEnglishCandidates(
     add_if_new(lower);
   }
 
+  const bool hard_ascii_anomaly = IsHardAsciiAnomalyKey(key);
   int32_t cost = 6000;
   for (const auto& val : candidates) {
     converter::Candidate* cand = segment->add_candidate();
@@ -951,6 +953,9 @@ void EnglishFallbackRewriter::AddEnglishCandidates(
     cand->attributes = converter::Attribute::NO_VARIANTS_EXPANSION |
                        converter::Attribute::DISABLE_RESCORING |
                        converter::Attribute::ENGLISH;
+    if (!hard_ascii_anomaly) {
+      cand->attributes |= converter::Attribute::NO_HISTORY_LEARNING;
+    }
     cost += 100;
   }
 }
@@ -1763,6 +1768,492 @@ bool EnglishFallbackRewriter::Rewrite(const ConversionRequest& request,
   }
 
   return modified;
+}
+
+bool EnglishFallbackRewriter::IsHardAsciiAnomalyKey(absl::string_view key) {
+  for (unsigned char ch : key) {
+    if (absl::ascii_isalpha(ch) && ch != 'w' && ch != 'W') {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool EnglishFallbackRewriter::IsUserEnglishWord(
+    absl::string_view word, const GruPenaltyConfig& config) {
+  if (word.empty()) {
+    return false;
+  }
+  EnsureSharedDictionaryUpToDate(config);
+  DictionaryState* state = GetSharedDictionaryState();
+  absl::MutexLock lock(state->mutex);
+  return state->user_dict.HasWord(word);
+}
+
+double EnglishFallbackRewriter::ComputeAlphabetAdvantagePenalty(
+    const GruPenaltyConfig& config) {
+  return std::max(0.0, config.alphabet_multiplier - 1.0) * 1.5;
+}
+
+std::string EnglishFallbackRewriter::SelectEnglishDisplayWord(
+    absl::string_view raw_word, absl::string_view original_word) {
+  auto has_upper = [](absl::string_view s) {
+    for (unsigned char ch : s) {
+      if (absl::ascii_isupper(ch)) return true;
+    }
+    return false;
+  };
+  if (has_upper(raw_word)) {
+    return std::string(raw_word);
+  }
+  if (!original_word.empty() && has_upper(original_word)) {
+    return std::string(original_word);
+  }
+  return std::string(raw_word);
+}
+
+std::optional<EnglishFallbackRewriter::ScoreFallbackMatch>
+EnglishFallbackRewriter::FindEnglishMatchForSpan(
+    const ConversionRequest& request, const Segments& segments,
+    size_t seg_idx, size_t max_seg_end, const GruPenaltyConfig& config,
+    size_t base_min_word_length) {
+  if (!config.enable_english_fallback ||
+      request.request_type() != ConversionRequest::CONVERSION ||
+      request.config().preedit_method() == config::Config::KANA) {
+    return std::nullopt;
+  }
+  const size_t hist_size = segments.history_segments_size();
+  const size_t clamped_end = std::min(max_seg_end, segments.segments_size());
+  if (seg_idx < hist_size || seg_idx >= clamped_end) {
+    return std::nullopt;
+  }
+
+  const std::vector<composer::ChunkSpan> spans =
+      request.composer().GetChunkSpans();
+  if (spans.empty()) {
+    return std::nullopt;
+  }
+
+  EnsureSharedDictionaryUpToDate(config);
+  DictionaryState* state = GetSharedDictionaryState();
+
+  const size_t base_preedit_offset = request.options().base_preedit_offset;
+  size_t seg_preedit_offset = base_preedit_offset;
+  for (size_t i = hist_size; i < seg_idx; ++i) {
+    seg_preedit_offset += Util::CharsLen(segments.segment(i).key());
+  }
+  size_t max_span_preedit_end = seg_preedit_offset;
+  for (size_t i = seg_idx; i < clamped_end; ++i) {
+    if (segments.segment(i).segment_type() == Segment::FIXED_VALUE) {
+      break;
+    }
+    max_span_preedit_end += Util::CharsLen(segments.segment(i).key());
+  }
+  if (max_span_preedit_end <= seg_preedit_offset) {
+    return std::nullopt;
+  }
+
+  const size_t user_min_len =
+      ClampMinWordLength(config.english_fallback_min_word_length);
+  const size_t eff_base_min_len =
+      std::max(user_min_len, ClampMinWordLength(
+                                 static_cast<int32_t>(base_min_word_length)));
+
+  auto match_at_offset = [&](size_t offset,
+                             const dictionary::EnglishDictionary& base_dict,
+                             const dictionary::EnglishDictionary& user_dict,
+                             std::string* out_word, std::string* out_orig,
+                             size_t* out_preedit_chars,
+                             bool* out_is_user) -> bool {
+    if (offset >= max_span_preedit_end) {
+      return false;
+    }
+    size_t start_idx = spans.size();
+    size_t start_raw_in_chunk = 0;
+    for (size_t i = 0; i < spans.size(); ++i) {
+      if (spans[i].preedit_start == offset) {
+        start_idx = i;
+        break;
+      }
+      if (spans[i].preedit_start < offset &&
+          offset < spans[i].preedit_start + spans[i].preedit_len) {
+        if (!spans[i].is_romaji && spans[i].preedit_len == spans[i].raw_len) {
+          start_idx = i;
+          start_raw_in_chunk = offset - spans[i].preedit_start;
+          break;
+        }
+        return false;
+      }
+      if (spans[i].preedit_start > offset) {
+        return false;
+      }
+    }
+    if (start_idx == spans.size() || spans[start_idx].raw_len == 0 ||
+        start_raw_in_chunk >= spans[start_idx].raw_len) {
+      return false;
+    }
+
+    std::string remaining_raw;
+    size_t end_span_idx = start_idx;
+    for (size_t i = start_idx; i < spans.size(); ++i) {
+      if (spans[i].preedit_start + spans[i].preedit_len >
+          max_span_preedit_end) {
+        break;
+      }
+      if (i > start_idx && spans[i].raw_len == 0 && spans[i].preedit_len > 0) {
+        break;
+      }
+      if (i == start_idx && start_raw_in_chunk > 0) {
+        remaining_raw.append(
+            absl::string_view(spans[i].raw).substr(start_raw_in_chunk));
+      } else {
+        remaining_raw.append(spans[i].raw);
+      }
+      end_span_idx = i + 1;
+    }
+    const size_t min_possible = std::min(user_min_len, eff_base_min_len);
+    if (remaining_raw.size() < min_possible) {
+      return false;
+    }
+
+    const size_t start_raw_pos =
+        spans[start_idx].raw_start + start_raw_in_chunk;
+    absl::string_view search_raw = remaining_raw;
+    while (search_raw.size() >= min_possible) {
+      std::string user_orig;
+      const size_t user_len =
+          user_dict.LongestPrefixMatch(search_raw, user_min_len, &user_orig);
+      std::string base_orig;
+      const size_t base_len = base_dict.LongestPrefixMatch(
+          search_raw, eff_base_min_len, &base_orig);
+      size_t matched_raw_len = 0;
+      std::string orig_word;
+      bool is_user = false;
+      if (user_len >= base_len && user_len > 0) {
+        matched_raw_len = user_len;
+        orig_word = std::move(user_orig);
+        is_user = true;
+      } else if (base_len > 0) {
+        matched_raw_len = base_len;
+        orig_word = std::move(base_orig);
+        is_user = false;
+      } else {
+        return false;
+      }
+
+      const size_t target_raw_end = start_raw_pos + matched_raw_len;
+      bool split_inside_romaji = false;
+      for (size_t j = start_idx; j < end_span_idx; ++j) {
+        const size_t chunk_raw_end = spans[j].raw_start + spans[j].raw_len;
+        if (chunk_raw_end < target_raw_end) {
+          continue;
+        }
+        size_t end_preedit_pos = 0;
+        if (chunk_raw_end == target_raw_end) {
+          end_preedit_pos = spans[j].preedit_start + spans[j].preedit_len;
+        } else if (!spans[j].is_romaji &&
+                   spans[j].preedit_len == spans[j].raw_len) {
+          end_preedit_pos =
+              spans[j].preedit_start + (target_raw_end - spans[j].raw_start);
+        } else {
+          split_inside_romaji = true;
+          break;
+        }
+        if (end_preedit_pos <= offset) {
+          return false;
+        }
+        *out_word = std::string(search_raw.substr(0, matched_raw_len));
+        *out_orig = std::move(orig_word);
+        *out_preedit_chars = end_preedit_pos - offset;
+        *out_is_user = is_user;
+        return true;
+      }
+      if (!split_inside_romaji) {
+        return false;
+      }
+      search_raw = search_raw.substr(0, matched_raw_len - 1);
+    }
+    return false;
+  };
+
+  std::string matched_word;
+  std::string matched_orig;
+  size_t matched_preedit_chars = 0;
+  bool is_user_word = false;
+  {
+    absl::MutexLock lock(state->mutex);
+    if (!match_at_offset(seg_preedit_offset, state->base_dict, state->user_dict,
+                         &matched_word, &matched_orig, &matched_preedit_chars,
+                         &is_user_word)) {
+      return std::nullopt;
+    }
+    // Lookahead suppression: do not steal leading chars of a strictly longer
+    // English word starting inside this span.
+    for (size_t q = seg_preedit_offset + 1;
+         q < seg_preedit_offset + matched_preedit_chars; ++q) {
+      std::string next_w;
+      std::string next_o;
+      size_t next_p = 0;
+      bool next_u = false;
+      if (match_at_offset(q, state->base_dict, state->user_dict, &next_w,
+                          &next_o, &next_p, &next_u) &&
+          next_w.size() > matched_word.size()) {
+        return std::nullopt;
+      }
+    }
+  }
+
+  bool has_alpha = false;
+  for (unsigned char ch : matched_word) {
+    if (absl::ascii_isalpha(ch)) {
+      has_alpha = true;
+      break;
+    }
+  }
+  if (!has_alpha) {
+    return std::nullopt;
+  }
+
+  // Map `matched_preedit_chars` onto segments `[seg_idx, match_end)`.
+  size_t acc_chars = 0;
+  size_t match_end = seg_idx;
+  while (match_end < clamped_end && acc_chars < matched_preedit_chars) {
+    const Segment& s = segments.segment(match_end);
+    if (s.segment_type() == Segment::FIXED_VALUE) {
+      return std::nullopt;
+    }
+    acc_chars += Util::CharsLen(s.key());
+    ++match_end;
+  }
+  if (acc_chars < matched_preedit_chars || match_end <= seg_idx) {
+    return std::nullopt;
+  }
+  const size_t trailing_chars = acc_chars - matched_preedit_chars;
+  const size_t last_seg_len = Util::CharsLen(segments.segment(match_end - 1).key());
+  if (trailing_chars >= last_seg_len) {
+    return std::nullopt;
+  }
+
+  ScoreFallbackMatch out;
+  out.word = std::move(matched_word);
+  out.original_word = std::move(matched_orig);
+  out.seg_start = seg_idx;
+  out.seg_end = match_end;
+  out.trailing_chars = trailing_chars;
+  out.preedit_chars = matched_preedit_chars;
+  out.is_user_word = is_user_word;
+  return out;
+}
+
+void EnglishFallbackRewriter::ExtractMatchJapaneseParts(
+    const Segments& segments, const ScoreFallbackMatch& match,
+    std::string* out_jp_core, std::string* out_trailing_key) {
+  if (out_jp_core != nullptr) out_jp_core->clear();
+  if (out_trailing_key != nullptr) out_trailing_key->clear();
+  if (match.seg_start >= match.seg_end ||
+      match.seg_end > segments.segments_size()) {
+    return;
+  }
+
+  std::string jp_full;
+  for (size_t i = match.seg_start; i < match.seg_end; ++i) {
+    const Segment& seg = segments.segment(i);
+    jp_full.append(seg.candidates_size() > 0 ? seg.candidate(0).value
+                                             : std::string(seg.key()));
+  }
+
+  if (match.trailing_chars == 0) {
+    if (out_jp_core != nullptr) *out_jp_core = std::move(jp_full);
+    return;
+  }
+
+  const Segment& last_seg = segments.segment(match.seg_end - 1);
+  const size_t last_key_len = Util::CharsLen(last_seg.key());
+  const size_t used_chars =
+      last_key_len > match.trailing_chars ? (last_key_len - match.trailing_chars) : 0;
+  const std::string trailing = std::string(
+      Util::Utf8SubString(last_seg.key(), used_chars, match.trailing_chars));
+  if (out_trailing_key != nullptr) {
+    *out_trailing_key = trailing;
+  }
+
+  if (out_jp_core != nullptr) {
+    if (!trailing.empty() && absl::EndsWith(jp_full, trailing) &&
+        jp_full.size() > trailing.size()) {
+      *out_jp_core = jp_full.substr(0, jp_full.size() - trailing.size());
+    } else {
+      // Fallback: strip trailing_chars UTF-8 characters from jp_full if possible.
+      const size_t full_chars = Util::CharsLen(jp_full);
+      if (full_chars > match.trailing_chars) {
+        *out_jp_core = std::string(
+            Util::Utf8SubString(jp_full, 0, full_chars - match.trailing_chars));
+      } else {
+        *out_jp_core = std::move(jp_full);
+      }
+    }
+  }
+}
+
+std::ptrdiff_t EnglishFallbackRewriter::ApplyScoreFallbackMatch(
+    const ConversionRequest& request, const ScoreFallbackMatch& match,
+    const ImmutableConverterInterface* immutable_converter,
+    bool promote_top1, bool allow_boundary_change,
+    absl::string_view score_tag, Segments* segments, bool* out_modified) {
+  if (out_modified != nullptr) *out_modified = false;
+  if (segments == nullptr || match.seg_start >= match.seg_end ||
+      match.seg_end > segments->segments_size()) {
+    return 0;
+  }
+
+  const size_t span_count = match.seg_end - match.seg_start;
+  const std::string display_word =
+      SelectEnglishDisplayWord(match.word, match.original_word);
+  std::string jp_core;
+  std::string trailing_key;
+  ExtractMatchJapaneseParts(*segments, match, &jp_core, &trailing_key);
+
+  bool all_free = true;
+  std::string full_span_key;
+  for (size_t i = match.seg_start; i < match.seg_end; ++i) {
+    const Segment& s = segments->segment(i);
+    if (s.segment_type() != Segment::FREE) {
+      all_free = false;
+    }
+    full_span_key.append(s.key());
+  }
+
+  const Segment& first_seg = segments->segment(match.seg_start);
+  const Segment& last_seg = segments->segment(match.seg_end - 1);
+  const uint16_t fallback_lid =
+      first_seg.candidates_size() > 0 ? first_seg.candidate(0).lid : 0;
+  const uint16_t fallback_rid =
+      last_seg.candidates_size() > 0 ? last_seg.candidate(0).rid : 0;
+  const int32_t base_cost =
+      first_seg.candidates_size() > 0 ? first_seg.candidate(0).cost : 6000;
+
+  auto make_eng_cand = [&](const std::string& key, const std::string& value,
+                           size_t conv_seg_count) {
+    converter::Candidate cand;
+    cand.key = key;
+    cand.content_key = key;
+    cand.value = value;
+    cand.content_value = value;
+    cand.cost = base_cost;
+    cand.wcost = std::max(0, base_cost - 1000);
+    cand.structure_cost = 1000;
+    cand.lid = fallback_lid;
+    cand.rid = fallback_rid;
+    cand.converted_segment_count = conv_seg_count;
+    cand.attributes = converter::Attribute::ENGLISH |
+                      converter::Attribute::NO_VARIANTS_EXPANSION |
+                      converter::Attribute::NO_HISTORY_LEARNING |
+                      converter::Attribute::CONTEXT_SENSITIVE;
+    if (!score_tag.empty()) {
+      cand.description = std::string(score_tag);
+    }
+    return cand;
+  };
+
+  // Promote with boundary merge/split when allowed and all segments are FREE.
+  if (promote_top1 && allow_boundary_change && all_free &&
+      (span_count > 1 || match.trailing_chars > 0)) {
+    const size_t hist_size = segments->history_segments_size();
+    size_t preedit_offset = request.options().base_preedit_offset;
+    for (size_t i = hist_size; i < match.seg_start; ++i) {
+      preedit_offset += Util::CharsLen(segments->segment(i).key());
+    }
+
+    std::string eng_key;
+    for (size_t i = match.seg_start; i + 1 < match.seg_end; ++i) {
+      eng_key.append(segments->segment(i).key());
+    }
+    const size_t last_len = Util::CharsLen(last_seg.key());
+    const size_t used_last =
+        last_len > match.trailing_chars ? (last_len - match.trailing_chars) : 0;
+    eng_key.append(
+        std::string(Util::Utf8SubString(last_seg.key(), 0, used_last)));
+
+    std::string concat_jp;
+    for (size_t i = match.seg_start; i < match.seg_end; ++i) {
+      const Segment& s = segments->segment(i);
+      concat_jp.append(s.candidates_size() > 0 ? s.candidate(0).value
+                                               : std::string(s.key()));
+    }
+
+    const size_t before_size = segments->segments_size();
+    Segment* seg = segments->mutable_segment(match.seg_start);
+    seg->set_key(eng_key);
+    seg->clear_candidates();
+    seg->clear_meta_candidates();
+    *seg->add_candidate() = make_eng_cand(eng_key, display_word, 1);
+    const std::string lower = absl::AsciiStrToLower(display_word);
+    if (!lower.empty() && lower != display_word) {
+      *seg->add_candidate() = make_eng_cand(eng_key, lower, 1);
+    }
+    AppendJapaneseFallbackCandidates(
+        request, eng_key, preedit_offset,
+        match.trailing_chars == 0 ? concat_jp : jp_core, fallback_lid,
+        fallback_rid, immutable_converter, seg);
+
+    if (match.trailing_chars == 0) {
+      if (span_count > 1) {
+        segments->erase_segments(match.seg_start + 1, span_count - 1);
+      }
+    } else {
+      Segment* extra_seg = nullptr;
+      if (span_count == 1) {
+        extra_seg = segments->insert_segment(match.seg_start + 1);
+      } else {
+        if (span_count > 2) {
+          segments->erase_segments(match.seg_start + 1, span_count - 2);
+        }
+        extra_seg = segments->mutable_segment(match.seg_start + 1);
+      }
+      PopulateExtraSegmentCandidates(
+          request, trailing_key, preedit_offset + match.preedit_chars,
+          fallback_lid, fallback_rid, immutable_converter, extra_seg);
+    }
+
+    if (out_modified != nullptr) *out_modified = true;
+    return static_cast<std::ptrdiff_t>(segments->segments_size()) -
+           static_cast<std::ptrdiff_t>(before_size);
+  }
+
+  // In-place candidate insertion (single segment, Top-2 suggestion, or non-FREE
+  // span candidate preserving existing boundaries).
+  Segment* seg = segments->mutable_segment(match.seg_start);
+  const std::string cand_val =
+      trailing_key.empty() ? display_word : (display_word + trailing_key);
+  const int target_pos = promote_top1 ? 0 : std::min<int>(1, static_cast<int>(seg->candidates_size()));
+
+  // Check if an identical candidate already exists.
+  for (size_t ci = 0; ci < seg->candidates_size(); ++ci) {
+    if (seg->candidate(ci).value == cand_val &&
+        seg->candidate(ci).effective_converted_segment_count() == span_count) {
+      if (static_cast<int>(ci) != target_pos) {
+        seg->move_candidate(static_cast<int>(ci), target_pos);
+        if (out_modified != nullptr) *out_modified = true;
+      }
+      if (!score_tag.empty()) {
+        Segment::Candidate* c = seg->mutable_candidate(target_pos);
+        if (c->description.empty()) {
+          c->description = std::string(score_tag);
+        } else if (c->description.find(score_tag) == std::string::npos) {
+          c->description.append(" ").append(score_tag.data(), score_tag.size());
+        }
+      }
+      return 0;
+    }
+  }
+
+  const converter::Candidate new_cand =
+      make_eng_cand(full_span_key, cand_val, span_count);
+  Segment::Candidate* ins = seg->insert_candidate(target_pos);
+  if (ins != nullptr) {
+    *ins = new_cand;
+    if (out_modified != nullptr) *out_modified = true;
+  }
+  return 0;
 }
 
 }  // namespace mozc

@@ -80,6 +80,11 @@ struct ZenzaiScoreRequest {
   const PersonalNgramModel* personal_ngram = nullptr;
   float personalization_scale = 2.0f;
   int32_t timeout_ms = 500;
+  // Optional raw prompt string bypassing BuildZenzaiPrompt(prompt) (e.g., for
+  // reading-independent context LM scoring).
+  std::optional<std::string> raw_prompt_override;
+  // Whether to include EOS token probability at the end of each candidate.
+  bool include_eos = true;
 };
 
 struct ZenzaiScoreResult {

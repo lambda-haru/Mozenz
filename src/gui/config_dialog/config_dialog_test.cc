@@ -293,6 +293,78 @@ TEST_F(ConfigDialogUiTest,
   EXPECT_EQ(finalized.typo_custom_yoon_keys, "y");
 }
 
+TEST_F(ConfigDialogUiTest, AdvancedEnglishFallbackScoringControlsRoundTrip) {
+  int argc = 1;
+  char arg0[] = "config_dialog_test";
+  char* argv[] = {arg0, nullptr};
+  auto app = GuiUtil::InitQt(argc, argv);
+
+  GruPenaltyConfig base;
+  base.enable_english_fallback = true;
+  base.enable_english_fallback_scoring = true;
+  base.english_fallback_promote_margin = 2.5;
+  base.english_fallback_suggest_margin = 0.5;
+  base.english_fallback_live_promote_margin = 4.5;
+  base.english_fallback_low_cost_min_word_length = 4;
+  base.english_fallback_user_word_bonus = 3.0;
+  ConfigDialogState state;
+  LoadGruConfigIntoState(base, &state);
+  AdvancedConfigDialog adv(&state, nullptr, nullptr);
+  adv.show();
+  QApplication::processEvents();
+  auto* scoring_cb =
+      adv.findChild<QCheckBox*>("enableEnglishFallbackScoringCheckBox");
+  auto* zenz_lp_sb = adv.findChild<QDoubleSpinBox*>(
+      "englishFallbackContextTriggerZenzaiLpSpinBox");
+  auto* gru_lp_sb = adv.findChild<QDoubleSpinBox*>(
+      "englishFallbackContextTriggerGruLpSpinBox");
+  auto* promote_sb =
+      adv.findChild<QDoubleSpinBox*>("englishFallbackPromoteMarginSpinBox");
+  auto* suggest_sb =
+      adv.findChild<QDoubleSpinBox*>("englishFallbackSuggestMarginSpinBox");
+  auto* live_promote_sb =
+      adv.findChild<QDoubleSpinBox*>("englishFallbackLivePromoteMarginSpinBox");
+  auto* low_cost_len_sb =
+      adv.findChild<QSpinBox*>("englishFallbackLowCostMinWordLengthSpinBox");
+  auto* user_bonus_sb =
+      adv.findChild<QDoubleSpinBox*>("englishFallbackUserWordBonusSpinBox");
+
+  ASSERT_NE(scoring_cb, nullptr);
+  ASSERT_NE(zenz_lp_sb, nullptr);
+  ASSERT_NE(gru_lp_sb, nullptr);
+  ASSERT_NE(promote_sb, nullptr);
+  ASSERT_NE(suggest_sb, nullptr);
+  ASSERT_NE(live_promote_sb, nullptr);
+  ASSERT_NE(low_cost_len_sb, nullptr);
+  ASSERT_NE(user_bonus_sb, nullptr);
+
+  EXPECT_TRUE(scoring_cb->isChecked());
+  zenz_lp_sb->setValue(-1.10);
+  gru_lp_sb->setValue(-4.75);
+  promote_sb->setValue(3.00);
+  suggest_sb->setValue(0.75);
+  live_promote_sb->setValue(5.25);
+  low_cost_len_sb->setValue(5);
+  user_bonus_sb->setValue(4.00);
+
+  auto* adv_box = adv.findChild<QDialogButtonBox*>("configDialogButtonBox");
+  ASSERT_NE(adv_box, nullptr);
+  QPushButton* adv_ok = adv_box->button(QDialogButtonBox::Ok);
+  ASSERT_NE(adv_ok, nullptr);
+  adv_ok->click();
+  QApplication::processEvents();
+
+  const GruPenaltyConfig finalized = FinalizeRootGruConfig(state);
+  EXPECT_TRUE(finalized.enable_english_fallback_scoring);
+  EXPECT_DOUBLE_EQ(finalized.english_fallback_context_trigger_zenzai_lp, -1.10);
+  EXPECT_DOUBLE_EQ(finalized.english_fallback_context_trigger_gru_lp, -4.75);
+  EXPECT_DOUBLE_EQ(finalized.english_fallback_promote_margin, 3.00);
+  EXPECT_DOUBLE_EQ(finalized.english_fallback_suggest_margin, 0.75);
+  EXPECT_DOUBLE_EQ(finalized.english_fallback_live_promote_margin, 5.25);
+  EXPECT_EQ(finalized.english_fallback_low_cost_min_word_length, 5);
+  EXPECT_DOUBLE_EQ(finalized.english_fallback_user_word_bonus, 4.00);
+}
+
 TEST_F(ConfigDialogUiTest,
        ComputeTierSyncsAllProfilesAndAdvancedApplyTracksDirtyCleanly) {
   int argc = 1;

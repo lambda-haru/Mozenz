@@ -183,6 +183,11 @@ class GruRewriter : public RewriterInterface {
       absl::string_view prefix_context,
       const std::vector<std::string>& candidates) const;
 
+  // Scores `text` with normalized per-character GRU log-probability conditioned
+  // on `prefix_context`. Returns std::nullopt if the GRU model is not loaded.
+  std::optional<float> ScoreTextWithContext(absl::string_view prefix_context,
+                                            absl::string_view text) const;
+
   double ComputeCandidatePenalty(const Segment::Candidate& cand) const;
   static double ComputeCandidatePenalty(const Segment::Candidate& cand,
                                         const GruPenaltyConfig& config);
@@ -246,6 +251,13 @@ class GruRewriter : public RewriterInterface {
       size_t focused_seg_idx = static_cast<size_t>(-1),
       int focused_cand_idx = 0,
       size_t end_seg_idx = static_cast<size_t>(-1)) const;
+
+  bool ApplyGruEnglishFallbackScoring(const ConversionRequest& request,
+                                      const GruPenaltyConfig& penalty_config,
+                                      bool is_live_conversion,
+                                      const std::string& hist_prefix,
+                                      const std::string& active_profile,
+                                      Segments* segments) const;
 
   bool RerankSegmentsWithBeamSearch(
       Segments* segments,

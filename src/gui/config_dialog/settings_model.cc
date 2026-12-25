@@ -420,6 +420,18 @@ GruPenaltyConfig FinalizeRootGruConfig(const ConfigDialogState& state) {
     cfg.user_history_bonus = def.user_history_bonus;
     cfg.enable_english_fallback = def.enable_english_fallback;
     cfg.english_fallback_cost_threshold = def.english_fallback_cost_threshold;
+    cfg.enable_english_fallback_scoring = def.enable_english_fallback_scoring;
+    cfg.english_fallback_context_trigger_zenzai_lp =
+        def.english_fallback_context_trigger_zenzai_lp;
+    cfg.english_fallback_context_trigger_gru_lp =
+        def.english_fallback_context_trigger_gru_lp;
+    cfg.english_fallback_promote_margin = def.english_fallback_promote_margin;
+    cfg.english_fallback_suggest_margin = def.english_fallback_suggest_margin;
+    cfg.english_fallback_live_promote_margin =
+        def.english_fallback_live_promote_margin;
+    cfg.english_fallback_low_cost_min_word_length =
+        def.english_fallback_low_cost_min_word_length;
+    cfg.english_fallback_user_word_bonus = def.english_fallback_user_word_bonus;
     cfg.user_english_words = def.user_english_words;
     cfg.enable_online_learning = def.enable_online_learning;
     cfg.online_learning_mode = def.online_learning_mode;

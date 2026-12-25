@@ -90,6 +90,14 @@ struct GruPenaltyConfig {
   double english_fallback_cost_threshold = 15000.0;
   int32_t english_fallback_min_word_length = 3;
   bool enable_live_conversion_english_fallback = true;
+  bool enable_english_fallback_scoring = true;
+  double english_fallback_context_trigger_zenzai_lp = -0.85;
+  double english_fallback_context_trigger_gru_lp = -4.5;
+  double english_fallback_promote_margin = 2.5;
+  double english_fallback_suggest_margin = 0.5;
+  double english_fallback_live_promote_margin = 4.5;
+  int32_t english_fallback_low_cost_min_word_length = 4;
+  double english_fallback_user_word_bonus = 3.0;
   std::vector<std::string> user_english_words;
   bool enable_conversion_stats = true;
   std::string conversion_stats_path = "";

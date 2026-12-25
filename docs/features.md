@@ -70,12 +70,17 @@ Mozenz は、Mozc 本体の形態素解析（Viterbi）に加え、**Zenzai（`z
 
 ---
 
-## 4. 英語自動フォールバック
+## 4. 英語自動フォールバック（Zenzai / GRU スコア統合）
 
-- **英単語の自動復元**: 日本語ローマ字入力のまま英単語を打って変換コストが閾値以上（`english_fallback_cost_threshold = 15000.0`, 最小単語長 `english_fallback_min_word_length = 3`）になった場合、内蔵の英単語辞書（`google-10000-english.txt`、外部ファイル利用可）から最長一致で英単語候補を生成し、必要に応じて文節の統合・分割を行います（例: `mergesuru` → `merge` + `する`）。
+- **構造異常時の英単語自動復元**: 日本語ローマ字入力のまま英単語を打って未変換 ASCII が残った場合や変換コストが閾値以上（`english_fallback_cost_threshold = 15000.0`, 最小単語長 `english_fallback_min_word_length = 3`）になった場合、内蔵の英単語辞書（`google-10000-english.txt`、外部ファイル利用可）から最長一致で英単語候補を生成し、必要に応じて文節の統合・分割を行います（例: `mergesuru` → `merge` + `する`）。
+- **Zenzai / GRU スコアによる誤爆抑制 & 低コストかな英単語救済**（`enable_english_fallback_scoring = true`）:
+  - **誤爆抑制**: 未変換 ASCII 残留のような強い構造異常は英語優先を維持しつつ、純かな成立・`w` 境界・カスタムローマ字記号などの曖昧なフォールバックは、読みなし文脈 Zenzai プロンプト（`[meta]\uEE02left\uEE07right\uEE01`）と GRU 文字 LM のハイブリッドスコアで検証し、日本語が自然であれば日本語候補へ戻します。
+  - **低コストかな英単語の文脈救済（Stage 2）**: `code`（`こで`）・`note`（`のて`）・`mode`（`もで`）のように低コストな日本語かなとして成立してしまう英単語（デフォルト 4 文字以上、`english_fallback_low_cost_min_word_length = 4`）でも、日本語変換の文脈スコアが閾値以下になった文節／複数文節スパン（例: `の|てを` → `note` + `を`）に対して英単語候補を評価し、確信度に応じて Top-1 昇格（`english_fallback_promote_margin = 2.5`）または Top-2 提示（`english_fallback_suggest_margin = 0.5`）を行います。
+  - **ライブ変換 & `ReviewLiveAutoCommit` 連携**: ライブ変換の毎打鍵（GRU）では厳しめのマージン（`english_fallback_live_promote_margin = 4.5`）でちらつきを抑えつつ、前文節固定／自動確定前の Zenzai 検証（`ReviewLiveAutoCommit`）で差異を検知した場合は Live Alert と `Shift+Space` 候補切替・`live_conversion_auto_commit_priority` に統合されます。
+  - **履歴保護と文脈学習**: `UserSegmentHistory` にある日本語は保護され、スコア判定で生成された英単語候補を確定した場合は無文脈の `UserSegmentHistory` には保存せず、文脈付きの GRU オンライン学習および Zenzai `PersonalNgramModel` のみで学習します。
 - **固定文節境界の尊重**: 英語フォールバック候補を除き、ユーザーが固定した文節境界を不用意にまたがないよう制御されます。
 - **ライブ変換対応**（`enable_live_conversion_english_fallback = true`）: ライブ変換中でも英単語フォールバックが機能します。
-- **ユーザー追加英単語 & 大文字小文字保持**: GUI・`mozenz_config.ini`（`user_english_words`）・`user_english_words.txt`・環境変数 `MOZC_GRU_USER_ENGLISH_WORDS` で独自の英単語（社内用語や固有名詞など）を追加でき、大文字・小文字を含んだ表記も候補として保持されます。
+- **ユーザー追加英単語 & 大文字小文字保持**: GUI・`mozenz_config.ini`（`user_english_words`）・`user_english_words.txt`・環境変数 `MOZC_GRU_USER_ENGLISH_WORDS` で独自の英単語（社内用語や固有名詞など）を追加でき、大文字・小文字を含んだ表記を保持しつつスコア判定でもボーナス（`english_fallback_user_word_bonus = 3.0`）が加算されます。
 
 ---
 

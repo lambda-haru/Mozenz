@@ -45,6 +45,8 @@
 #include "absl/flags/reflection.h"
 #include "absl/strings/match.h"
 #include "absl/strings/string_view.h"
+#include "composer/composer.h"
+#include "composer/table.h"
 #include "config/gru_config.h"
 #include "converter/attribute.h"
 #include "converter/candidate.h"
@@ -2502,6 +2504,303 @@ TEST_F(ZenzaiRewriterTest,
   EXPECT_EQ(r1.candidate(0).value, "教育");
   EXPECT_EQ(r1.candidate(1).value, "協育");
   EXPECT_EQ(r1.candidate(2).value, "きょういく");
+}
+
+ConversionRequest MakeRomajiRequest(absl::string_view raw_romaji,
+                                    bool live_conversion = false) {
+  auto table = std::make_shared<composer::Table>();
+  table->AddRule("n", "", "n");
+  table->AddRule("no", "の", "");
+  table->AddRule("te", "て", "");
+  table->AddRule("wo", "を", "");
+  table->AddRule("ko", "こ", "");
+  table->AddRule("mo", "も", "");
+  table->AddRule("de", "で", "");
+  table->AddRule("da", "だ", "");
+  table->AddRule("ma", "ま", "");
+  table->AddRule("ke", "け", "");
+  table->AddRule("me", "め", "");
+  table->AddRule("ge", "げ", "");
+  table->AddRule("su", "す", "");
+  table->AddRule("ru", "る", "");
+  table->AddRule("gi", "ぎ", "");
+  table->AddRule("ta", "た", "");
+
+  auto* cfg = new config::Config();
+  cfg->set_preedit_method(config::Config::ROMAN);
+  static auto* owned_configs = new std::vector<std::unique_ptr<config::Config>>();
+  owned_configs->emplace_back(cfg);
+
+  auto* comp = new composer::Composer(table, commands::Request::default_instance(), *cfg);
+  for (char ch : raw_romaji) {
+    comp->InsertCharacter(std::string(1, ch));
+  }
+  static auto* owned_composers = new std::vector<std::unique_ptr<composer::Composer>>();
+  owned_composers->emplace_back(comp);
+
+  ConversionRequest::Options opts;
+  opts.request_type = ConversionRequest::CONVERSION;
+  opts.composer_key_selection = live_conversion
+                                    ? ConversionRequest::PREDICTION_KEY
+                                    : ConversionRequest::CONVERSION_KEY;
+  return ConversionRequestBuilder()
+      .SetComposer(*comp)
+      .SetOptions(std::move(opts))
+      .SetConfigView(*cfg)
+      .Build();
+}
+
+TEST_F(ZenzaiRewriterTest, EnglishFallbackFalsePositiveSuppressedAndHardAsciiProtected) {
+  GruPenaltyConfig cfg;
+  cfg.enable_english_fallback = true;
+  cfg.enable_english_fallback_scoring = true;
+  cfg.alphabet_multiplier = 2.0;  // alpha_pen = 1.5
+  cfg.english_fallback_promote_margin = 2.5;
+  cfg.show_gru_score = true;
+  WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
+
+  // 1. Ambiguous pure-kana English fallback ("だて" -> "date" vs "伊達"):
+  // Zenzai reading-free score strongly prefers "伊達" -> demotes "date".
+  mock_engine_->SetScore("", "伊達", -14.0f);
+  mock_engine_->SetScore("", "date", -26.0f);
+
+  Segments segs;
+  Segment* s0 = segs.add_segment();
+  s0->set_key("だて");
+  s0->set_segment_type(Segment::FREE);
+  AddCandidate(s0, "だて", "date", 6000,
+               converter::Attribute::ENGLISH |
+                   converter::Attribute::DISABLE_RESCORING |
+                   converter::Attribute::NO_HISTORY_LEARNING);
+  AddCandidate(s0, "だて", "伊達", 15500, 0);
+
+  EXPECT_TRUE(rewriter_->Rewrite(MakeRomajiRequest("date"), &segs));
+  EXPECT_EQ(segs.conversion_segment(0).candidate(0).value, "伊達");
+  EXPECT_EQ(segs.conversion_segment(0).candidate(1).value, "date");
+
+  // 2. Hard unconverted ASCII anomaly ("めrげ" -> "merge") stays protected even
+  // if reading-free score would favor Japanese.
+  mock_engine_->SetScore("", "めrげ", -10.0f);
+  mock_engine_->SetScore("", "merge", -30.0f);
+
+  Segments ascii_segs;
+  Segment* a0 = ascii_segs.add_segment();
+  a0->set_key("めrげ");
+  a0->set_segment_type(Segment::FREE);
+  AddCandidate(a0, "めrげ", "merge", 6000,
+               converter::Attribute::ENGLISH |
+                   converter::Attribute::DISABLE_RESCORING);
+  AddCandidate(a0, "めrげ", "めrげ", 18000, 0);
+
+  rewriter_->Rewrite(MakeRomajiRequest("merge"), &ascii_segs);
+  EXPECT_EQ(ascii_segs.conversion_segment(0).candidate(0).value, "merge");
+}
+
+TEST_F(ZenzaiRewriterTest, EnglishFallbackStage2LowCostRescuePromoteAndSuggest) {
+  GruPenaltyConfig cfg;
+  cfg.enable_english_fallback = true;
+  cfg.enable_english_fallback_scoring = true;
+  cfg.alphabet_multiplier = 2.0;  // alpha_pen = 1.5
+  cfg.english_fallback_context_trigger_zenzai_lp = -0.85;
+  cfg.english_fallback_promote_margin = 2.5;
+  cfg.english_fallback_suggest_margin = 0.5;
+  cfg.english_fallback_low_cost_min_word_length = 4;
+  WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
+
+  // Case 1: High advantage -> Top-1 promotion with NO_HISTORY_LEARNING.
+  // Reading-conditioned Zenzai lp/char for "のて" -> -4.0 / 2 = -2.0 <= -0.85.
+  mock_engine_->SetScore("のて", "野手", -4.0f);
+  mock_engine_->SetScore("のて", "の手", -4.5f);
+  // Reading-free Zenzai: dNR = (-16.0) - (-26.0) = +10.0; adv = 10.0 - 1.5 = +8.5 >= 2.5.
+  mock_engine_->SetScore("", "野手", -26.0f);
+  mock_engine_->SetScore("", "note", -16.0f);
+
+  Segments promote_segs;
+  AddSegment(&promote_segs, "のて", {"野手", "の手"});
+  EXPECT_TRUE(rewriter_->Rewrite(MakeRomajiRequest("note"), &promote_segs));
+  ASSERT_GE(promote_segs.conversion_segment(0).candidates_size(), 2);
+  EXPECT_EQ(promote_segs.conversion_segment(0).candidate(0).value, "note");
+  EXPECT_NE(promote_segs.conversion_segment(0).candidate(0).attributes &
+                converter::Attribute::ENGLISH,
+            0);
+  EXPECT_NE(promote_segs.conversion_segment(0).candidate(0).attributes &
+                converter::Attribute::NO_HISTORY_LEARNING,
+            0);
+
+  // Case 2: Medium advantage -> Top-2 suggestion (Japanese stays Top-1).
+  // dNR = (-22.0) - (-25.0) = +3.0; adv = 3.0 - 1.5 = +1.5 (0.5 <= 1.5 < 2.5).
+  mock_engine_->SetScore("もで", "模で", -4.0f);
+  mock_engine_->SetScore("もで", "もで", -4.5f);
+  mock_engine_->SetScore("", "模で", -25.0f);
+  mock_engine_->SetScore("", "mode", -22.0f);
+
+  Segments suggest_segs;
+  AddSegment(&suggest_segs, "もで", {"模で", "もで"});
+  EXPECT_TRUE(rewriter_->Rewrite(MakeRomajiRequest("mode"), &suggest_segs));
+  ASSERT_GE(suggest_segs.conversion_segment(0).candidates_size(), 2);
+  EXPECT_EQ(suggest_segs.conversion_segment(0).candidate(0).value, "模で");
+  EXPECT_EQ(suggest_segs.conversion_segment(0).candidate(1).value, "mode");
+
+  // Case 3: Healthy Japanese (lp/char = -0.2 > -0.85) -> Stage 2 does not trigger.
+  mock_engine_->SetScore("まけ", "負け", -0.4f);
+  mock_engine_->SetScore("まけ", "まけ", -2.0f);
+  mock_engine_->SetScore("", "負け", -28.0f);
+  mock_engine_->SetScore("", "make", -10.0f);
+
+  Segments healthy_segs;
+  AddSegment(&healthy_segs, "まけ", {"負け", "まけ"});
+  rewriter_->Rewrite(MakeRomajiRequest("make"), &healthy_segs);
+  EXPECT_EQ(healthy_segs.conversion_segment(0).candidate(0).value, "負け");
+  for (size_t i = 0; i < healthy_segs.conversion_segment(0).candidates_size(); ++i) {
+    EXPECT_NE(healthy_segs.conversion_segment(0).candidate(i).value, "make");
+  }
+}
+
+TEST_F(ZenzaiRewriterTest, EnglishFallbackMultiSegmentTrailingParticleSplit) {
+  GruPenaltyConfig cfg;
+  cfg.enable_english_fallback = true;
+  cfg.enable_english_fallback_scoring = true;
+  cfg.alphabet_multiplier = 1.0;
+  cfg.english_fallback_context_trigger_zenzai_lp = -0.85;
+  cfg.english_fallback_promote_margin = 2.5;
+  WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
+
+  // Multi-segment span "の|てを" (raw: "notewo") -> splits into "note" + "を".
+  mock_engine_->SetScore("のてを", "の手を", -6.0f);
+  mock_engine_->SetScore("", "の手", -28.0f);
+  mock_engine_->SetScore("", "note", -16.0f);
+
+  Segments segs;
+  AddSegment(&segs, "の", {"の"});
+  AddSegment(&segs, "てを", {"手を"});
+
+  EXPECT_TRUE(rewriter_->Rewrite(MakeRomajiRequest("notewo"), &segs));
+  ASSERT_EQ(segs.conversion_segments_size(), 2);
+  EXPECT_EQ(segs.conversion_segment(0).key(), "のて");
+  EXPECT_EQ(segs.conversion_segment(0).candidate(0).value, "note");
+  EXPECT_EQ(segs.conversion_segment(1).key(), "を");
+  EXPECT_EQ(segs.conversion_segment(1).candidate(0).value, "を");
+}
+
+TEST_F(ZenzaiRewriterTest,
+       EnglishFallbackProtectsUserHistoryAndBonusesUserWords) {
+  GruPenaltyConfig cfg;
+  cfg.enable_english_fallback = true;
+  cfg.enable_english_fallback_scoring = true;
+  cfg.alphabet_multiplier = 2.0;  // alpha_pen = 1.5
+  cfg.english_fallback_context_trigger_zenzai_lp = -0.85;
+  cfg.english_fallback_promote_margin = 2.5;
+  cfg.english_fallback_user_word_bonus = 3.0;
+  cfg.user_english_words = {"note"};
+  WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
+
+  // 1. UserSegmentHistory Japanese candidate is protected from Stage-2 rescue.
+  mock_engine_->SetScore("のて", "野手", -6.0f);
+  mock_engine_->SetScore("", "野手", -30.0f);
+  mock_engine_->SetScore("", "note", -12.0f);
+
+  Segments hist_segs;
+  AddSegment(&hist_segs, "のて", {"野手", "の手"},
+             converter::Attribute::USER_SEGMENT_HISTORY_REWRITER);
+  rewriter_->Rewrite(MakeRomajiRequest("note"), &hist_segs);
+  EXPECT_EQ(hist_segs.conversion_segment(0).candidate(0).value, "野手");
+
+  // 2. User English word gets +3.0 bonus: dNR = +1.5 -> adv = 1.5 + 3.0 - 1.5 = +3.0 >= 2.5.
+  mock_engine_->SetScore("", "野手", -22.0f);
+  mock_engine_->SetScore("", "note", -20.5f);
+
+  Segments user_word_segs;
+  AddSegment(&user_word_segs, "のて", {"野手", "の手"});
+  EXPECT_TRUE(rewriter_->Rewrite(MakeRomajiRequest("note"), &user_word_segs));
+  EXPECT_EQ(user_word_segs.conversion_segment(0).candidate(0).value, "note");
+}
+
+TEST_F(ZenzaiRewriterTest, ReviewLiveAutoCommitEnglishFallbackAlertAndPriority) {
+  GruPenaltyConfig cfg;
+  cfg.enable_english_fallback = true;
+  cfg.enable_english_fallback_scoring = true;
+  cfg.enable_live_conversion_english_fallback = true;
+  cfg.alphabet_multiplier = 1.0;
+  cfg.english_fallback_context_trigger_zenzai_lp = -0.85;
+  cfg.english_fallback_promote_margin = 2.5;
+  cfg.live_conversion_auto_commit_priority = "gru";
+  WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
+
+  // Zenzai agrees with Japanese draft during normal Convert (no Japanese diff),
+  // but Stage-2 English audit detects "note" beats "野手".
+  mock_engine_->SetOutput("のて", "野手", -4.0f);
+  mock_engine_->SetScore("のて", "野手", -4.0f);
+  mock_engine_->SetScore("", "野手", -28.0f);
+  mock_engine_->SetScore("", "note", -16.0f);
+
+  // 1. GRU priority: keep "野手" at Top-1, put "note" at index 1, raise Live Alert.
+  Segments gru_prio_segs;
+  AddSegment(&gru_prio_segs, "のて", {"野手", "の手"});
+  std::vector<bool> flagged;
+  ASSERT_TRUE(rewriter_->ReviewLiveAutoCommit(
+      MakeRomajiRequest("note", /*live_conversion=*/true), 0, "",
+      &gru_prio_segs, &flagged));
+  ASSERT_EQ(flagged.size(), 1);
+  EXPECT_TRUE(flagged[0]);
+  EXPECT_EQ(gru_prio_segs.conversion_segment(0).candidate(0).value, "野手");
+  EXPECT_EQ(gru_prio_segs.conversion_segment(0).candidate(1).value, "note");
+  ASSERT_EQ(gru_prio_segs.live_alert_diffs().size(), 1);
+  EXPECT_EQ(gru_prio_segs.live_alert_diffs()[0].zenzai_value, "note");
+  EXPECT_EQ(gru_prio_segs.live_alert_diffs()[0].gru_value, "野手");
+
+  // 2. Zenzai priority: replace Top-1 with "note" and raise Live Alert.
+  cfg.live_conversion_auto_commit_priority = "zenzai";
+  WriteConfig(config::GruConfigManager::FormatConfigIni(cfg));
+
+  Segments zenz_prio_segs;
+  AddSegment(&zenz_prio_segs, "のて", {"野手", "の手"});
+  flagged.clear();
+  ASSERT_TRUE(rewriter_->ReviewLiveAutoCommit(
+      MakeRomajiRequest("note", /*live_conversion=*/true), 0, "",
+      &zenz_prio_segs, &flagged));
+  ASSERT_EQ(flagged.size(), 1);
+  EXPECT_TRUE(flagged[0]);
+  EXPECT_EQ(zenz_prio_segs.conversion_segment(0).candidate(0).value, "note");
+  ASSERT_EQ(zenz_prio_segs.live_alert_diffs().size(), 1);
+  EXPECT_EQ(zenz_prio_segs.live_alert_diffs()[0].zenzai_value, "note");
+  EXPECT_EQ(zenz_prio_segs.live_alert_diffs()[0].gru_value, "野手");
+
+  // 3. Ambiguous English Top-1 rejected by Zenzai in ReviewLiveAutoCommit.
+  mock_engine_->SetScore("", "伊達", -14.0f);
+  mock_engine_->SetScore("", "date", -26.0f);
+  Segments fp_segs;
+  Segment* s0 = fp_segs.add_segment();
+  s0->set_key("だて");
+  s0->set_segment_type(Segment::FREE);
+  AddCandidate(s0, "だて", "date", 6000,
+               converter::Attribute::ENGLISH |
+                   converter::Attribute::DISABLE_RESCORING |
+                   converter::Attribute::NO_HISTORY_LEARNING);
+  AddCandidate(s0, "だて", "伊達", 15500, 0);
+
+  flagged.clear();
+  ASSERT_TRUE(rewriter_->ReviewLiveAutoCommit(
+      MakeRomajiRequest("date", /*live_conversion=*/true), 0, "", &fp_segs,
+      &flagged));
+  EXPECT_TRUE(flagged[0]);
+  EXPECT_EQ(fp_segs.conversion_segment(0).candidate(0).value, "伊達");
+  ASSERT_EQ(fp_segs.live_alert_diffs().size(), 1);
+  EXPECT_EQ(fp_segs.live_alert_diffs()[0].zenzai_value, "伊達");
+  EXPECT_EQ(fp_segs.live_alert_diffs()[0].gru_value, "date");
+}
+
+TEST_F(ZenzaiRewriterTest, FinishTrainsPersonalNgramForScoreEnglishFallback) {
+  Segments commit;
+  commit.set_revert_id(505);
+  AddSegment(&commit, "のて", {"note"},
+             converter::Attribute::ENGLISH |
+                 converter::Attribute::NO_HISTORY_LEARNING,
+             Segment::FIXED_VALUE);
+
+  rewriter_->Finish(MakeRequest(/*live_conversion=*/false), commit);
+  EXPECT_GT(rewriter_->personal_ngram().EntryCount(), 0);
+  rewriter_->Revert(commit);
+  EXPECT_EQ(rewriter_->personal_ngram().EntryCount(), 0);
 }
 
 }  // namespace

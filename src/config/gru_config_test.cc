@@ -774,6 +774,47 @@ TEST_F(GruConfigModeIndicatorTest,
       "");
 }
 
+TEST_F(GruConfigModeIndicatorTest,
+       EnglishFallbackScoringConfigRoundTripAndProfiles) {
+  GruPenaltyConfig cfg;
+  cfg.enable_english_fallback_scoring = false;
+  cfg.english_fallback_context_trigger_zenzai_lp = -1.25;
+  cfg.english_fallback_context_trigger_gru_lp = -5.0;
+  cfg.english_fallback_promote_margin = 3.25;
+  cfg.english_fallback_suggest_margin = 0.75;
+  cfg.english_fallback_live_promote_margin = 5.0;
+  cfg.english_fallback_low_cost_min_word_length = 5;
+  cfg.english_fallback_user_word_bonus = 4.5;
+
+  ASSERT_TRUE(GruConfigManager::SaveConfig(cfg, config_file_));
+  GruConfigManager::InvalidateConfigCache();
+  const GruPenaltyConfig loaded = GruConfigManager::LoadConfig(config_file_);
+
+  EXPECT_FALSE(loaded.enable_english_fallback_scoring);
+  EXPECT_DOUBLE_EQ(loaded.english_fallback_context_trigger_zenzai_lp, -1.25);
+  EXPECT_DOUBLE_EQ(loaded.english_fallback_context_trigger_gru_lp, -5.0);
+  EXPECT_DOUBLE_EQ(loaded.english_fallback_promote_margin, 3.25);
+  EXPECT_DOUBLE_EQ(loaded.english_fallback_suggest_margin, 0.75);
+  EXPECT_DOUBLE_EQ(loaded.english_fallback_live_promote_margin, 5.0);
+  EXPECT_EQ(loaded.english_fallback_low_cost_min_word_length, 5);
+  EXPECT_DOUBLE_EQ(loaded.english_fallback_user_word_bonus, 4.5);
+
+  // Built-in profile presets should give coding lower margins and business higher.
+  const GruPenaltyConfig base;
+  const GruPenaltyConfig eff_coding =
+      GruConfigManager::GetEffectiveProfileConfig(base, "coding");
+  const GruPenaltyConfig eff_business =
+      GruConfigManager::GetEffectiveProfileConfig(base, "business");
+  EXPECT_LT(eff_coding.english_fallback_promote_margin,
+            base.english_fallback_promote_margin);
+  EXPECT_GT(eff_business.english_fallback_promote_margin,
+            base.english_fallback_promote_margin);
+  EXPECT_GT(eff_coding.english_fallback_context_trigger_gru_lp,
+            base.english_fallback_context_trigger_gru_lp);
+  EXPECT_LT(eff_business.english_fallback_context_trigger_gru_lp,
+            base.english_fallback_context_trigger_gru_lp);
+}
+
 }  // namespace
 }  // namespace config
 }  // namespace mozc

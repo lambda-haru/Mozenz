@@ -83,6 +83,11 @@ std::string StripZenzaiControlTokens(absl::string_view text);
 // Builds a Zenzai prompt ending with kTokenOutput (\uEE01).
 std::string BuildZenzaiPrompt(const PromptInput& input);
 
+// Builds a reading-free Zenzai context prompt ([meta]\uEE02left\uEE07right\uEE01)
+// omitting \uEE00<reading>, used for comparing Japanese vs English fallback
+// candidates purely by contextual fit without kana-reading mismatch bias.
+std::string BuildZenzaiReadingFreePrompt(const PromptInput& input);
+
 }  // namespace zenzai
 }  // namespace mozc
 

@@ -177,5 +177,53 @@ std::string BuildZenzaiPrompt(const PromptInput& input) {
   return prompt;
 }
 
+std::string BuildZenzaiReadingFreePrompt(const PromptInput& input) {
+  std::string prompt;
+  prompt.reserve(input.left_context.size() + input.right_context.size() + 64);
+
+  if (input.version == PromptVersion::kV3) {
+    const std::string profile = SanitizeSingleLineField(input.profile);
+    const std::string topic = SanitizeSingleLineField(input.topic);
+    const std::string style = SanitizeSingleLineField(input.style);
+    const std::string preference = SanitizeSingleLineField(input.preference);
+
+    if (!profile.empty()) {
+      absl::StrAppend(&prompt, kTokenProfile, profile);
+    }
+    if (!topic.empty()) {
+      absl::StrAppend(&prompt, kTokenTopic, topic);
+    }
+    if (!style.empty()) {
+      absl::StrAppend(&prompt, kTokenStyle, style);
+    }
+    if (!preference.empty()) {
+      absl::StrAppend(&prompt, kTokenPreference, preference);
+    }
+  }
+
+  if (input.version == PromptVersion::kV2 ||
+      input.version == PromptVersion::kV3) {
+    const std::string clean_left = StripZenzaiControlTokens(input.left_context);
+    const std::string left =
+        TruncateTailChars(clean_left, input.max_left_context_chars);
+    if (!left.empty()) {
+      absl::StrAppend(&prompt, kTokenLeftContext, left);
+    }
+  }
+
+  if (input.version == PromptVersion::kV3) {
+    const std::string clean_right =
+        StripZenzaiControlTokens(input.right_context);
+    const std::string right =
+        TruncateHeadChars(clean_right, input.max_right_context_chars);
+    if (!right.empty()) {
+      absl::StrAppend(&prompt, kTokenRightContext, right);
+    }
+  }
+
+  absl::StrAppend(&prompt, kTokenOutput);
+  return prompt;
+}
+
 }  // namespace zenzai
 }  // namespace mozc
